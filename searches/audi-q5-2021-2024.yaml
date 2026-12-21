@@ -1,0 +1,36 @@
+# Поиск: Audi Q5 45 TFSI 2021–2024, Premium Plus и Prestige
+# Общие правила: rules/common.md. Правила модели: rules/audi-q5-2021-2024.md
+
+id: audi-q5-2021-2024
+model_rules: rules/audi-q5-2021-2024.md
+
+# Фильтры сайта (bid.cars). Привод не фильтруем: у всех Q5 этих лет quattro
+site:
+  url: https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=Audi&model=Q5&year-from=2021&year-to=2024&auction-type=All&odometer-from=0&odometer-to=75000
+  make: Audi
+  model: Q5
+  year: [2021, 2024]
+  odometer_mi: [0, 75000]
+
+# Комплектации и мотор (по позициям 4 и 5 VIN, см. правила модели)
+trims:
+  include: [Premium Plus, Prestige]
+  exclude: [Premium]
+engine:
+  include: [45 TFSI]
+  exclude: [40 TFSI, 55 TFSI e]
+body:
+  exclude: [Sportback]   # до решения владельца поиска
+
+# Уверенность по пробегу, тыс. миль (rules/common.md, раздел 4)
+mileage_confidence:
+  full: 50
+  zero: 75
+  m: 65
+  s: 0.5
+
+# Исключаемые повреждения (rules/common.md, раздел 3)
+exclude_damage: [Rollover, Water, Flood, Fire, Burn]
+
+# Продавец (rules/common.md, разделы 1–2)
+seller: insurance_only
