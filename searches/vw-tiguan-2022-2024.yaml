@@ -1,0 +1,32 @@
+# Поиск: VW Tiguan 2022–2024, AWD
+# Общие правила: rules/common.md. Правила модели: rules/vw-tiguan-2022-2024.md
+
+id: vw-tiguan-2022-2024
+model_rules: rules/vw-tiguan-2022-2024.md
+
+# Фильтры сайта (bid.cars)
+site:
+  url: https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=Volkswagen&model=Tiguan&year-from=2022&year-to=2024&auction-type=All&odometer-from=0&odometer-to=75000&drive-type=AWD
+  make: Volkswagen
+  model: Tiguan
+  year: [2022, 2024]
+  drive: AWD
+  odometer_mi: [0, 75000]
+
+# Комплектации (по позиции 4 VIN, см. правила модели)
+trims:
+  include: [SE R-Line Black, SEL R-Line, Wolfsburg Edition]
+  exclude: [S, SE]
+
+# Уверенность по пробегу, тыс. миль (rules/common.md, раздел 4)
+mileage_confidence:
+  full: 50
+  zero: 75
+  m: 65
+  s: 0.5
+
+# Исключаемые повреждения (rules/common.md, раздел 3)
+exclude_damage: [Rollover, Water, Flood, Fire, Burn]
+
+# Продавец (rules/common.md, разделы 1–2)
+seller: insurance_only
