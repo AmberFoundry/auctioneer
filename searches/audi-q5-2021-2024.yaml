@@ -1,4 +1,4 @@
-# Поиск: Audi Q5 45 TFSI 2021–2024, Premium и Premium Plus
+# Поиск: Audi Q5 40/45 TFSI 2021–2024, все комплектации
 # Общие правила: rules/common.md. Правила модели: rules/audi-q5-2021-2024.md
 
 id: audi-q5-2021-2024
@@ -14,11 +14,10 @@ site:
 
 # Комплектации и мотор (по позициям 4 и 5 VIN, см. правила модели)
 trims:
-  include: [Premium, Premium Plus]
-  exclude: [Prestige]
+  include: [Premium, Premium Plus, Prestige]
 engine:
-  include: [45 TFSI]
-  exclude: [40 TFSI, 55 TFSI e]
+  include: [40 TFSI, 45 TFSI]
+  exclude: [55 TFSI e]
 body:
   exclude: [Sportback]   # специфичный кузов, решение владельца поиска 22.12.2026
 
