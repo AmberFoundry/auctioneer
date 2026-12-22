@@ -1,0 +1,114 @@
+# Машиночитаемые правила модели VW Tiguan MY2022-2024 (US).
+# Пояснения и источники: rules/vw-tiguan-2022-2024.md
+
+schema_version: 1
+id: vw-tiguan-2022-2024
+make: Volkswagen
+model: Tiguan
+display_model: Tiguan
+generation: Mk2 Facelift
+wmi:
+  - 3VV
+chassis_check:
+  start: 5
+  end: 8
+  value: B7AX
+
+year_codes:
+  N: 2022
+  P: 2023
+  R: 2024
+
+# 1-based позиции VIN, формирующие ключ в vin_map
+vin_positions: [4]
+trim_format: "{trim}"
+low_confidence_as_unknown: true
+unknown_trim_policy: keep_with_flag
+
+vin_map:
+  R:
+    trim: S
+    engine: 2.0 TSI
+    body: SUV
+    drive: FWD
+    confidence: medium
+  "0":
+    trim: S
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  F:
+    trim: S
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  "3":
+    trim: SE
+    engine: 2.0 TSI
+    body: SUV
+    drive: FWD
+    confidence: high
+  N:
+    trim: SE
+    engine: 2.0 TSI
+    body: SUV
+    drive: FWD
+    confidence: high
+  "2":
+    trim: SE
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  M:
+    trim: SE
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  C:
+    trim: SE R-Line Black
+    engine: 2.0 TSI
+    body: SUV
+    drive: FWD
+    confidence: high
+  "8":
+    trim: SE R-Line Black
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  "4":
+    trim: SEL R-Line
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
+  A:
+    trim: Wolfsburg Edition
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: medium
+  "5":
+    trim: Wolfsburg Edition
+    engine: 2.0 TSI
+    body: SUV
+    drive: unknown
+    confidence: low
+  "1":
+    trim: unknown
+    engine: 2.0 TSI
+    body: SUV
+    drive: unknown
+    confidence: unknown
+
+power_hp_to_engine:
+  184: 2.0 TSI
+
+trim_aliases:
+  SEL R-Line Black: SEL R-Line
+  2.0T Wolfsburg: Wolfsburg Edition
+  Wolfsburg: Wolfsburg Edition

@@ -1,0 +1,115 @@
+# Машиночитаемые правила модели Audi Q5 MY2021-2024 (US).
+# Пояснения и источники: rules/audi-q5-2021-2024.md
+
+schema_version: 1
+id: audi-q5-2021-2024
+make: Audi
+model: Q5
+display_model: Q5
+generation: FY
+wmi:
+  - WA1
+chassis_check:
+  start: 7
+  end: 8
+  value: FY
+
+year_codes:
+  M: 2021
+  N: 2022
+  P: 2023
+  R: 2024
+
+# 1-based позиции VIN, формирующие ключ в vin_map
+vin_positions: [4, 5]
+trim_format: "{trim} {engine}"
+low_confidence_as_unknown: true
+unknown_trim_policy: keep_with_flag
+
+vin_map:
+  AA:
+    trim: Premium
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021]
+    confidence: high
+  GA:
+    trim: Premium
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2022, 2023, 2024]
+    confidence: high
+  BA:
+    trim: Premium Plus
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021]
+    confidence: high
+  EA:
+    trim: Premium Plus
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2022, 2023, 2024]
+    confidence: high
+  CA:
+    trim: Prestige
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021]
+    confidence: medium
+  FA:
+    trim: Prestige
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2022, 2023, 2024]
+    confidence: medium
+  AB:
+    trim: Premium
+    engine: 40 TFSI
+    body: SUV
+    drive: AWD
+    years: [2023, 2024]
+    confidence: high
+  BB:
+    trim: Premium Plus
+    engine: 40 TFSI
+    body: SUV
+    drive: AWD
+    years: [2024]
+    confidence: low
+  E2:
+    trim: Premium Plus
+    engine: 55 TFSI e
+    body: SUV
+    drive: AWD
+    years: [2022]
+    confidence: low
+  F2:
+    trim: Prestige
+    engine: 55 TFSI e
+    body: SUV
+    drive: AWD
+    years: [2021, 2024]
+    confidence: medium
+  5A:
+    trim: unknown
+    engine: 45 TFSI
+    body: Sportback
+    drive: AWD
+    years: [2023, 2024]
+    confidence: medium
+
+# Перекрёстная проверка мотора по мощности из выдачи bid.cars (HP -> engine)
+power_hp_to_engine:
+  201: 40 TFSI
+  261: 45 TFSI
+  362: 55 TFSI e
+
+trim_aliases:
+  Prm Pls: Premium Plus

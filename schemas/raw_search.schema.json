@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BidCars Raw Search Output",
+  "description": "Сырой JSON-результат сбора выдачи bid.cars (вход для tools/monitor.py plan/build).",
+  "type": "object",
+  "required": ["schema_version", "status", "search_url", "observed_at", "lots"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "incomplete", "blocked", "layout_error"]
+    },
+    "reason": { "type": ["string", "null"] },
+    "calibrated": { "type": "boolean" },
+    "search_url": { "type": "string" },
+    "observed_at": { "type": "string", "description": "ISO-8601 UTC timestamp, e.g. 2026-12-22T20:50:00Z" },
+    "counter_before": { "type": ["integer", "null"] },
+    "counter_after": { "type": ["integer", "null"] },
+    "scroll_rounds": { "type": "integer" },
+    "drift_retried": { "type": "boolean" },
+    "layout_warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "lots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lot_id", "vin"],
+        "properties": {
+          "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
+          "auction": { "type": ["string", "null"], "enum": ["IAAI", "Copart", null] },
+          "url": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "year": { "type": ["integer", "null"] },
+          "vin": { "type": ["string", "null"] },
+          "horsepower": { "type": ["integer", "null"] },
+          "odometer_mi": { "type": ["integer", "null"] },
+          "mileage_k": { "type": ["number", "null"] },
+          "odometer_status": { "type": ["string", "null"] },
+          "seller": { "type": ["string", "null"] },
+          "seller_approved": { "type": ["boolean", "null"] },
+          "sale_doc": { "type": ["string", "null"] },
+          "export_ok": { "type": ["boolean", "null"] },
+          "location": { "type": ["string", "null"] },
+          "loss_type": { "type": ["string", "null"] },
+          "damage": { "type": ["string", "null"] },
+          "secondary_damage": { "type": ["string", "null"] },
+          "status": { "type": ["string", "null"] },
+          "est_min_usd": { "type": ["integer", "null"] },
+          "est_max_usd": { "type": ["integer", "null"] },
+          "auction_start_gmt": { "type": ["string", "null"], "description": "YYYY-MM-DD HH:MM in GMT/UTC" },
+          "auction_start_raw": { "type": ["string", "null"] },
+          "current_bid_usd": { "type": ["integer", "null"] },
+          "buy_now_usd": { "type": ["integer", "null"] },
+          "sale_status": {
+            "type": ["string", "null"],
+            "enum": ["upcoming", "live", "sold", "on_approval", "ended", "archived", "unknown", null]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,9 @@
 # Поиск: VW Tiguan 2022–2024, AWD
-# Общие правила: rules/common.md. Правила модели: rules/vw-tiguan-2022-2024.md
+# Общие правила: rules/common.yaml (пояснения: rules/common.md)
+# Правила модели: rules/vw-tiguan-2022-2024.yaml (пояснения: rules/vw-tiguan-2022-2024.md)
 
 id: vw-tiguan-2022-2024
-model_rules: rules/vw-tiguan-2022-2024.md
+model_rules: rules/vw-tiguan-2022-2024.yaml
 
 # Фильтры сайта (bid.cars)
 site:

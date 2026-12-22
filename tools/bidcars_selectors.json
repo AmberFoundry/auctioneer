@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "calibrated": false,
+  "calibrated_at": null,
+  "calibrated_note": "Селекторы ещё не откалиброваны на живом DOM bid.cars (в облачном браузере Cloudflare вернул HTTP 403). При первом запуске от агента с доступом к bid.cars выполните window.AuctioneerExtract.inspectDom() на выдаче и на странице лота, заполните поля ниже и установите calibrated: true.",
+  "search": {
+    "counter_all": null,
+    "load_more_button": null,
+    "card": null,
+    "seller_block": null,
+    "seller_approved_badge": null,
+    "sale_doc_block": null,
+    "export_ok_badge": null
+  },
+  "detail": {
+    "vehicle_info_container": null,
+    "seller_row": null,
+    "seller_approved_badge": null,
+    "sale_doc_row": null,
+    "export_ok_badge": null,
+    "secondary_damage_row": null
+  }
+}

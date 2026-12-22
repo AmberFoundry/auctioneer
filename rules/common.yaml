@@ -1,0 +1,128 @@
+# Общие машиночитаемые правила отбора лотов (source of truth для tools/monitor.py).
+# Пояснения и контекст: rules/common.md
+
+schema_version: 1
+
+seller:
+  approved_generic_names:
+    - Insurance Company
+  likely_insurance_names:
+    - No information
+  missing_in_listing_values:
+    - "---"
+    - ""
+    - "N/A"
+    - "null"
+  # Явные признаки НЕ-страховых продавцов (отсекаются даже при сомнительных бейджах)
+  non_insurer_keywords:
+    - dealer
+    - motors
+    - auto sales
+    - auto group
+    - bank
+    - credit union
+    - financial
+    - leasing
+    - lease
+    - rental
+    - hertz
+    - avis
+    - enterprise
+    - budget
+    - alamo
+    - fleet
+    - donation
+    - charity
+    - private
+    - repossession
+    - wholesaler
+
+sale_documents:
+  # Регулярные выражения (case-insensitive) проверяются к названию документа БЕЗ суффикса штата `(XX)`
+  # Порядок проверки: parts_only -> clean -> salvage -> unverified_codes -> fallback unverified
+  parts_only_patterns:
+    - "(?i)\\bjunk\\b"
+    - "(?i)\\bnon[- ]?repairable\\b"
+    - "(?i)\\bparts only\\b"
+    - "(?i)certificate of destruction"
+    - "(?i)destruction"
+  clean_patterns:
+    - "(?i)^clean\\b"
+    - "(?i)^clear\\b"
+    - "(?i)^original\\b"
+    - "(?i)^ct$"
+  salvage_patterns:
+    - "(?i)\\bsalvage\\b"
+    - "(?i)\\brebuildable\\b"
+    - "(?i)^mv-907a\\b"
+    - "(?i)^st$"
+    - "(?i)^sc$"
+  unverified_codes:
+    - SM
+    - RB
+    - PS
+    - SV
+    - BS
+
+# Исключаемые повреждения (проверяются в типе потери, основном и вторичном повреждении)
+exclude_damage:
+  - Rollover
+  - Water
+  - Flood
+  - Fire
+  - Burn
+
+# Повреждения, требующие пометки в «Открытых вопросах» (но не исключающие лот)
+warn_damage_keywords:
+  - All over
+
+mileage:
+  # Округление пробега в тыс. миль: nearest (15,400 -> 15; 15,500 -> 16)
+  rounding: nearest
+  suspicious_odometer_statuses:
+    - Not Actual
+    - Exempt
+    - Exceeds Mechanical Limits
+    - Unknown
+
+# Не-ходовые статусы авто, требующие пометки в «Открытых вопросах»
+non_running_statuses:
+  - Stationary
+  - Starts
+  - No information
+  - Enhanced
+
+# Фиксированная схема колонок CSV снапшота (LF, сортировка по lot_id).
+# Первые 20 колонок полностью совместимы с существующими снапшотами;
+# две новые колонки в конце добавляют вторичное повреждение и статус торгов.
+csv_columns:
+  - lot_id
+  - auction
+  - year
+  - trim
+  - vin
+  - mileage_k
+  - mileage_conf
+  - seller
+  - seller_status
+  - sale_doc
+  - export_ok
+  - location
+  - damage
+  - status
+  - est_min_usd
+  - est_max_usd
+  - auction_start_gmt
+  - current_bid_usd
+  - buy_now_usd
+  - url
+  - secondary_damage
+  - sale_status
+
+# Статусы торгов (listing/sale status), при которых торги уже идут или завершились
+active_or_ended_sale_statuses:
+  - live
+  - sold
+  - on_approval
+  - ended
+  - archived

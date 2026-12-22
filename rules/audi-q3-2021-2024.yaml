@@ -1,0 +1,65 @@
+# Машиночитаемые правила модели Audi Q3 MY2021-2024 (US).
+# Пояснения и источники: rules/audi-q3-2021-2024.md
+
+schema_version: 1
+id: audi-q3-2021-2024
+make: Audi
+model: Q3
+display_model: Q3
+generation: F3
+wmi:
+  - WA1
+chassis_check:
+  start: 7
+  end: 8
+  value: F3
+
+year_codes:
+  M: 2021
+  N: 2022
+  P: 2023
+  R: 2024
+
+# 1-based позиции VIN, формирующие ключ в vin_map
+vin_positions: [4, 5]
+trim_format: "{trim} {engine}"
+low_confidence_as_unknown: true
+unknown_trim_policy: keep_with_flag
+
+vin_map:
+  AU:
+    trim: Premium
+    engine: 40 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021, 2022]
+    confidence: medium
+  BU:
+    trim: Premium Plus
+    engine: 40 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021]
+    confidence: medium
+  DE:
+    trim: Premium
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  EE:
+    trim: Premium Plus
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2022, 2023, 2024]
+    confidence: high
+
+# Перекрёстная проверка мотора по мощности из выдачи bid.cars (HP -> engine)
+power_hp_to_engine:
+  184: 40 TFSI
+  228: 45 TFSI
+
+trim_aliases:
+  Prm Pls: Premium Plus
