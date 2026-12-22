@@ -3,10 +3,20 @@
 Регламент планового мониторинга, спроектированный **специально для ИИ-агентов** (любой агент с браузером для `bid.cars`, Python 3, `git` и `gh`).
 
 Принцип разделения ответственности:
-- **Браузер агента** только открывает страницы `bid.cars`, запускает готовый JS-экстрактор и сохраняет сырой JSON.
-- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту выдачи, декодирует VIN, сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует проверенные страницы лотов, дедуплицирует по `lot_id` и `VIN`, собирает `LF`-CSV, считает diff и идемпотентно публикует коммиты/PR по правилам [AGENTS.md](AGENTS.md).
+- **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV** (для браузеров без выполнения JS, например облачный браузер Claude) или **JSON** (для браузеров с выполнением JS через `tools/bidcars_extract.js`).
+- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту `All (N)`, нормализует даты/пробеги/суммы, декодирует VIN, сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует проверенные страницы лотов, дедуплицирует по `lot_id` и `VIN`, собирает `LF`-CSV, считает diff и идемпотентно публикует коммиты/PR по правилам [AGENTS.md](AGENTS.md).
 
-**Не декодируйте VIN вручную, не считайте формулу пробега в уме и не форматируйте CSV/карточки/PR руками** — используйте CLI.
+**Не декодируйте VIN вручную, не считайте формулу пробега в уме, не конвертируйте часовые пояса и не форматируйте CSV/карточки/PR руками** — используйте CLI.
+
+---
+
+## Выбор браузера для `bid.cars` (Cloudflare)
+
+На практике `bid.cars` защищён Cloudflare, который часто зацикливает встроенные агентские webview/Chromium (из-за нестандартного `User-Agent` и списка брендов без `Google Chrome`).
+
+- **Предпочтительно (без JS-eval):** облачный браузер агента (например, cloud browser в Claude) → используйте **Режим A (компактный TSV)** ниже.
+- **Оптимально (с JS-eval):** настоящий Chrome с расширением агента (например, Chrome + Claude in Chrome) → используйте **Режим B (`tools/bidcars_extract.js`)**: минимальный расход токенов и автоматическая прокрутка/парсинг.
+- Если в текущем браузере появилась проверка Cloudflare/CAPTCHA — **не пытайтесь её обходить**, остановитесь и сообщите в отчёте (код `3`).
 
 ---
 
@@ -18,16 +28,16 @@
 | `rules/common.yaml` | Машиночитаемые общие правила (продавцы, документы, повреждения, схема CSV) |
 | `rules/<модель>.yaml` | Машиночитаемые таблицы VIN, мощностей и алиасов комплектаций |
 | `rules/*.md` | Пояснения, примеры и источники (справочно; приоритет у YAML) |
-| `tools/bidcars_extract.js` | Браузерные экстракторы (`extractSearch`, `extractLotDetail`, `inspectDom`) |
+| `tools/bidcars_extract.js` | Браузерные экстракторы (`extractSearch`, `extractLotDetail`, `inspectDom`) для Режима B (с JS-eval) |
 | `tools/bidcars_selectors.json` | Калибруемые CSS-селекторы `bid.cars` (при `calibrated: false` работают семантические якоря) |
-| `tools/monitor.py` | Детерминированный CLI: `plan`, `build`, `publish`, `init-cache`, `audit` |
+| `tools/monitor.py` | Детерминированный CLI: `plan`, `build`, `publish`, `init-cache`, `audit` (принимает `.tsv` и `.json`) |
 | `state/lot_facts.json` | Кэш подтверждённых фактов со страниц лотов (`Seller`, `Secondary Damage`, `Airbags`, `Keys`) |
 | `templates/lot_card.md`, `templates/lot_pr.md` | Канонические шаблоны карточки лота и описания PR |
-| `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт между браузером и `tools/monitor.py` |
+| `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт для Режима B |
 
-### Однократная калибровка селекторов DOM
+### Однократная калибровка селекторов DOM (только для Режима B)
 
-Если в [`tools/bidcars_selectors.json`](tools/bidcars_selectors.json) стоит `"calibrated": false`, `tools/bidcars_extract.js` использует семантические якоря (ссылки `/en/lot/`, текст `All (N)`, `Load More...`, лейблы `Seller`, `Sale doc.`, `Secondary damage`). При первом запуске от агента с доступом к живому `bid.cars`:
+Если в [`tools/bidcars_selectors.json`](tools/bidcars_selectors.json) стоит `"calibrated": false`, `tools/bidcars_extract.js` работает на семантических якорях. При первом запуске в браузере с поддержкой JS-eval (например, Chrome + расширение):
 1. Выполнить `window.AuctioneerExtract.inspectDom()` на странице выдачи и на странице лота.
 2. Зафиксировать точные CSS-селекторы в `tools/bidcars_selectors.json`, выставить `"calibrated": true` и закоммитить в `main`.
 
@@ -46,26 +56,31 @@ python3 tools/monitor.py audit --offline
 
 ### Шаг 1. Сбор сырой выдачи в браузере
 
-1. Открыть `site.url` из `searches/<id>.yaml`.
-2. Подгрузить [`tools/bidcars_extract.js`](tools/bidcars_extract.js) и прочитать JSON из `tools/bidcars_selectors.json`.
-3. Выполнить в контексте страницы:
-   ```js
-   await window.AuctioneerExtract.extractSearch({ selectors })
+Открыть `site.url` из `searches/<id>.yaml`. Если видна проверка Cloudflare/CAPTCHA — остановиться и сообщить.
+
+#### Режим A — браузер БЕЗ запуска JS (облачный браузер Claude и аналоги)
+1. Прокрутить выдачу и нажать «Load More...» до загрузки всех карточек (сравнить число карточек со счётчиком `All (N)`).
+2. Записать все собранные карточки (без ручной фильтрации!) в компактный TSV `/tmp/raw_<id>.tsv` — **в ~4 раза экономичнее JSON по токенам**:
+   ```tsv
+   # all=68 observed_at=2026-12-22T20:50:00Z
+   lot_id	vin	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
+   0-46784995	WA1BAAFY5M2007295	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
    ```
-   Экстрактор сам:
-   - детектирует Cloudflare / CAPTCHA (и сразу возвращает `status: "blocked"` без попыток обхода);
-   - прокручивает выдачу / кликает «Load More...», дедуплицирует карточки в DOM;
-   - сверяет счётчик `All (N)` до и после сбора (с 1 повторным добором при живом дрейфе счётчика);
-   - проверяет целостность разметки (`layout_error` при сломанной вёрстке).
-4. Сохранить результат в `/tmp/raw_<id>.json`.
-   Если агент использует собственный браузерный инструмент вместо `bidcars_extract.js`, результат всё равно должен строго соответствовать [`schemas/raw_search.schema.json`](schemas/raw_search.schema.json).
+   - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`).
+   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`).
+   - `monitor.py` сам приведёт `mileage` (`15k`, `15,400 mi Actual`), `est` (`$7,330 - $12,960`), `bid`/`buy_now` (`$7,100`), смещение времени (`GMT+1` → `GMT`), `auction` (по префиксу `0-`/`1-`) и `year` (по 10-й позиции VIN). Пустые необязательные колонки можно оставлять пустыми.
+
+#### Режим B — браузер С запуском JS (Chrome + расширение / Playwright / DevTools)
+1. Подгрузить [`tools/bidcars_extract.js`](tools/bidcars_extract.js) и прочитать `tools/bidcars_selectors.json`.
+2. Выполнить `await window.AuctioneerExtract.extractSearch({ selectors })` — скрипт сам проверит Cloudflare, догрузит выдачу, сверит `All (N)` (с 1 ретраем при дрейфе) и проверит целостность разметки.
+3. Сохранить результат в `/tmp/raw_<id>.json`.
 
 ### Шаг 2. Фаза 1 — фильтрация и минимальный список страниц лотов (`plan`)
 
 ```bash
 python3 tools/monitor.py plan \
   --search <id> \
-  --raw /tmp/raw_<id>.json \
+  --raw /tmp/raw_<id>.tsv \   # или /tmp/raw_<id>.json
   --out /tmp/plan_<id>.json
 ```
 
@@ -86,19 +101,21 @@ python3 tools/monitor.py plan \
 На повторных запусках список обычно состоит из 0–3 URL (вместо 20–40).
 
 - Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
-- Иначе открыть каждый URL из `plan.detail_urls`, выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить массив в `/tmp/details_<id>.json`:
-  ```json
-  { "schema_version": 1, "observed_at": "<UTC ISO>", "lots": [ ... ] }
+- **Режим A (без JS-eval):** открыть каждый URL из `plan.detail_urls`, прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv`:
+  ```tsv
+  lot_id	vin	seller	seller_approved	sale_doc	export_ok	primary_damage	secondary_damage	status	airbags	keys
+  1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Front end	None	Run and Drive	Intact	Present
   ```
-- Если на любой странице получен `status: "blocked"` — остановиться и сообщить в отчёте (частичные данные не публиковать).
+- **Режим B (с JS-eval):** на каждой странице выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить `/tmp/details_<id>.json` (`{"schema_version": 1, "observed_at": "<UTC ISO>", "lots": [...]}`).
+- Если на любой странице получена блокировка Cloudflare/CAPTCHA — остановиться и сообщить в отчёте.
 
 ### Шаг 4. Сборка снапшота, обновление кэша и расчёт diff (`build`)
 
 ```bash
 python3 tools/monitor.py build \
   --search <id> \
-  --raw /tmp/raw_<id>.json \
-  --details /tmp/details_<id>.json \
+  --raw /tmp/raw_<id>.tsv \       # или .json
+  --details /tmp/details_<id>.tsv \  # или .json; опустить, если шаг 3 не требовался
   --write-snapshot \
   --update-cache \
   --skip-unchanged \

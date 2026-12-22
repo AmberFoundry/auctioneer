@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -634,6 +634,270 @@ def load_snapshot_csv(path: Path) -> list[dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
+# Flexible raw input loading (JSON from JS extractor OR compact TSV from no-JS browsers)
+# ---------------------------------------------------------------------------
+
+def _parse_bool_tri(val: Any) -> bool | None:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if s in ("true", "yes", "y", "1"):
+        return True
+    if s in ("false", "no", "n", "0"):
+        return False
+    return None
+
+
+def _parse_usd_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(round(val))
+    s = str(val).strip()
+    if not s or s in ("-", "—", "N/A", "null", "none"):
+        return None
+    m = re.search(r"([\d,]+)", s)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def _parse_hp_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    m = re.search(r"(\d{2,3})", str(val))
+    return int(m.group(1)) if m else None
+
+
+def _parse_est_range(val: Any) -> tuple[int | None, int | None]:
+    if not val:
+        return None, None
+    nums = re.findall(r"(\d[\d,]*)", str(val))
+    if len(nums) >= 2:
+        return int(nums[0].replace(",", "")), int(nums[1].replace(",", ""))
+    return None, None
+
+
+def _parse_mileage_str(val: Any) -> tuple[int | None, float | None, str | None]:
+    if val is None or val == "":
+        return None, None, None
+    if isinstance(val, (int, float)):
+        if val >= 1000:
+            return int(round(val)), None, None
+        return None, float(val), None
+    s = str(val).strip()
+    if not s or s in ("-", "—", "N/A"):
+        return None, None, None
+    odo_status: str | None = None
+    sm = re.search(r"\b(Not Actual|Actual|Exempt|Exceeds Mechanical Limits|Unknown)\b", s, re.I)
+    if sm:
+        odo_status = sm.group(1)
+    km = re.search(r"(\d+(?:\.\d+)?)\s*k\b", s, re.I)
+    if km:
+        return None, float(km.group(1)), odo_status
+    nm = re.search(r"(\d[\d,]*)", s)
+    if nm:
+        num = int(nm.group(1).replace(",", ""))
+        if num >= 1000 or re.search(r"\bmi(?:les)?\b", s, re.I):
+            return num, None, odo_status
+        return None, float(num), odo_status
+    return None, None, odo_status
+
+
+def normalize_auction_start_gmt(raw: Any) -> str | None:
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s or s.upper() in ("TBD", "N/A", "-", "—"):
+        return None
+    # ISO / YYYY-MM-DD HH:MM with optional GMT+N / UTC-N / Z
+    m = re.match(
+        r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?\s*(?:Z|(?:GMT|UTC)\s*([+-]\d{1,2})?)?$",
+        s,
+        re.I,
+    )
+    if m:
+        dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        if m.group(3):
+            dt = dt - timedelta(hours=int(m.group(3)))
+        return dt.strftime("%Y-%m-%d %H:%M")
+    # Text date with explicit GMT/UTC offset, e.g. "Dec 23, 2026 16:00 GMT+1"
+    gm = re.search(r"(?:GMT|UTC)\s*([+-]\d{1,2})?", s, re.I)
+    if gm:
+        offset = int(gm.group(1)) if gm.group(1) else 0
+        cleaned = re.sub(r"\s*(?:GMT|UTC)\s*[+-]?\d{0,2}\s*$", "", s, flags=re.I).strip().rstrip(",")
+        for fmt in ("%b %d, %Y %H:%M", "%d %b %Y %H:%M", "%d %b %Y, %H:%M", "%B %d, %Y %H:%M"):
+            try:
+                dt = datetime.strptime(cleaned, fmt).replace(tzinfo=timezone.utc) - timedelta(hours=offset)
+                return dt.strftime("%Y-%m-%d %H:%M")
+            except ValueError:
+                continue
+    return s
+
+
+def _normalize_raw_lot_record(rec: dict[str, Any]) -> dict[str, Any]:
+    out = dict(rec)
+    if "lot_id" in out and out["lot_id"] is not None:
+        out["lot_id"] = str(out["lot_id"]).strip()
+    if "vin" in out and out["vin"] is not None:
+        out["vin"] = str(out["vin"]).strip().upper()
+    if "year" in out and out["year"] not in (None, ""):
+        try:
+            out["year"] = int(out["year"])
+        except (TypeError, ValueError):
+            out["year"] = None
+    if out.get("horsepower") is None and out.get("hp") not in (None, ""):
+        out["horsepower"] = _parse_hp_int(out.get("hp"))
+    elif out.get("horsepower") not in (None, ""):
+        out["horsepower"] = _parse_hp_int(out.get("horsepower"))
+
+    if out.get("mileage") not in (None, "") and out.get("odometer_mi") is None and out.get("mileage_k") is None:
+        omi, mk, ost = _parse_mileage_str(out.get("mileage"))
+        out["odometer_mi"] = omi
+        out["mileage_k"] = mk
+        if ost and not out.get("odometer_status"):
+            out["odometer_status"] = ost
+    else:
+        if isinstance(out.get("odometer_mi"), str):
+            omi, mk, ost = _parse_mileage_str(out["odometer_mi"])
+            out["odometer_mi"] = omi
+            if mk is not None and out.get("mileage_k") is None:
+                out["mileage_k"] = mk
+            if ost and not out.get("odometer_status"):
+                out["odometer_status"] = ost
+        if isinstance(out.get("mileage_k"), str):
+            omi, mk, ost = _parse_mileage_str(out["mileage_k"])
+            out["mileage_k"] = mk
+            if omi is not None and out.get("odometer_mi") is None:
+                out["odometer_mi"] = omi
+            if ost and not out.get("odometer_status"):
+                out["odometer_status"] = ost
+
+    if "seller_approved" in out:
+        out["seller_approved"] = _parse_bool_tri(out["seller_approved"])
+    if "export_ok" in out:
+        out["export_ok"] = _parse_bool_tri(out["export_ok"])
+
+    if out.get("est") not in (None, "") and out.get("est_min_usd") is None and out.get("est_max_usd") is None:
+        emin, emax = _parse_est_range(out["est"])
+        out["est_min_usd"] = emin
+        out["est_max_usd"] = emax
+    else:
+        if "est_min_usd" in out:
+            out["est_min_usd"] = _parse_usd_int(out["est_min_usd"])
+        if "est_max_usd" in out:
+            out["est_max_usd"] = _parse_usd_int(out["est_max_usd"])
+
+    if out.get("current_bid_usd") is None and out.get("bid") not in (None, ""):
+        out["current_bid_usd"] = _parse_usd_int(out["bid"])
+    elif "current_bid_usd" in out:
+        out["current_bid_usd"] = _parse_usd_int(out["current_bid_usd"])
+
+    if out.get("buy_now_usd") is None and out.get("buy_now") not in (None, ""):
+        out["buy_now_usd"] = _parse_usd_int(out["buy_now"])
+    elif "buy_now_usd" in out:
+        out["buy_now_usd"] = _parse_usd_int(out["buy_now_usd"])
+
+    raw_start = out.get("auction_start_gmt") or out.get("auction_start")
+    if raw_start:
+        out["auction_start_gmt"] = normalize_auction_start_gmt(raw_start)
+
+    # Normalize empty strings on optional text fields to None
+    for fld in ("secondary_damage", "loss_type", "primary_damage", "airbags", "keys", "odometer_status", "sale_status", "url", "vehicle_status"):
+        if fld in out and isinstance(out[fld], str) and out[fld].strip() == "":
+            out[fld] = None
+
+    return out
+
+
+def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
+    meta: dict[str, str] = {}
+    data_lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            # Parse `# key=value key2=value2` metadata headers
+            for m in re.finditer(r"(\w+)=([^\s#]+)", stripped[1:]):
+                meta[m.group(1)] = m.group(2)
+            continue
+        data_lines.append(line)
+    if not data_lines:
+        return meta, []
+    reader = csv.DictReader(data_lines, delimiter="\t")
+    rows = [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in reader]
+    return meta, rows
+
+
+def load_raw_search_input(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
+        meta, rows = _parse_tsv_with_meta(text)
+        counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
+        raw: dict[str, Any] = {
+            "schema_version": 1,
+            "status": meta.get("status", "ok"),
+            "reason": meta.get("reason"),
+            "calibrated": False,
+            "source_mode": "tsv",
+            "search_url": meta.get("search_url", ""),
+            "observed_at": meta.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
+            "counter_after": int(counter_val) if counter_val else None,
+            "lots": [_normalize_raw_lot_record(r) for r in rows],
+        }
+        return raw
+
+    raw = json.loads(text)
+    if isinstance(raw, dict) and isinstance(raw.get("lots"), list):
+        raw["lots"] = [_normalize_raw_lot_record(r) if isinstance(r, dict) else r for r in raw["lots"]]
+    return raw
+
+
+def load_raw_details_input(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
+        meta, rows = _parse_tsv_with_meta(text)
+        lots = []
+        for r in rows:
+            norm = _normalize_raw_lot_record(r)
+            if "vehicle_status" not in norm and norm.get("status") not in ("ok", "blocked", "not_found", "layout_error", None):
+                norm["vehicle_status"] = norm.pop("status")
+            norm.setdefault("status", "ok")
+            if norm.get("odometer") not in (None, "") and norm.get("odometer_mi") is None:
+                omi, _mk, ost = _parse_mileage_str(norm.get("odometer"))
+                norm["odometer_mi"] = omi
+                if ost and not norm.get("odometer_status"):
+                    norm["odometer_status"] = ost
+            lots.append(norm)
+        return {
+            "schema_version": 1,
+            "observed_at": meta.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "lots": lots,
+        }
+
+    det = json.loads(text)
+    if isinstance(det, dict) and isinstance(det.get("lots"), list):
+        norm_lots = []
+        for r in det["lots"]:
+            if not isinstance(r, dict):
+                norm_lots.append(r)
+                continue
+            status_val = r.get("status")
+            nr = _normalize_raw_lot_record(r)
+            if status_val is not None:
+                nr["status"] = status_val
+            norm_lots.append(nr)
+        det["lots"] = norm_lots
+    return det
+
+
+# ---------------------------------------------------------------------------
 # Core evaluation pipeline (shared by `plan` and `build`)
 # ---------------------------------------------------------------------------
 
@@ -655,6 +919,11 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
         return EXIT_LAYOUT, "Поле `lots` отсутствует или не является массивом."
 
     counter_after = raw.get("counter_after")
+    if raw.get("source_mode") == "tsv" and counter_after is None:
+        return (
+            EXIT_INCOMPLETE,
+            "В TSV-выгрузке не указан заголовок `# all=<N>` (или `# counter_after=<N>`) со счётчиком All (N).",
+        )
     if counter_after is not None:
         unique_ids = {l.get("lot_id") for l in lots if isinstance(l, dict) and l.get("lot_id")}
         if len(unique_ids) != int(counter_after):
@@ -1176,7 +1445,7 @@ def render_lot_pr(
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     common_rules, search_cfg, model_rules = load_configs(repo_root, args.search)
-    raw = json.loads(Path(args.raw).read_text(encoding="utf-8"))
+    raw = load_raw_search_input(Path(args.raw))
 
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
@@ -1192,6 +1461,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "status": "ok",
         "search": args.search,
         "observed_at": raw.get("observed_at"),
+        "source_mode": raw.get("source_mode", "json"),
         "calibrated": bool(raw.get("calibrated", False)),
         "total_raw": ev["total_raw"],
         "candidates_count": ev["passed_count"],
@@ -1214,7 +1484,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 def cmd_build(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     common_rules, search_cfg, model_rules = load_configs(repo_root, args.search)
-    raw = json.loads(Path(args.raw).read_text(encoding="utf-8"))
+    raw = load_raw_search_input(Path(args.raw))
 
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
@@ -1224,7 +1494,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     details_map: dict[str, dict[str, Any]] = {}
     if args.details:
-        det_raw = json.loads(Path(args.details).read_text(encoding="utf-8"))
+        det_raw = load_raw_details_input(Path(args.details))
         for entry in det_raw.get("lots") or []:
             if entry.get("status") == "blocked":
                 out = {"status": "blocked", "exit_code": EXIT_BLOCKED, "reason": entry.get("reason") or "Blocked on lot detail page"}

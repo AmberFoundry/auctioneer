@@ -457,6 +457,67 @@ class TestEndToEndPipeline(unittest.TestCase):
         rc = monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--dry-run"])
         self.assertEqual(rc, 0)
 
+    def test_tsv_no_js_pipeline_and_normalizers(self) -> None:
+        # Missing `# all=N` in TSV must fail with exit code 2 (incomplete)
+        bad_tsv = self.tmp / "bad.tsv"
+        bad_tsv.write_text(
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tdamage\tstatus\tauction_start\n"
+            "1-81111111\tWA1GAAFY5R2000555\t15.4k mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tFront end\tRun and Drive\t2026-12-23 16:00 GMT+1\n",
+            encoding="utf-8",
+        )
+        rc_bad = monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(bad_tsv), "--offline", "--known-index", str(self.known_path)])
+        self.assertEqual(rc_bad, monitor.EXIT_INCOMPLETE)
+
+        # Valid TSV search + details TSV with GMT+1 offset, $ ranges, `261HP`, `15,600 mi Actual`
+        raw_tsv = self.tmp / "raw.tsv"
+        raw_tsv.write_text(
+            "# all=2 observed_at=2026-12-22T22:10:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-81111111\tWA1GAAFY5R2000555\t261HP\t15,600 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,200 - $16,400\t2026-12-23 16:00 GMT+1\t$500\t$14,500\tupcoming\n"
+            "0-46616776\tWA1EAAFY0R2054190\t261HP\t15k\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston South (MA)\tCollision | Left front\tRun and Drive\t$12,740 – $19,430\tDec 23, 2026 14:30 GMT\t$0\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        plan_out = self.tmp / "tsv_plan.json"
+        rc_plan = monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(raw_tsv), "--out", str(plan_out), "--offline", "--known-index", str(self.known_path)])
+        self.assertEqual(rc_plan, 0)
+        plan = json.loads(plan_out.read_text(encoding="utf-8"))
+        self.assertEqual(plan["source_mode"], "tsv")
+        self.assertEqual([d["lot_id"] for d in plan["detail_urls"]], ["1-81111111"])
+
+        det_tsv = self.tmp / "details.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-81111111\tWA1GAAFY5R2000555\tInsurance Company\tyes\tSalvage (OH)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "tsv_build.json"
+        rc_build = monitor.main(
+            [
+                "--repo-root", str(self.tmp),
+                "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--details", str(det_tsv),
+                "--write-snapshot",
+                "--update-cache",
+                "--out", str(build_out),
+                "--offline",
+                "--known-index", str(self.known_path),
+            ]
+        )
+        self.assertEqual(rc_build, 0)
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["new_for_pr_count"], 1)
+        lot = rep["new_for_pr"][0]
+        self.assertEqual(lot["year"], 2024)  # Derived from VIN 10th char 'R'
+        self.assertEqual(lot["mileage_k"], 16)  # 15,600 rounded half-up -> 16
+        self.assertEqual(lot["est_min_usd"], 11200)
+        self.assertEqual(lot["est_max_usd"], 16400)
+        self.assertEqual(lot["current_bid_usd"], 500)
+        self.assertEqual(lot["buy_now_usd"], 14500)
+        self.assertEqual(lot["auction_start_gmt"], "2026-12-23 15:00")  # GMT+1 -> GMT
+        self.assertEqual(lot["secondary_damage"], "None")
+
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
         if not js_test.exists():
