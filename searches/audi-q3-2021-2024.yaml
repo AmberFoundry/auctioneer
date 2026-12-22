@@ -1,0 +1,32 @@
+# Поиск: Audi Q3 40/45 TFSI 2021–2024, все комплектации
+# Общие правила: rules/common.md. Правила модели: rules/audi-q3-2021-2024.md
+
+id: audi-q3-2021-2024
+model_rules: rules/audi-q3-2021-2024.md
+
+# Фильтры сайта (bid.cars). Привод не фильтруем: у всех Q3 этих лет в США quattro
+site:
+  url: https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=Audi&model=Q3&year-from=2021&year-to=2024&auction-type=All&odometer-from=0&odometer-to=75000
+  make: Audi
+  model: Q3
+  year: [2021, 2024]
+  odometer_mi: [0, 75000]
+
+# Комплектации и мотор (см. правила модели). Prestige у Q3 в эти годы нет
+trims:
+  include: [Premium, Premium Plus]
+engine:
+  include: [40 TFSI, 45 TFSI]
+
+# Уверенность по пробегу, тыс. миль (rules/common.md, раздел 4)
+mileage_confidence:
+  full: 50
+  zero: 75
+  m: 65
+  s: 0.5
+
+# Исключаемые повреждения (rules/common.md, раздел 3)
+exclude_damage: [Rollover, Water, Flood, Fire, Burn]
+
+# Продавец (rules/common.md, разделы 1–2)
+seller: insurance_only
