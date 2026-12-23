@@ -59,6 +59,8 @@ query_budget:
 cf_challenge_policy:
   group_requests_by_domain: true
   wait_timeout_seconds: 600
+  max_prompts_per_run: null
+  resume_same_tab_on_challenge: true
   never_bypass_challenge: true
   penalize_quality_on_challenge_timeout: false
   penalize_quality_on_env_unreachable: false
