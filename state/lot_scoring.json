@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23T23:49:09Z",
+  "lots": {
+    "0-46141803": {
+      "lot_id": "0-46141803",
+      "vin": "WA1EAAFY0P2166632",
+      "search": "audi-q5-2021-2024",
+      "scored_at": "2026-12-23T23:49:09Z",
+      "desirability": {
+        "d_raw": 95.21856,
+        "d_display": 95.2,
+        "d_min": 95.2,
+        "d_max": 95.2,
+        "provisional": false,
+        "missing": [],
+        "weights": {
+          "trim": 0.45,
+          "mileage": 0.35,
+          "engine": 0.2
+        },
+        "components": {
+          "trim": 96.0,
+          "trim_base": 96.0,
+          "mileage": 91.5,
+          "mileage_raw": 91.4816,
+          "engine": 100.0,
+          "year": null
+        },
+        "confirmed_packages_applied": []
+      },
+      "restoration_risk": {
+        "evaluated": true,
+        "r_raw": 12.5,
+        "r_display": 12.5,
+        "r_min": 12.5,
+        "r_max": 12.5,
+        "provisional": false,
+        "unknown_criteria": [],
+        "critical_criteria": [],
+        "blocking_issues": [],
+        "gates": [],
+        "dashboard": {
+          "evaluated": true,
+          "ignition_state": "engine_running",
+          "warnings": [
+            "pre_sense_adas"
+          ],
+          "warning_signals": [
+            {
+              "warning": "pre_sense_adas",
+              "criterion": "electronics_adas"
+            }
+          ],
+          "odometer_photo_mi": 33356,
+          "notes": "~950 RPM idle (READY, P); Left/Right tail light faulty + Audi pre sense icon (из-за сорванного заднего бампера/фонаря); Check Engine и SRS/Airbag не горят (фото 7/20, 16/20)."
+        },
+        "body_map": {
+          "evaluated": true,
+          "visible_elements": 23,
+          "intact": 19,
+          "cosmetic": 1,
+          "deformed": 1,
+          "missing_or_destroyed": 2,
+          "not_visible": 0,
+          "severe_ratio_pct": 13.0,
+          "any_damage_ratio_pct": 17.4,
+          "elements": {
+            "front_bumper": "intact",
+            "grille_radar": "intact",
+            "radiator_core_support": "intact",
+            "hood": "intact",
+            "headlight_left": "intact",
+            "headlight_right": "intact",
+            "fender_front_left": "intact",
+            "fender_front_right": "intact",
+            "door_front_left": "intact",
+            "door_rear_left": "intact",
+            "door_front_right": "intact",
+            "door_rear_right": "intact",
+            "quarter_rear_left": "intact",
+            "quarter_rear_right": "intact",
+            "rocker_sills": "intact",
+            "pillars_abc": "intact",
+            "rear_bumper": "missing_or_destroyed",
+            "tailgate": "deformed",
+            "taillight_left": "cosmetic",
+            "taillight_right": "missing_or_destroyed",
+            "windshield": "intact",
+            "panoramic_roof": "intact",
+            "wheels_suspension_alignment": "intact"
+          }
+        },
+        "scores": {
+          "structure": {
+            "score": 25,
+            "reason": "Задний силовой брус визуально прямой, задние четверти и алюминиевый подрамник (фото днища 6/20) целы; крышка багажника замята и стекло разбито, пол ниши запаски внутри не виден — нужна проверка задней панели при разборе.",
+            "source": "bid.cars фото 3/20, 4/20, 6/20, 17/20"
+          },
+          "srs": {
+            "score": 0,
+            "reason": "Все подушки безопасности (руль, торпедо, шторки, сиденья) визуально целы; на заведённой приборке лампа SRS/Airbag не горит.",
+            "source": "bid.cars фото 5/20, 7/20, 8/20, 16/20"
+          },
+          "powertrain": {
+            "score": 0,
+            "reason": "Удар строго сзади, подкапотное чистое и целое (антифриз в норме, течей нет), Run and Drive, ~950 RPM на приборке без Check Engine/EPC (по визуальным данным, без сканера).",
+            "source": "bid.cars фото 7/20, 10/20, 16/20"
+          },
+          "suspension_steering": {
+            "score": 0,
+            "reason": "Все 4 колеса стоят ровно в арках, задний подрамник/рычаги/пружина на фото днища 6/20 целы; ламп ABS/EPS нет.",
+            "source": "bid.cars фото 6/20, 14/20, 15/20"
+          },
+          "electronics_adas": {
+            "score": 50,
+            "reason": "На заведённой приборке сообщения Left/Right tail light faulty и жёлтый значок Audi pre sense (ожидаемо при сорванном заднем бампере, парктрониках и радарах Side Assist); потребуются фонарь/жгут, проверка радаров и калибровка ADAS.",
+            "source": "bid.cars фото 7/20, 12/20, 16/20"
+          }
+        }
+      },
+      "value_assessment": {
+        "status": "full",
+        "budget_compass_usd": 15000,
+        "gel_per_usd": 2.59,
+        "live_prices": {
+          "current_bid_usd": 0.0,
+          "seller_reserve_usd": 16125.0,
+          "buy_now_usd": 16125.0,
+          "sale_type": "On Approval",
+          "rounds_count": 1
+        },
+        "reference_bid_usd": 16125.0,
+        "reference_bid_label": "seller_reserve",
+        "fees_at_ref_bid": {
+          "source": "reference_table",
+          "schedule": "iaai_standard",
+          "buyer_fee_usd": 967.5,
+          "virtual_bid_fee_usd": 165.0,
+          "fixed_yard_fees_usd": 140.0,
+          "auction_fees_usd": 1272.5,
+          "broker_fee_usd": 350.0,
+          "total_fees_usd": 1622.5
+        },
+        "logistics": {
+          "us_state": "CA",
+          "routing_source": "state:CA",
+          "export_port": "ca",
+          "export_port_label": "Los Angeles / Long Beach (CA) -> Batumi/Poti",
+          "transit_days": [
+            45,
+            65
+          ],
+          "inland_usd": 300.0,
+          "inland_source": "bidcars_override",
+          "ocean_suv_usd": 2250.0,
+          "port_unloading_georgia_usd": 250.0,
+          "insurance_usd": 200.0,
+          "total_logistics_usd": 3000.0
+        },
+        "customs": {
+          "engine_cc": 1984,
+          "manufacture_year": 2023,
+          "declaration_year": 2027,
+          "age": 4,
+          "over_6y_cliff": false,
+          "excise_rate_gel_per_cc": 1.5,
+          "excise_gel": 2976.0,
+          "import_duty_gel": 119.04,
+          "fixed_fees_gel": 480.0,
+          "total_gel": 3575.04,
+          "gel_per_usd": 2.59,
+          "total_usd": 1380.32
+        },
+        "customs_2020_build_risk": null,
+        "customs_2020_penalty_usd": null,
+        "landed_before_repair_usd": 22127.82,
+        "myauto_reference_corridor_usd": [
+          26000,
+          35000
+        ],
+        "market_asking_median_usd": 30000.0,
+        "market_vin_tier": "light",
+        "effective_market_value_usd": 28200.0,
+        "market_source": "myauto.ge (2026-12-23, растаможенные в Грузии: 2023 Q5 14k–17k km $30k–$35.5k, 2022 Q5 51k km $28.3k; поправка light ×0.94)",
+        "v_limit_usd": null,
+        "scenarios": {
+          "expected": {
+            "repair_usd": 2500.0,
+            "buffer_usd": 800.0,
+            "total_cost_at_ref_bid_usd": 25427.82,
+            "equity_usd": 2772.18,
+            "discount_pct": 9.8
+          },
+          "high": {
+            "repair_usd": 4200.0,
+            "buffer_usd": 800.0,
+            "total_cost_at_ref_bid_usd": 27127.82,
+            "equity_usd": 1072.18,
+            "discount_pct": 3.8
+          }
+        },
+        "b_max": {
+          "expected": {
+            "parity_0pct": 18700,
+            "discount_15pct": 14650,
+            "discount_20pct": 13250
+          },
+          "high": {
+            "parity_0pct": 17100,
+            "discount_15pct": 12950,
+            "discount_20pct": 11550
+          }
+        }
+      },
+      "manual_obs": {
+        "lot_id": "0-46141803",
+        "vin": "WA1EAAFY0P2166632",
+        "manufacture_year": 2023,
+        "manufacture_date_raw": "06/23",
+        "confirmed_packages": [],
+        "window_sticker_source": "bid.cars photo 18/20 (MSRP $54,250; Premium Plus 9S9/3FU/9VS/KA6)",
+        "restoration_risk": {
+          "dashboard": {
+            "ignition_state": "engine_running",
+            "warnings": [
+              "pre_sense_adas"
+            ],
+            "odometer_photo_mi": 33356,
+            "notes": "~950 RPM idle (READY, P); Left/Right tail light faulty + Audi pre sense icon (из-за сорванного заднего бампера/фонаря); Check Engine и SRS/Airbag не горят (фото 7/20, 16/20)."
+          },
+          "body_map": {
+            "front_bumper": "intact",
+            "grille_radar": "intact",
+            "radiator_core_support": "intact",
+            "hood": "intact",
+            "headlight_left": "intact",
+            "headlight_right": "intact",
+            "fender_front_left": "intact",
+            "fender_front_right": "intact",
+            "door_front_left": "intact",
+            "door_rear_left": "intact",
+            "door_front_right": "intact",
+            "door_rear_right": "intact",
+            "quarter_rear_left": "intact",
+            "quarter_rear_right": "intact",
+            "rocker_sills": "intact",
+            "pillars_abc": "intact",
+            "rear_bumper": "missing_or_destroyed",
+            "tailgate": "deformed",
+            "taillight_left": "cosmetic",
+            "taillight_right": "missing_or_destroyed",
+            "windshield": "intact",
+            "panoramic_roof": "intact",
+            "wheels_suspension_alignment": "intact"
+          },
+          "scores": {
+            "structure": {
+              "score": 25,
+              "reason": "Задний силовой брус визуально прямой, задние четверти и алюминиевый подрамник (фото днища 6/20) целы; крышка багажника замята и стекло разбито, пол ниши запаски внутри не виден — нужна проверка задней панели при разборе.",
+              "source": "bid.cars фото 3/20, 4/20, 6/20, 17/20"
+            },
+            "srs": {
+              "score": 0,
+              "reason": "Все подушки безопасности (руль, торпедо, шторки, сиденья) визуально целы; на заведённой приборке лампа SRS/Airbag не горит.",
+              "source": "bid.cars фото 5/20, 7/20, 8/20, 16/20"
+            },
+            "powertrain": {
+              "score": 0,
+              "reason": "Удар строго сзади, подкапотное чистое и целое (антифриз в норме, течей нет), Run and Drive, ~950 RPM на приборке без Check Engine/EPC (по визуальным данным, без сканера).",
+              "source": "bid.cars фото 7/20, 10/20, 16/20"
+            },
+            "suspension_steering": {
+              "score": 0,
+              "reason": "Все 4 колеса стоят ровно в арках, задний подрамник/рычаги/пружина на фото днища 6/20 целы; ламп ABS/EPS нет.",
+              "source": "bid.cars фото 6/20, 14/20, 15/20"
+            },
+            "electronics_adas": {
+              "score": 50,
+              "reason": "На заведённой приборке сообщения Left/Right tail light faulty и жёлтый значок Audi pre sense (ожидаемо при сорванном заднем бампере, парктрониках и радарах Side Assist); потребуются фонарь/жгут, проверка радаров и калибровка ADAS.",
+              "source": "bid.cars фото 7/20, 12/20, 16/20"
+            }
+          },
+          "blocking_issues": []
+        },
+        "value_inputs": {
+          "bidcars_trucking_usd": 300,
+          "repair_expected_usd": 2500,
+          "repair_high_usd": 4200,
+          "buffer_usd": 800,
+          "market_asking_median_usd": 30000,
+          "market_vin_tier": "light",
+          "market_source": "myauto.ge (2026-12-23, растаможенные в Грузии: 2023 Q5 14k–17k km $30k–$35.5k, 2022 Q5 51k km $28.3k; поправка light ×0.94)"
+        }
+      }
+    }
+  }
+}
