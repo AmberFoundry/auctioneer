@@ -12,11 +12,21 @@
 
 ## Выбор браузера для `bid.cars` (Cloudflare)
 
-На практике `bid.cars` защищён Cloudflare, который часто зацикливает встроенные агентские webview/Chromium (из-за нестандартного `User-Agent` и списка брендов без `Google Chrome`).
+На практике `bid.cars` защищён Cloudflare, который часто блокирует облачные песочницы и встроенные webview/Chromium (из-за нестандартного `User-Agent` и списка брендов без `Google Chrome`).
 
-- **Предпочтительно (без JS-eval):** облачный браузер агента (например, cloud browser в Claude) → используйте **Режим A (компактный TSV)** ниже.
-- **Оптимально (с JS-eval):** настоящий Chrome с расширением агента (например, Chrome + Claude in Chrome) → используйте **Режим B (`tools/bidcars_extract.js`)**: минимальный расход токенов и автоматическая прокрутка/парсинг.
-- Если в текущем браузере появилась проверка Cloudflare/CAPTCHA — **не пытайтесь её обходить**, остановитесь и сообщите в отчёте (код `3`).
+Общее правило для всех агентов: если появилась проверка Cloudflare/CAPTCHA — **не пытайтесь её обходить**, остановитесь и сообщите в отчёте (код `3`).
+
+### Antigravity (Gemini)
+
+- **`Remote` (облачная песочница):** встроенный браузер получает `HTTP 403` от Cloudflare на `bid.cars` (проверено 22.12.2026) — для сбора `bid.cars` не подходит.
+- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP, поддержкой JS-eval (**Режим B**, `tools/bidcars_extract.js`) и интерактивным перехватом вкладки (`Stop` / `Take control`). При включённом *Remote Control* (`Settings → Environments`) можно запускать и контролировать с телефона или `antigravity.google.com`.
+- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается напрямую к установленному Google Chrome (v144+) через Chrome DevTools MCP (`chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**) — самый устойчивый к Cloudflare вариант.
+
+### Claude
+
+- **Предпочтительно (без JS-eval):** облачный браузер Claude → используйте **Режим A (компактный TSV)** ниже.
+- **Оптимально (с JS-eval):** настоящий Chrome с расширением *Claude in Chrome* → используйте **Режим B (`tools/bidcars_extract.js`)**: минимальный расход токенов и автоматическая прокрутка/парсинг.
+- Встроенный браузер приложения Claude часто зацикливается на проверке Cloudflare.
 
 ---
 
