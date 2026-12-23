@@ -71,6 +71,9 @@ class TestParsingAndTimezones(unittest.TestCase):
         self.assertEqual(rec["lot_id"], "1-75017176")
         self.assertEqual(rec["current"]["buy_now_usd"], 9899)
         self.assertIsNone(rec["current"]["current_bid_usd"])
+        self.assertEqual(history.normalize_sale_type("No reserve"), "Pure Sale")
+        self.assertEqual(history.normalize_sale_type("Pure sale"), "Pure Sale")
+        self.assertEqual(history.normalize_sale_type("Minimum bid: Seller reserve not yet met"), "On Minimum Bid")
 
 
 class TestVerificationAndGuards(unittest.TestCase):

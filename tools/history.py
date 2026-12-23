@@ -241,7 +241,7 @@ def normalize_sale_type(raw: str | None) -> str | None:
     low = str(raw).strip().lower()
     if not low or low in ("-", "---", "n/a", "unknown", "null", "none"):
         return None
-    if "pure" in low:
+    if "pure" in low or "no reserve" in low or "without reserve" in low:
         return "Pure Sale"
     if "minimum" in low or "reserve" in low:
         return "On Minimum Bid"
@@ -1782,7 +1782,15 @@ def _build_vehicle_report(
                 f"на {prev_hist_reserve['observed_at']} — Историческое)"
             )
         else:
-            reserve_display = "Не установлено"
+            hint_parts = [
+                f"{h['source']}: {_fmt_usd(h['value'])}"
+                for h in (reserve_res.get("hints") or [])
+                if not h.get("guard")
+            ]
+            st_note = sale_type_res["value"] or ""
+            hint_note = f"неподтв. подсказка: {', '.join(hint_parts)}" if hint_parts else ""
+            parts = [p for p in (st_note, hint_note) if p]
+            reserve_display = f"Не установлено ({'; '.join(parts)})" if parts else "Не установлено"
 
     # Step 6: Compute material diff (было -> стало) against previous baseline (§7)
     observed_iso = observed_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -1927,12 +1935,21 @@ def _build_vehicle_report(
     }
 
 
+def _fmt_metric_cell(field_res: dict[str, Any], short: bool = False) -> str:
+    if field_res["value"] is not None:
+        return _fmt_usd(field_res["value"]) if short else f"{_fmt_usd(field_res['value'])} ({field_res['verification']})"
+    if field_res["verification"] == "Конфликт" and field_res.get("conflicts"):
+        vals = " / ".join(_fmt_usd(c["value"]) for c in field_res["conflicts"])
+        return f"Конфликт: {vals}"
+    return "—" if short else field_res["verification"]
+
+
 def _render_card_sections(v: dict[str, Any], total_registry_sources: int) -> dict[str, str]:
     f = v["fields"]
     lot_link = f"[{v['lot_id']}]({v['url']})" if v.get("url") else str(v.get("lot_id") or "—")
     model_str = " ".join(str(x) for x in (v.get("year"), v.get("trim")) if x).strip() or v["vin"]
-    cb_str = f"{_fmt_usd(f['current_bid']['value'])} ({f['current_bid']['verification']})" if f["current_bid"]["value"] is not None else f["current_bid"]["verification"]
-    bn_str = f"{_fmt_usd(f['buy_now']['value'])} ({f['buy_now']['verification']})" if f["buy_now"]["value"] is not None else f["buy_now"]["verification"]
+    cb_str = _fmt_metric_cell(f["current_bid"], short=False)
+    bn_str = _fmt_metric_cell(f["buy_now"], short=False)
     st_str = v["current_resolved"]["status"]
     if v["sold_confirmed"]:
         st_str = "**Sold (подтверждено)**"
@@ -2110,8 +2127,8 @@ def render_chat_summary(
     for v in active:
         model_s = " ".join(str(x) for x in (v.get("year"), v.get("trim")) if x).strip() or v["vin"]
         lot_s = f"[{v['lot_id']}]({v['url']})" if v.get("url") else str(v.get("lot_id") or v["vin"])
-        cb_s = _fmt_usd(v["fields"]["current_bid"]["value"])
-        bn_s = _fmt_usd(v["fields"]["buy_now"]["value"])
+        cb_s = _fmt_metric_cell(v["fields"]["current_bid"], short=True)
+        bn_s = _fmt_metric_cell(v["fields"]["buy_now"], short=True)
         t_s = f"{v['timed_display']['local']} / {v['timed_display']['countdown']}" if v["fields"]["timed"]["value"] else "—"
         l_s = f"{v['live_display']['local']} (`{v['live_display']['gmt']}`) / {v['live_display']['countdown']}"
         lines.append(f"| {model_s} | {lot_s} | {cb_s} | {v['reserve_display']} | {bn_s} | {t_s} | {l_s} |")
