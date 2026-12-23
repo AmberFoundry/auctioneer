@@ -264,6 +264,15 @@ class TestEndToEndAndCardMarkers(unittest.TestCase):
         self.assertIn("## Скоринг", updated)
         self.assertIn(sc.CARD_SCORING_DETAIL_START, updated)
 
+        # Legacy unmarked ## Скоринг section is cleanly replaced without touching neighboring sections
+        legacy_card = (
+            "# Card\n\n## Резюме\n\n## Скоринг\n\nСтарый черновик v0.1 D=91.9\n\n## Смежные источники\n\n- Link\n\n## Открытые вопросы\n"
+        )
+        upgraded = sc.apply_scoring_card_updates(legacy_card, rendered)
+        self.assertNotIn("v0.1", upgraded)
+        self.assertIn("Детали скоринга", upgraded)
+        self.assertIn("## Смежные источники\n\n- Link", upgraded)
+
         # PR single-comment merge preserves history block
         hist_comment = f"{hist.HISTORY_COMMENT_MARKER}\n### Аукционная история\n- Статус: On Approval"
         merged_1 = sc.merge_pr_comment_body(hist_comment, rendered["pr_comment_block"])

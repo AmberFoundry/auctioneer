@@ -1331,7 +1331,14 @@ def render_card_sections(item: dict[str, Any], scored_at: str) -> dict[str, str]
     }
 
 
-def _replace_or_insert_marker(text: str, start_m: str, end_m: str, block: str, heading: str) -> str:
+def _replace_or_insert_marker(
+    text: str,
+    start_m: str,
+    end_m: str,
+    block: str,
+    heading: str,
+    replace_unmarked_section: bool = False,
+) -> str:
     pattern = re.compile(re.escape(start_m) + r".*?" + re.escape(end_m), re.S)
     if pattern.search(text):
         return pattern.sub(lambda _: block, text, count=1)
@@ -1339,9 +1346,14 @@ def _replace_or_insert_marker(text: str, start_m: str, end_m: str, block: str, h
     h_re = re.compile(rf"(^##\s+{re.escape(heading)}\s*$)", re.M)
     m = h_re.search(text)
     if m:
-        # Insert right before next ## heading or at end of file
         next_h = re.search(r"^##\s+", text[m.end():], re.M)
         insert_pos = m.end() + next_h.start() if next_h else len(text)
+        if replace_unmarked_section:
+            prefix = text[:m.end()].rstrip()
+            suffix = text[insert_pos:].lstrip("\n")
+            if suffix:
+                return f"{prefix}\n\n{block}\n\n{suffix}"
+            return f"{prefix}\n\n{block}\n"
         prefix = text[:insert_pos].rstrip()
         suffix = text[insert_pos:].lstrip("\n")
         if suffix:
@@ -1361,7 +1373,9 @@ def apply_scoring_card_updates(card_text: str, rendered: dict[str, str]) -> str:
     """Update scoring markers in a lot card without touching history markers or user prose."""
     out = card_text.replace("\r\n", "\n")
     out = _replace_or_insert_marker(out, CARD_SCORING_SUMMARY_START, CARD_SCORING_SUMMARY_END, rendered["summary_md"], "Резюме")
-    out = _replace_or_insert_marker(out, CARD_SCORING_DETAIL_START, CARD_SCORING_DETAIL_END, rendered["detail_md"], "Скоринг")
+    out = _replace_or_insert_marker(
+        out, CARD_SCORING_DETAIL_START, CARD_SCORING_DETAIL_END, rendered["detail_md"], "Скоринг", replace_unmarked_section=True
+    )
     out = _replace_or_insert_marker(out, CARD_SCORING_QUESTIONS_START, CARD_SCORING_QUESTIONS_END, rendered["questions_md"], "Открытые вопросы")
     if not out.endswith("\n"):
         out += "\n"
@@ -1761,15 +1775,22 @@ def _upsert_scoring_pr_comment(repo_root: Path, pr_number: int | None, scoring_b
             check=True,
             capture_output=True,
         )
-        return {"skipped": False, "comment_action": f"edited_comment:{existing_id}"}
+        action = f"edited_comment:{existing_id}"
+    else:
+        subprocess.run(
+            [gh_bin, "pr", "comment", str(pr_number), "--body", new_body],
+            cwd=str(repo_root),
+            check=True,
+            capture_output=True,
+        )
+        action = "created_comment"
 
     subprocess.run(
-        [gh_bin, "pr", "comment", str(pr_number), "--body", new_body],
+        [gh_bin, "pr", "edit", str(pr_number), "--add-label", "scored"],
         cwd=str(repo_root),
-        check=True,
         capture_output=True,
     )
-    return {"skipped": False, "comment_action": "created_comment"}
+    return {"skipped": False, "comment_action": action, "labels_added": ["scored"]}
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
