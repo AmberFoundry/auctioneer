@@ -835,7 +835,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
     env = args.env
     cf_policy = registry.get("cf_challenge_policy") or {}
     budget = registry.get("query_budget") or {}
-    max_core = int(budget.get("pass1_core_max_sources_per_lot", 5))
+    max_core = int(budget.get("pass1_core_max_sources_per_lot", 4))
+    pass1_order_list = budget.get("pass1_preferred_order") or ["vinscan", "finalbid", "statvin", "copart", "iaai"]
+    pass1_rank = {sid: idx for idx, sid in enumerate(pass1_order_list)}
+    pass2_esc_list = budget.get("pass2_escalation_sources") or ["bidcars", "lesniewski", "statvin", "cleaned_vin"]
 
     # Build domain-grouped plan
     http_pass: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -855,10 +858,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "url": _format_source_url(src, lot),
                 })
 
-        # Pass 1: Core sources ranked by max weight & env availability
+        # Pass 1: Core sources ordered by pass1_preferred_order (BidCars moved to Pass 2 escalation)
         candidates = []
         for src in registry.get("sources", []):
-            if src["id"] == "bid_rider":
+            if src["id"] not in pass1_rank:
                 continue
             if au and au not in (src.get("auctions") or []):
                 continue
@@ -867,9 +870,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             w = _max_source_weight(src)
             if w >= 0.70:
                 candidates.append((w, src))
-        # Prefer FinalBid before IAAI so FinalBid can supply Salvage # (Item ID)
-        preferred_order = {"bidcars": 0, "finalbid": 1, "vinscan": 2, "statvin": 3, "copart": 4, "iaai": 5, "lesniewski": 6}
-        candidates.sort(key=lambda pair: (preferred_order.get(pair[1]["id"], 50), -pair[0]))
+        candidates.sort(key=lambda pair: (pass1_rank.get(pair[1]["id"], 50), -pair[0]))
 
         # For recheck mode without triggers, keep core tighter (top 3); baseline gets up to max_core
         core_limit = 3 if (args.mode == "recheck" and lot["has_baseline"] and not lot["needs_escalation"]) else max_core
@@ -885,9 +886,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "guards": src.get("guards") or [],
             })
 
-        # Pass 2: Escalation candidates (on trigger or explicit calibration)
+        # Pass 2: Escalation candidates (on trigger, past rounds, or explicit calibration)
         if lot["needs_escalation"] or args.mode == "calibration":
-            esc_ids = ["lesniewski", "statvin", "cleaned_vin"]
+            esc_ids = list(pass2_esc_list)
             if args.mode == "calibration":
                 esc_ids.extend(["atlanticmoto", "usauto", "rcmotorsports", "allcarhistory"])
             for sid in esc_ids:
@@ -906,7 +907,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 })
 
     def _pack_domains(mapping: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-        order = ["bidcars", "finalbid", "vinscan", "statvin", "copart", "iaai", "lesniewski", "cleaned_vin"]
+        order = ["vinscan", "finalbid", "statvin", "copart", "iaai", "bidcars", "lesniewski", "cleaned_vin"]
         keys = sorted(mapping.keys(), key=lambda k: (order.index(k) if k in order else 99, k))
         out = []
         for k in keys:

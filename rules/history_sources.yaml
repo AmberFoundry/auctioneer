@@ -37,7 +37,9 @@ verification_policy:
 
 # Трёхступенчатый бюджет опроса (замена слепого обхода всех 33 сайтов)
 query_budget:
-  pass1_core_max_sources_per_lot: 5
+  pass1_core_max_sources_per_lot: 4
+  pass1_preferred_order: [vinscan, finalbid, statvin, copart, iaai]
+  pass2_escalation_sources: [bidcars, lesniewski, statvin, cleaned_vin]
   pass1_recheck_http_first: true
   stop_when_core_fields_resolved:
     - current_bid
@@ -334,7 +336,7 @@ sources:
         cloud_browser: ok
         http_direct: ok
     weights:
-      current_bid: 0.65
+      current_bid: 0.55
       buy_now: 0.70
       seller_reserve: 0.10
       sale_type: 0.20
@@ -343,7 +345,7 @@ sources:
       rounds_history: 0.25
     guards:
       - current_listing_only_no_past_rounds
-    notes: "Отдаёт свежие текущие данные (ставка, Buy Now, дата, продавец) чистым HTTP 200 без браузера — идеален для дешёвого первичного детекта изменений на повторных прогонах. Прошлых раундов не хранит."
+    notes: "Отдаёт текущие данные (ставка, Buy Now, дата, продавец) чистым HTTP 200 без браузера — удобен для быстрого детекта изменений. После калибровки 2026-12-23 на 19 лотах вес current_bid снижен до 0.55: в день торгов синхронизация отстаёт на десятки минут/часы, поэтому первичный Copart (1.00) должен перекрывать его без ложного конфликта."
 
   - id: allcarhistory
     name: "AllCarHistory"

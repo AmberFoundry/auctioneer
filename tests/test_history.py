@@ -128,6 +128,14 @@ class TestVerificationAndGuards(unittest.TestCase):
         self.assertEqual(len(r5["outliers"]), 1)
         self.assertEqual(r5["outliers"][0]["source"], "usauto")
 
+        # 6) Primary Copart (1.00) overrides lagging Bid Rider (0.55 < primary_conflict_block_weight 0.60)
+        r6 = history.resolve_metric([
+            {"source": "copart", "value": 6700, "effective_weight": 1.0, "feed_group": "primary_copart"},
+            {"source": "bid_rider", "value": 5600, "effective_weight": 0.55, "feed_group": "unknown"},
+        ], self.policy)
+        self.assertEqual(r6["verification"], "Подтверждено")
+        self.assertEqual(r6["value"], 6700)
+
     def test_vinscan_reserve_conflates_buy_now_guard_and_finalbid_separate_reserve(self) -> None:
         obs_dt = datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)
         metrics_acc = history.defaultdict(lambda: history.defaultdict(int))

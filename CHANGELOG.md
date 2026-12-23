@@ -21,6 +21,9 @@
 
 ## 2026-12-23 (UTC)
 
+- **Калибровка порядка доменов и веса `Bid Rider` по итогам пакетного прогона (20 лотов):**
+  - в [`rules/history_sources.yaml`](rules/history_sources.yaml) и [`tools/history.py`](tools/history.py) (`plan`) порядок Прохода 1 перестроен на `vinscan` → `finalbid` → `statvin` → `copart` → `iaai`, а `bidcars` переведён в Проход 2 (эскалация по прошлым раундам и конфликтам), что сокращает число обращений к `bid.cars` на ~85–90%;
+  - вес `bid_rider.weights.current_bid` откалиброван с `0.65` до `0.55`, чтобы первичный `Copart` (`1.00`) автоматически перекрывал отстающие в день торгов ставки `Bid Rider` без ложного конфликта (добавлен тест в [`tests/test_history.py`](tests/test_history.py)).
 - **Детерминированный CLI истории `tools/history.py`, схема и автотесты (Этап 2):**
   - добавлена JSON-схема сырых наблюдений [`schemas/raw_history.schema.json`](schemas/raw_history.schema.json) (также поддерживается компактный TSV);
   - реализован zero-dependency CLI [`tools/history.py`](tools/history.py) с подкомандами `plan` (обнаружение активных `MERGED` + `OPEN` лотов, фильтрация и группировка запросов по доменам с учётом `--env`), `fetch-http` (прямой HTTP-сбор `Bid Rider` без браузера), `build` (нормализация денег без смешения `$0`/`null`, парсинг TZ с переводом в `GMT` + `Asia/Tbilisi`, применение `guards` и движка весов/фидов, дедупликация раундов, расчёт diff `было → стало`, обновление `state/lot_history.json` и `state/source_metrics.json`, рендер Markdown-таблиц и сводки), `publish` (гибкая маршрутизация `MERGED` в `main` / `OPEN` в `lot/<lot_id>` worktree + перевод frontmatter `status: active` → `status: sold` + единый комментарий PR и метки `history`/`sold`), `rank-sources` и `audit`;
