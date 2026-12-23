@@ -564,6 +564,16 @@ def _load_latest_snapshots_index(repo_root: Path) -> dict[str, dict[str, Any]]:
     return by_lot
 
 
+def _find_gh() -> str | None:
+    found = shutil.which("gh")
+    if found:
+        return found
+    win_default = Path(r"C:\Program Files\GitHub CLI\gh.exe")
+    if win_default.exists():
+        return str(win_default)
+    return None
+
+
 def discover_target_lots(
     repo_root: Path,
     offline: bool = False,
@@ -604,10 +614,11 @@ def discover_target_lots(
 
     # 2. OPEN PRs via `gh pr list` (online) or fallback to origin/lot/* branches
     gh_used = False
-    if not offline and shutil.which("gh"):
+    gh_bin = _find_gh()
+    if not offline and gh_bin:
         proc = subprocess.run(
             [
-                "gh", "pr", "list", "--state", "all", "--limit", "500",
+                gh_bin, "pr", "list", "--state", "all", "--limit", "500",
                 "--json", "number,state,title,headRefName,labels,files",
             ],
             cwd=str(repo_root),
@@ -1754,6 +1765,13 @@ def _build_vehicle_report(
             extra = ""
             if prev_hist_reserve:
                 extra = f"; ранее {_fmt_usd(prev_hist_reserve['amount_usd'])} на {prev_hist_reserve['observed_at']} (Историческое)"
+            hint_parts = [
+                f"{h['source']}: {_fmt_usd(h['value'])}"
+                for h in (reserve_res.get("hints") or [])
+                if not h.get("guard")
+            ]
+            if hint_parts:
+                extra += f"; неподтв. подсказка: {', '.join(hint_parts)}"
             reserve_display = f"резерв есть, сумма неизвестна — On Minimum Bid{extra}"
         elif reserve_res["verification"] == "Конфликт":
             c_str = " / ".join(f"{_fmt_usd(c['value'])} ({', '.join(c['sources'])})" for c in reserve_res["conflicts"])
@@ -2254,11 +2272,12 @@ def _upsert_pr_comment_and_labels(
     comment_body: str,
     sold_confirmed: bool,
 ) -> dict[str, Any]:
-    if not pr_number or not shutil.which("gh"):
+    gh_bin = _find_gh()
+    if not pr_number or not gh_bin:
         return {"skipped": True, "reason": "no_pr_number_or_gh_missing"}
     # Find existing comment containing HISTORY_COMMENT_MARKER
     list_proc = subprocess.run(
-        ["gh", "api", f"repos/{{owner}}/{{repo}}/issues/{pr_number}/comments", "--paginate"],
+        [gh_bin, "api", f"repos/{{owner}}/{{repo}}/issues/{pr_number}/comments", "--paginate"],
         cwd=str(repo_root),
         text=True,
         encoding="utf-8",
@@ -2273,7 +2292,7 @@ def _upsert_pr_comment_and_labels(
                 break
     if existing_id:
         subprocess.run(
-            ["gh", "api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{existing_id}", "-f", f"body={comment_body}"],
+            [gh_bin, "api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{existing_id}", "-f", f"body={comment_body}"],
             cwd=str(repo_root),
             check=True,
             capture_output=True,
@@ -2281,7 +2300,7 @@ def _upsert_pr_comment_and_labels(
         action = f"edited_comment:{existing_id}"
     else:
         subprocess.run(
-            ["gh", "pr", "comment", str(pr_number), "--body", comment_body],
+            [gh_bin, "pr", "comment", str(pr_number), "--body", comment_body],
             cwd=str(repo_root),
             check=True,
             capture_output=True,
@@ -2291,7 +2310,7 @@ def _upsert_pr_comment_and_labels(
     labels = ["history"] + (["sold"] if sold_confirmed else [])
     for lb in labels:
         subprocess.run(
-            ["gh", "pr", "edit", str(pr_number), "--add-label", lb],
+            [gh_bin, "pr", "edit", str(pr_number), "--add-label", lb],
             cwd=str(repo_root),
             capture_output=True,
         )
