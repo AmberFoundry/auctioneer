@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T12:35:47Z",
+  "updated_at": "2026-12-23T16:53:53Z",
   "sources": {
     "bid_rider": {
       "data_found": 20,
@@ -15,13 +15,13 @@
       "guard_triggers": 0
     },
     "copart": {
-      "data_found": 10,
+      "data_found": 11,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 26,
-      "matches_resolved": 26,
+      "field_observations": 30,
+      "matches_resolved": 30,
       "outliers": 0,
       "conflicts": 4,
       "guard_triggers": 0
@@ -51,13 +51,13 @@
       "guard_triggers": 0
     },
     "vinscan": {
-      "data_found": 20,
+      "data_found": 21,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 35,
-      "matches_resolved": 35,
+      "field_observations": 36,
+      "matches_resolved": 36,
       "outliers": 0,
       "conflicts": 5,
       "guard_triggers": 1

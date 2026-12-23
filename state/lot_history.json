@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T12:35:47Z",
+  "updated_at": "2026-12-23T16:53:53Z",
   "vehicles": {
     "WA1BAAFY1M2137977": {
       "vin": "WA1BAAFY1M2137977",
@@ -8,25 +8,54 @@
       "auction": "Copart",
       "search": "audi-q5-2021-2024",
       "iaai_item_id": null,
-      "last_checked_at": "2026-12-23T11:59:17Z",
+      "last_checked_at": "2026-12-23T16:53:53Z",
       "sold_confirmed": false,
-      "latest_status": "Upcoming",
+      "latest_status": "On Approval",
       "sale_type": "On Minimum Bid",
-      "seller_reserve_usd": null,
-      "last_known_seller_reserve": null,
+      "seller_reserve_usd": 12259,
+      "last_known_seller_reserve": {
+        "amount_usd": 12259,
+        "observed_at": "2026-12-23",
+        "sources": [
+          "copart",
+          "vinscan"
+        ]
+      },
       "current_resolved": {
         "lot_id": "1-78334576",
         "auction": "Copart",
-        "status": "Upcoming",
-        "current_bid_usd": 2400,
+        "status": "On Approval",
+        "current_bid_usd": 11000,
         "buy_now_usd": null,
-        "seller_reserve_usd": null,
+        "seller_reserve_usd": 12259,
         "sale_type": "On Minimum Bid",
         "timed_at_gmt": null,
         "live_at_gmt": "2026-12-23T15:00:00Z",
-        "rounds_count": 0
+        "rounds_count": 1
       },
-      "rounds": [],
+      "rounds": [
+        {
+          "auction": "Copart",
+          "lot_id": "1-78334576",
+          "date_iso": "2026-12-23",
+          "gmt_iso": "2026-12-23T15:00:00Z",
+          "stage": "Live",
+          "final_bid_usd": 11000,
+          "final_bid_verification": "Подтверждено",
+          "final_bid_conflicts": [],
+          "last_prebid_usd": null,
+          "last_prebid_verification": "Не установлено",
+          "seller_reserve_usd": 12259,
+          "buy_now_usd": null,
+          "result": "On Approval",
+          "result_verification": "Подтверждено",
+          "result_conflicts": [],
+          "result_note": null,
+          "sources": [
+            "copart"
+          ]
+        }
+      ],
       "unresolved_conflicts": [],
       "observations_log": [
         {
@@ -52,6 +81,73 @@
             "vinscan": "Data found",
             "lesniewski": "No records",
             "statvin": "Unavailable (env)"
+          }
+        },
+        {
+          "observed_at": "2026-12-23T16:53:53Z",
+          "current_resolved": {
+            "lot_id": "1-78334576",
+            "auction": "Copart",
+            "status": "On Approval",
+            "current_bid_usd": 11000,
+            "buy_now_usd": null,
+            "seller_reserve_usd": 12259,
+            "sale_type": "On Minimum Bid",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 1
+          },
+          "changes": [
+            {
+              "field": "current_bid_usd",
+              "label": "Current Bid",
+              "from": 2400,
+              "to": 11000,
+              "display": "$2,400 → $11,000",
+              "detected_at": "2026-12-23T16:53:53Z",
+              "sources": [
+                "copart"
+              ]
+            },
+            {
+              "field": "seller_reserve_usd",
+              "label": "Seller Reserve",
+              "from": null,
+              "to": 12259,
+              "display": "— → $12,259",
+              "detected_at": "2026-12-23T16:53:53Z",
+              "sources": [
+                "copart",
+                "vinscan"
+              ]
+            },
+            {
+              "field": "status",
+              "label": "Статус",
+              "from": "Upcoming",
+              "to": "On Approval",
+              "display": "Upcoming → On Approval",
+              "detected_at": "2026-12-23T16:53:53Z",
+              "sources": [
+                "copart"
+              ]
+            },
+            {
+              "field": "rounds_count",
+              "label": "Новый раунд торгов",
+              "from": 0,
+              "to": 1,
+              "display": "0 → 1 раундов",
+              "detected_at": "2026-12-23T16:53:53Z",
+              "sources": [
+                "copart",
+                "vinscan"
+              ]
+            }
+          ],
+          "coverage": {
+            "copart": "Data found",
+            "vinscan": "Data found"
           }
         }
       ]
