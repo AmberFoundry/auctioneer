@@ -1,0 +1,1010 @@
+# Машиночитаемый реестр источников аукционной истории и правил скоринга/весов.
+# Source of truth для tools/history.py (Этап 2) и методики HISTORY.md.
+# Принцип: ни один источник не исключается из реестра; всем источникам присваиваются
+# веса доверия по отдельным показателям (0.00-1.00) и независимый профиль среды/доступа.
+# Недоступность из-за IP/DNS или антибот-проверки НИКОГДА не снижает скор качества данных.
+
+schema_version: 1
+calibrated_at: "2026-12-23"
+
+metrics:
+  - current_bid
+  - buy_now
+  - seller_reserve
+  - sale_type
+  - event_time
+  - final_bid_and_status
+  - rounds_history
+
+# Единые правила расчёта отметок достоверности (HISTORY.md, раздел 6)
+verification_policy:
+  # Первичный источник подтверждает показатель в одиночку, если нет конфликта со стороны источников >= 0.60
+  primary_confirm_min_weight: 0.90
+  primary_conflict_block_weight: 0.60
+  # Независимое подтверждение агрегаторами: >= 2 согласующихся источника с весом >= 0.70
+  # из разных подтверждённо-независимых feed_group (feed_group != "unknown")
+  independent_confirm_min_weight: 0.70
+  independent_confirm_min_groups: 2
+  # «По источнику»: >= 1 релевантный источник с весом >= 0.50 без конфликта
+  by_source_min_weight: 0.50
+  # «Конфликт»: два сопоставимых значения одного раунда от источников >= 0.50 без объяснения временем/семантикой
+  conflict_min_weight: 0.50
+  # Выбросы источников < 0.30 против подтверждённых/средних значений не создают ложный «Конфликт»,
+  # а фиксируются как аутлайер и учитываются в state/source_metrics.json
+  outlier_ignore_below_weight: 0.30
+  # Пониженный вес при срабатывании предохранителя (guard), например VinScan Seller Reserve == Buy Now
+  guard_downgrade_weight: 0.20
+
+# Трёхступенчатый бюджет опроса (замена слепого обхода всех 33 сайтов)
+query_budget:
+  pass1_core_max_sources_per_lot: 5
+  pass1_recheck_http_first: true
+  stop_when_core_fields_resolved:
+    - current_bid
+    - buy_now
+    - sale_type
+    - event_time
+    - final_bid_and_status
+  pass2_escalation_triggers:
+    - unresolved_conflict
+    - result_pending_or_disappeared
+    - missing_seller_reserve_on_minimum_bid
+    - missing_past_rounds_on_first_baseline
+    - ambiguous_bid_type_prebid_vs_final
+  pass3_calibration_sample_lots: 2
+
+# Протокол интерактивной паузы на Cloudflare / Imperva / CAPTCHA
+cf_challenge_policy:
+  group_requests_by_domain: true
+  wait_timeout_seconds: 600
+  never_bypass_challenge: true
+  penalize_quality_on_challenge_timeout: false
+  penalize_quality_on_env_unreachable: false
+
+# Профиль адаптивной калибровки весов (state/source_metrics.json)
+calibration_policy:
+  min_observations_for_adjustment: 5
+  track_dimensions:
+    - accuracy_vs_primary_or_confirmed
+    - freshness_lag_hours
+    - feed_overlap_rate
+    - env_reachability_by_ip_profile
+
+# Профили среды исполнения (IP / браузер — pre-requisite, не оценка качества сайта)
+environments:
+  local_browser:
+    description: "Локальный компьютер / домашний IP (Antigravity This Computer, локальный Chrome)"
+  cloud_browser:
+    description: "Облачный браузер (Claude cloud, GPT, Antigravity Remote)"
+  http_direct:
+    description: "Прямой HTTP-запрос без браузера (Python urllib/curl)"
+
+# Все 33 источника реестра HISTORY.md (разделы 4.1-4.5).
+# Поле feed_group: "unknown" означает, что независимость фида от других агрегаторов не доказана.
+sources:
+  # =========================================================================
+  # 4.1 Первичные источники (Primary)
+  # =========================================================================
+  - id: iaai
+    name: "IAA / IAAI"
+    group: primary
+    auctions: [IAAI]
+    base_url: "https://www.iaai.com/"
+    vin_url_template: "https://www.iaai.com/Search?Keyword={stock_id}"
+    item_url_template: "https://www.iaai.com/vehicledetail/{item_id}~US"
+    feed_group: primary_iaai
+    access:
+      method: browser_js
+      auth_required: partial
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: partial
+        http_direct: blocked_or_partial
+    weights:
+      current_bid: 0.00
+      buy_now: 1.00
+      seller_reserve: 0.00
+      sale_type: 0.95
+      event_time: 1.00
+      final_bid_and_status: 0.95
+      rounds_history: 0.00
+    guards:
+      - vin_search_unreliable_use_stock_or_item_id
+      - current_bid_and_seller_hidden_without_login
+    notes: "Без логина скрывает Current Bid и Seller; поиск по VIN ненадёжен — открывать по Stock # или по Salvage # (Item ID из FinalBid). Даёт официальный Buy Now и точное время/TZ (CST/CDT)."
+
+  - id: copart
+    name: "Copart"
+    group: primary
+    auctions: [Copart]
+    base_url: "https://www.copart.com/"
+    vin_url_template: "https://www.copart.com/lot/{raw_lot_id}"
+    feed_group: primary_copart
+    access:
+      method: browser_imperva
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_imperva
+    weights:
+      current_bid: 1.00
+      buy_now: 1.00
+      seller_reserve: 0.25
+      sale_type: 1.00
+      event_time: 1.00
+      final_bid_and_status: 0.95
+      rounds_history: 0.00
+    guards:
+      - imperva_hcaptcha_requires_user_warmup
+      - reserve_dollar_amount_not_disclosed_without_login
+    notes: "Главный первоисточник для Copart. После однократного прохода Imperva/hCaptcha в браузере отдаёт Current Bid, Starting Bid, Buy Now, официальный Sale Type (Minimum bid / Pure Sale / On Approval), Seller и точное время/TZ без логина. Прошлые раунды не показывает."
+
+  # =========================================================================
+  # 4.2 Основные агрегаторы (Main Aggregators)
+  # =========================================================================
+  - id: bidcars
+    name: "BidCars"
+    group: main_aggregator
+    auctions: [IAAI, Copart]
+    base_url: "https://bid.cars/"
+    vin_url_template: "https://bid.cars/en/lot/{lot_id}"
+    feed_group: agg_bidcars
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: blocked_cf_403
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.85
+      buy_now: 0.85
+      seller_reserve: 0.15
+      sale_type: 0.30
+      event_time: 0.45
+      final_bid_and_status: 0.80
+      rounds_history: 0.85
+    guards:
+      - sales_history_collapsed_toggle
+      - detail_countdown_widget_drift
+    notes: "Опорный агрегатор в локальной среде (после прогрева CF). Чистые Current Bid, Fast Buy Price, продавец и Sales History (нужно раскрывать блок). На странице лота таймеры двух виджетов могут расходиться на 3 ч — сверять абсолютное время со снапшотом или первоисточником."
+
+  - id: vinscan
+    name: "VinScan.ge"
+    group: main_aggregator
+    auctions: [IAAI, Copart]
+    base_url: "https://vinscan.ge/"
+    vin_url_template: "https://vinscan.ge/vin/{vin}"
+    feed_group: agg_vinscan
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: skeleton_only_js_prices
+    weights:
+      current_bid: 0.80
+      buy_now: 0.10
+      seller_reserve: 0.35
+      sale_type: 0.55
+      event_time: 0.40
+      final_bid_and_status: 0.80
+      rounds_history: 0.80
+    guards:
+      - reserve_conflates_buy_now
+      - js_dynamic_prices_block
+      - no_clock_time_or_timezone
+    notes: "Открывается без CF, цены рендерятся JS (проверять загруженные блоки Prices и Auction History). Полезен для прошлых ставок и статуса On approval. ВНИМАНИЕ: в поле Seller reserve подставляет цену Buy Now и не показывает Buy Now отдельно — срабатывает guard reserve_conflates_buy_now."
+
+  - id: statvin
+    name: "Stat.vin"
+    group: main_aggregator
+    auctions: [IAAI, Copart]
+    base_url: "https://stat.vin/"
+    vin_url_template: "https://stat.vin/cars/{vin}"
+    feed_group: agg_statvin
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: geo_dns_sensitive
+        cloud_browser: ok
+        http_direct: geo_dns_sensitive
+    weights:
+      current_bid: 0.75
+      buy_now: 0.60
+      seller_reserve: 0.80
+      sale_type: 0.70
+      event_time: 0.55
+      final_bid_and_status: 0.80
+      rounds_history: 0.80
+    guards:
+      - geo_or_isp_dns_dependent
+      - possible_page_sync_lag
+    notes: "Сильный агрегатор (особенно по Seller Reserve и истории), но чувствителен к IP/DNS (в локальной среде может давать ERR_NAME_NOT_RESOLVED, при этом доступен из облачных браузеров и индексируется в поиске)."
+
+  # =========================================================================
+  # 4.3 Архивы аукционной истории (Archives)
+  # =========================================================================
+  - id: finalbid
+    name: "FinalBid"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://finalbid.vin/"
+    vin_url_template: "https://finalbid.vin/en/{make_slug}/{model_slug}/{year}/{raw_lot_id}-{vin}"
+    search_url: "https://finalbid.vin/en"
+    feed_group: agg_finalbid
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.75
+      buy_now: 0.85
+      seller_reserve: 0.80
+      sale_type: 0.85
+      event_time: 0.45
+      final_bid_and_status: 0.85
+      rounds_history: 0.75
+    guards:
+      - history_omits_unsold_bids
+      - provides_iaai_item_id
+      - no_clock_time_or_timezone
+    notes: "Главный архив состоявшихся торгов и мощный опорный агрегатор после однократного прохода CF. Явно разделяет Reserve price и Buy Now, показывает Sale Type (Minimum bid / On approval) и IAAI Salvage # (Item ID). В истории несостоявшихся раундов может не указывать сумму ставки."
+
+  - id: lesniewski
+    name: "Leśniewski Auction"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://lesniewskiauction.com/"
+    vin_url_template: "https://lesniewskiauction.com/en/vin/{vin}"
+    feed_group: agg_lesniewski
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.10
+      buy_now: 0.10
+      seller_reserve: 0.10
+      sale_type: 0.25
+      event_time: 0.35
+      final_bid_and_status: 0.70
+      rounds_history: 0.75
+    guards:
+      - live_search_login_wall_use_vin_page
+      - vincheck_duplicates_round
+    notes: "Архив завершённых раундов без логина на /en/vin/<VIN>. Ценность: явно разделяет Last pre-bid и Highest bid. Поиск по живым лотам требует аккаунт, а /en/vin-check может дублировать один раунд двумя карточками."
+
+  - id: cleaned_vin
+    name: "Cleaned.vin"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://cleaned.vin/"
+    vin_url_template: "https://cleaned.vin/vehicle-report/{vin}"
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.20
+      buy_now: 0.20
+      seller_reserve: 0.20
+      sale_type: 0.30
+      event_time: 0.30
+      final_bid_and_status: 0.55
+      rounds_history: 0.55
+    guards:
+      - report_page_cf_challenge
+    notes: "Архив выставлений и статусов; страница отчёта защищена Cloudflare (требует прогрев сессии)."
+
+  - id: bid_rider
+    name: "Bid Rider"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://bid-rider.com/"
+    vin_url_template: "https://bid-rider.com/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: http_ssr
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: ok
+    weights:
+      current_bid: 0.65
+      buy_now: 0.70
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.35
+      final_bid_and_status: 0.35
+      rounds_history: 0.25
+    guards:
+      - current_listing_only_no_past_rounds
+    notes: "Отдаёт свежие текущие данные (ставка, Buy Now, дата, продавец) чистым HTTP 200 без браузера — идеален для дешёвого первичного детекта изменений на повторных прогонах. Прошлых раундов не хранит."
+
+  - id: allcarhistory
+    name: "AllCarHistory"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://allcarhistory.com/"
+    vin_url_template: "https://allcarhistory.com/lot/{vin}"
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: partial
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.40
+      rounds_history: 0.40
+    guards:
+      - sparse_coverage_paid_carfax_upsell
+    notes: "Низкое покрытие по свежим лотам (на обоих тестовых VIN пусто + upsell платного отчёта); остаётся в резерве для старых архивных VIN."
+
+  - id: autoauctionhistory
+    name: "AutoAuctionHistory"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://autoauctionhistory.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: full
+      cf_warmup: false
+      env_prereq:
+        local_browser: login_required
+        cloud_browser: login_required
+        http_direct: blocked_or_404
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.45
+      rounds_history: 0.45
+    guards:
+      - vin_search_requires_login
+    notes: "Поиск по VIN открывает login wall (/ajax/auth/). Используется только при наличии авторизованной сессии."
+
+  - id: autobidcar
+    name: "AutoBidCar"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://autobidcar.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.45
+      rounds_history: 0.45
+    guards:
+      - url_pattern_unverified
+    notes: "Архивный источник (главная HTTP 200); шаблон прямой ссылки по VIN требует калибровки."
+
+  - id: salvagealert
+    name: "SalvageAlert"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://salvagealert.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.40
+      rounds_history: 0.45
+    guards:
+      - rate_limit_429_and_cf
+    notes: "Архив выставлений; строгий rate-limit (HTTP 429) и Cloudflare."
+
+  - id: auctionvincheck
+    name: "AuctionVINCheck"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://www.auctionvincheck.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.40
+      rounds_history: 0.40
+    guards:
+      - url_pattern_unverified
+    notes: "Архивный поиск по VIN; шаблон URL не калиброван."
+
+  - id: auction_seeker
+    name: "Auction Seeker"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://auction-seeker.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.45
+      rounds_history: 0.45
+    guards:
+      - url_pattern_unverified
+    notes: "Архив выставлений по VIN (главная HTTP 200); шаблон URL не калиброван."
+
+  - id: badvin
+    name: "BADVIN"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://badvin.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.40
+      rounds_history: 0.45
+    guards:
+      - url_pattern_unverified
+    notes: "История автомобиля и аукционные записи; шаблон URL не калиброван."
+
+  - id: bidinfo
+    name: "Bidinfo"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://bidinfo.app/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.45
+      rounds_history: 0.45
+    guards:
+      - cf_challenge_required
+    notes: "Архивные карточки лотов; защищён Cloudflare."
+
+  - id: usauto
+    name: "USAuto"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://usauto.app/"
+    vin_url_template: "https://usauto.app/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: http_ssr
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: ok
+    weights:
+      current_bid: 0.15
+      buy_now: 0.20
+      seller_reserve: 0.10
+      sale_type: 0.15
+      event_time: 0.30
+      final_bid_and_status: 0.25
+      rounds_history: 0.25
+    guards:
+      - stale_bid_carryover_risk
+    notes: "HTTP 200 без CF, но вес понижен после разведки 2026-12-23: показал старую/битую ставку $6,000 как Current bid для перевыставленного раунда Copart 1-75017176 (где реальный Current Bid = $0, а прошлый итог = $7,900)."
+
+  - id: rcmotorsports
+    name: "RCMotorsports"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: "https://rcmotorsports.net/"
+    vin_url_template: "https://rcmotorsports.net/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: http_ssr
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: ok
+    weights:
+      current_bid: 0.15
+      buy_now: 0.15
+      seller_reserve: 0.15
+      sale_type: 0.15
+      event_time: 0.20
+      final_bid_and_status: 0.25
+      rounds_history: 0.25
+    guards:
+      - lag_24h_plus
+      - reserve_conflates_buy_now
+    notes: "HTTP 200 без CF, но вес понижен после разведки 2026-12-23: задержка обновления >24 ч (показывал $175 / $13,399 от 22.12 вместо нового раунда 29.12) и подменяет Buy Now на Seller reserve."
+
+  - id: bidcheck
+    name: "BidCheck"
+    group: archive
+    auctions: [IAAI, Copart]
+    base_url: null
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: search_index
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: url_unresolved
+        cloud_browser: url_unresolved
+        http_direct: url_unresolved
+    weights:
+      current_bid: 0.10
+      buy_now: 0.10
+      seller_reserve: 0.10
+      sale_type: 0.15
+      event_time: 0.15
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - base_url_missing
+    notes: "Домен не указан в исходном реестре; сохраняется с минимальным весом до уточнения адреса."
+
+  # =========================================================================
+  # 4.4 Дополнительные агрегаторы и брокерские площадки (Brokers)
+  # =========================================================================
+  - id: ucars
+    name: "uCars"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://ucars.pro/"
+    vin_url_template: "https://ucars.pro/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.35
+      buy_now: 0.35
+      seller_reserve: 0.15
+      sale_type: 0.25
+      event_time: 0.30
+      final_bid_and_status: 0.35
+      rounds_history: 0.35
+    guards:
+      - broker_markup_or_sync_lag_risk
+    notes: "Брокерский агрегатор; защищён Cloudflare."
+
+  - id: bidmotors
+    name: "BidMotors"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://bidmotors.bg/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.30
+      buy_now: 0.30
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - strict_cf_block
+    notes: "Брокерская площадка; жёсткая блокировка Cloudflare."
+
+  - id: bidusa
+    name: "BidUSA"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://bidusa.pl/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.30
+      buy_now: 0.30
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Польский брокер (главная HTTP 200); шаблон VIN-ссылки не калиброван."
+
+  - id: aeromobilis
+    name: "AeroMobilis"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://aero.lt/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.30
+      buy_now: 0.30
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Литовский брокер (главная HTTP 200); шаблон VIN-ссылки не калиброван."
+
+  - id: atlanticmoto
+    name: "AtlanticMOTO"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://atlanticmoto.pl/"
+    vin_url_template: "https://atlanticmoto.pl/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: http_ssr
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: ok
+    weights:
+      current_bid: 0.50
+      buy_now: 0.55
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.10
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - unlabeled_tz_cet
+      - broker_markup_or_sync_lag_risk
+    notes: "HTTP 200 без CF, свежие текущие цены. ВНИМАНИЕ: время торгов выводит в CET (GMT+1) без указания часового пояса — нельзя брать как GMT."
+
+  - id: plc_auction
+    name: "PLC Auction"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://plc.ua/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: geo_dns_sensitive
+        cloud_browser: unknown
+        http_direct: geo_dns_sensitive
+    weights:
+      current_bid: 0.30
+      buy_now: 0.30
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.30
+      rounds_history: 0.30
+    guards:
+      - geo_or_isp_dns_dependent
+      - broker_markup_or_sync_lag_risk
+    notes: "В локальной среде plc.ua дал ERR_NAME_NOT_RESOLVED (возможна зависимость от IP/DNS или смена домена); не исключён из реестра."
+
+  - id: dreambid
+    name: "DreamBid"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://dreambid.pl/"
+    vin_url_template: "https://dreambid.pl/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.35
+      buy_now: 0.35
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.35
+      rounds_history: 0.35
+    guards:
+      - broker_markup_or_sync_lag_risk
+    notes: "Польский брокер (индексируется в Google по VIN); защищён Cloudflare."
+
+  - id: abetterbid
+    name: "A Better Bid"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://abetter.bid/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: redirects_to_catalog
+    weights:
+      current_bid: 0.35
+      buy_now: 0.35
+      seller_reserve: 0.15
+      sale_type: 0.40
+      event_time: 0.30
+      final_bid_and_status: 0.30
+      rounds_history: 0.25
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Брокер Copart; прямой HTTP-запрос редиректит в общий каталог, нужен браузерный поиск."
+
+  - id: sca_auction
+    name: "SCA Auction"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://sca.auction/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.35
+      buy_now: 0.35
+      seller_reserve: 0.10
+      sale_type: 0.30
+      event_time: 0.25
+      final_bid_and_status: 0.30
+      rounds_history: 0.25
+    guards:
+      - broker_markup_or_sync_lag_risk
+    notes: "Брокерская площадка; защищена Cloudflare."
+
+  - id: royalmotors
+    name: "RoyalMotors"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://royalmotors.com.ua/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: redirects_to_catalog
+    weights:
+      current_bid: 0.25
+      buy_now: 0.25
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.25
+      rounds_history: 0.25
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Украинский брокер; /vin/<VIN> редиректит в общий каталог."
+
+  - id: acars
+    name: "ACars"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://acars.ua/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.25
+      buy_now: 0.25
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.25
+      rounds_history: 0.25
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Брокер (главная HTTP 200); шаблон VIN-ссылки не калиброван."
+
+  - id: mochiron
+    name: "Mochiron Auction"
+    group: broker
+    auctions: [IAAI, Copart]
+    base_url: "https://mochironauction.com/"
+    vin_url_template: null
+    feed_group: unknown
+    access:
+      method: browser_js
+      auth_required: none
+      cf_warmup: false
+      env_prereq:
+        local_browser: ok
+        cloud_browser: ok
+        http_direct: url_pattern_unverified
+    weights:
+      current_bid: 0.25
+      buy_now: 0.25
+      seller_reserve: 0.10
+      sale_type: 0.20
+      event_time: 0.25
+      final_bid_and_status: 0.25
+      rounds_history: 0.25
+    guards:
+      - broker_markup_or_sync_lag_risk
+      - url_pattern_unverified
+    notes: "Брокерская площадка (главная HTTP 200); шаблон VIN-ссылки не калиброван."
+
+  # =========================================================================
+  # 4.5 Источники с ограниченным доверием (Limited Trust)
+  # =========================================================================
+  - id: carsfromusa
+    name: "CarsFromUSA"
+    group: limited_trust
+    auctions: [IAAI, Copart]
+    base_url: "https://carsfromusa.eu/"
+    vin_url_template: "https://carsfromusa.eu/vin/{vin}"
+    feed_group: unknown
+    access:
+      method: browser_cf
+      auth_required: none
+      cf_warmup: true
+      env_prereq:
+        local_browser: warmup_required
+        cloud_browser: warmup_required
+        http_direct: blocked_cf_403
+    weights:
+      current_bid: 0.10
+      buy_now: 0.10
+      seller_reserve: 0.05
+      sale_type: 0.10
+      event_time: 0.15
+      final_bid_and_status: 0.10
+      rounds_history: 0.15
+    guards:
+      - hint_only_never_standalone_confirmation
+    notes: "Поисковая подсказка с минимальным весом; не может самостоятельно подтверждать ставки, резерв или факт продажи."
