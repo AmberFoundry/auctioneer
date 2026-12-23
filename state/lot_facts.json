@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T07:56:31Z",
+  "updated_at": "2026-12-23T17:45:58Z",
   "lots": {
     "0-41966163": {
       "vin": "WA1DECF31M1127887",
@@ -14,7 +14,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-44349720": {
       "vin": "WA1ABAFY6P2100193",
@@ -39,7 +39,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-45844469": {
       "vin": "WA1EECF31M1012985",
@@ -53,7 +53,7 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-45965050": {
       "vin": "3VVAB7AX7RM225689",
@@ -78,7 +78,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46088063": {
       "vin": "WA1FAAFY3P2152759",
@@ -103,7 +103,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46159920": {
       "vin": "WA1GAAFY9R2113326",
@@ -117,7 +117,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46168051": {
       "vin": "WA1EAAFY3P2043116",
@@ -131,7 +131,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46180456": {
       "vin": "WA1DECF30R1063932",
@@ -145,7 +145,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46185442": {
       "vin": "WA1CAAFY1M2106894",
@@ -159,7 +159,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46208042": {
       "vin": "3VV4B7AX1RM171299",
@@ -173,7 +173,7 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46252225": {
       "vin": "WA1EAAFY9R2046329",
@@ -198,7 +198,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46263868": {
       "vin": "3VV8B7AX1NM153980",
@@ -212,7 +212,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
+    },
+    "0-46299008": {
+      "vin": "WA1EAAFY7R2060357",
+      "seller": "Mercury Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (California)",
+      "export_ok": true,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46319698": {
       "vin": "3VV8B7AX0RM227198",
@@ -226,7 +240,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46326893": {
       "vin": "WA1DECF35R1203764",
@@ -254,7 +268,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46366720": {
       "vin": "WA1EECF3XN1147142",
@@ -268,7 +282,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46376743": {
       "vin": "WA1AUCF33N1005216",
@@ -282,7 +296,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46384527": {
       "vin": "WA1GAAFY6R2124980",
@@ -307,7 +321,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46392409": {
       "vin": "WA1EAAFY0N2138519",
@@ -321,7 +335,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46395195": {
       "vin": "WA1DECF35P1026629",
@@ -335,7 +349,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46396917": {
       "vin": "WA1EAAFY8N2066775",
@@ -349,7 +363,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46400364": {
       "vin": "3VV4B7AX0RM059528",
@@ -363,7 +377,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46439604": {
       "vin": "WA1EECF37P1146484",
@@ -377,7 +391,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46441219": {
       "vin": "WA1EABFY5P2184324",
@@ -402,7 +416,7 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46458540": {
       "vin": "WA1ABAFY1R2113274",
@@ -416,7 +430,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46473155": {
       "vin": "WA1BAAFY6M2096293",
@@ -430,7 +444,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46476457": {
       "vin": "WA1AAAFY3M2050996",
@@ -442,6 +456,20 @@
       "secondary_damage": null,
       "secondary_checked": false,
       "checked_at": "2026-12-22T1950Z"
+    },
+    "0-46487959": {
+      "vin": "WA14AAFY3N2047305",
+      "seller": "State Farm Group Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (Oregon)",
+      "export_ok": true,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46506011": {
       "vin": "WA1BBAFY5R2035022",
@@ -455,7 +483,35 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
+    },
+    "0-46510460": {
+      "vin": "WA1FAAFY5P2171586",
+      "seller": "Progressive Casualty Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (Colorado)",
+      "export_ok": true,
+      "secondary_damage": "Right front",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:40:36Z"
+    },
+    "0-46544734": {
+      "vin": "WA1BAAFY0M2060857",
+      "seller": "Mercury Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (California)",
+      "export_ok": true,
+      "secondary_damage": "Left side",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46549808": {
       "vin": "3VV8B7AX7RM178114",
@@ -469,7 +525,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46568160": {
       "vin": "WA1BAAFY5M2084975",
@@ -483,7 +539,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
+    },
+    "0-46577307": {
+      "vin": "3VV8B7AX5PM031254",
+      "seller": "North Carolina Farm Bureau Insurance Group",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (North Carolina)",
+      "export_ok": true,
+      "secondary_damage": "Right side",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46587220": {
       "vin": "WA1EECF31N1014737",
@@ -511,7 +581,7 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46604608": {
       "vin": "WA1EECF39R1201486",
@@ -525,7 +595,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
+    },
+    "0-46605503": {
+      "vin": "WA1AUCF36N1005033",
+      "seller": "Progressive Casualty Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (Georgia)",
+      "export_ok": true,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46608223": {
       "vin": "WA1GAAFY6N2076200",
@@ -539,7 +623,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46616640": {
       "vin": "WA1EECF36R1074535",
@@ -553,7 +637,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46616776": {
       "vin": "WA1EAAFY0R2054190",
@@ -567,7 +651,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46620641": {
       "vin": "WA1EECF34N1028552",
@@ -581,7 +665,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46627527": {
       "vin": "WA1EECF32N1031871",
@@ -595,7 +679,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46643285": {
       "vin": "WA1DECF35N1032721",
@@ -609,7 +693,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46643321": {
       "vin": "3VV4B7AX1RM049008",
@@ -623,7 +707,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46666609": {
       "vin": "WA1EECF31N1123960",
@@ -637,7 +721,21 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
+    },
+    "0-46674271": {
+      "vin": "3VV4B7AX6NM067448",
+      "seller": "Progressive Casualty Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (Georgia)",
+      "export_ok": true,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "0-46688190": {
       "vin": "WA1EAAFY4P2021481",
@@ -651,21 +749,35 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46696207": {
       "vin": "WA1ABAFY2N2125153",
       "seller": "Travelers Insurance",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Salvage (Massachusetts) - repairable-collision",
+      "sale_doc": "Salvage (Massachusetts)",
       "export_ok": true,
       "secondary_damage": "None",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
+    },
+    "0-46705757": {
+      "vin": "WA1AAAFY1M2088016",
+      "seller": "Hanover Insurance",
+      "seller_approved": true,
+      "seller_status": "insurer",
+      "sale_doc": "Salvage (Connecticut)",
+      "export_ok": true,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "airbags": null,
+      "keys": "Present",
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46715802": {
       "vin": "WA1EAAFY2N2103402",
@@ -679,7 +791,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46718613": {
       "vin": "WA1DECF36R1203174",
@@ -693,7 +805,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46771796": {
       "vin": "WA1DECF34M1021918",
@@ -707,7 +819,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "0-46771971": {
       "vin": "WA16AAFY8P2190293",
@@ -721,7 +833,7 @@
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46784995": {
       "vin": "WA1BAAFY5M2007295",
@@ -735,7 +847,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46799154": {
       "vin": "WA1EAAFY1N2009222",
@@ -749,7 +861,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "0-46800207": {
       "vin": "WA1EAAFY7P2075681",
@@ -763,7 +875,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-48339436": {
       "vin": "WA1EAAFY9R2121417",
@@ -788,7 +900,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-59518876": {
       "vin": "WA1BAAFY6M2138719",
@@ -802,21 +914,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-61725316": {
       "vin": "WA1BBAFY1N2120479",
       "seller": "Usaa",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Salvage vehicle title (TX)",
+      "sale_doc": "SV (Texas)",
       "export_ok": true,
       "secondary_damage": "Side",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-65464556": {
       "vin": "WA1DECF31R1139951",
@@ -830,7 +942,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-66287566": {
       "vin": "WA1EECF38N1060792",
@@ -844,7 +956,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-66713296": {
       "vin": "WA1GAAFY5R2004619",
@@ -858,18 +970,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-68919756": {
       "vin": "3VV8B7AX2RM150690",
       "seller": "Insurance Company",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Cert of title-salvage (GA)",
+      "sale_doc": "ST (Georgia)",
       "export_ok": true,
       "secondary_damage": null,
       "secondary_checked": false,
-      "checked_at": "2026-12-22T1950Z"
+      "airbags": null,
+      "keys": null,
+      "odometer_status": null,
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-70783406": {
       "vin": "WA1GAAFY0R2014099",
@@ -883,7 +998,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-71843966": {
       "vin": "3VV8B7AX4RM144079",
@@ -897,7 +1012,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-72006326": {
       "vin": "3VV8B7AX3PM081487",
@@ -922,7 +1037,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-72682616": {
       "vin": "WA1AAAFY0M2077749",
@@ -936,7 +1051,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-72735796": {
       "vin": "WA1GAAFYXN2063305",
@@ -950,7 +1065,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-73551766": {
       "vin": "WA1FAAFY3P2007379",
@@ -964,7 +1079,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-73854396": {
       "vin": "WA1EECF37N1147647",
@@ -989,7 +1104,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-74240346": {
       "vin": "WA1GAAFY9R2095846",
@@ -1025,7 +1140,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-74738196": {
       "vin": "WA1EAAFY3P2016076",
@@ -1061,7 +1176,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-75017176": {
       "vin": "WA1GAAFY3N2021106",
@@ -1075,7 +1190,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-75581576": {
       "vin": "3VV8B7AX1NM093294",
@@ -1089,7 +1204,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-75729246": {
       "vin": "WA1EAAFY6P2195942",
@@ -1103,7 +1218,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-75741866": {
       "vin": "WA1AAAFY7M2030993",
@@ -1117,7 +1232,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-75923346": {
       "vin": "WA1EECF30N1057420",
@@ -1131,7 +1246,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-76259076": {
       "vin": "WA1DECF35P1140355",
@@ -1145,7 +1260,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-76626116": {
       "vin": "WA1EAAFY5P2184303",
@@ -1181,7 +1296,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-77271506": {
       "vin": "WA1DECF35R1051680",
@@ -1195,21 +1310,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-77710466": {
       "vin": "3VV4B7AX7NM154677",
       "seller": "Geico",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Salvage certificate (CA)",
+      "sale_doc": "SC (California)",
       "export_ok": true,
       "secondary_damage": "None",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-78014456": {
       "vin": "WA1GAAFYXP2109959",
@@ -1234,7 +1349,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-78033036": {
       "vin": "3VV8B7AX6NM145812",
@@ -1259,21 +1374,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-78413626": {
       "vin": "WA1EECF36P1104744",
       "seller": "Insurance Company",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Cert of title-salvage (OH)",
+      "sale_doc": "ST (Ohio)",
       "export_ok": true,
       "secondary_damage": "Rear",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-78680516": {
       "vin": "3VV8B7AX7RM054571",
@@ -1287,7 +1402,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-78844946": {
       "vin": "WA1EAAFY9P2008080",
@@ -1301,7 +1416,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-78855956": {
       "vin": "3VV4B7AX3RM210877",
@@ -1315,35 +1430,35 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:42:49Z"
+      "checked_at": "2026-12-23T17:37:05Z"
     },
     "1-79879846": {
       "vin": "WA1BAAFY0M2024442",
       "seller": "Insurance Company",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Certificate of salvage (PA)",
+      "sale_doc": "SC (Pennsylvania)",
       "export_ok": true,
       "secondary_damage": "Front end",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-79938526": {
       "vin": "WA1FAAFY5N2114172",
       "seller": "Usaa",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Public - salvage title (CO)",
+      "sale_doc": "PS (Colorado)",
       "export_ok": true,
       "secondary_damage": "Front end",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:46:37Z"
+      "checked_at": "2026-12-23T17:40:36Z"
     },
     "1-80665426": {
       "vin": "WA1EECF36P1038597",
@@ -1357,21 +1472,21 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-80930476": {
       "vin": "WA1BUCF30M1140804",
       "seller": "Insurance Company",
       "seller_approved": true,
       "seller_status": "insurer",
-      "sale_doc": "Mv-907a salvage certificate (NY)",
+      "sale_doc": "SM (New York)",
       "export_ok": false,
       "secondary_damage": "Side",
       "secondary_checked": true,
       "airbags": null,
       "keys": "Present",
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-81010986": {
       "vin": "WA1EECF38R1180694",
@@ -1385,7 +1500,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     },
     "1-81217346": {
       "vin": "WA1BUCF32M1069265",
@@ -1410,7 +1525,7 @@
       "airbags": null,
       "keys": null,
       "odometer_status": null,
-      "checked_at": "2026-12-23T06:44:54Z"
+      "checked_at": "2026-12-23T17:38:48Z"
     }
   }
 }
