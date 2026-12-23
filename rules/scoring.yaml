@@ -1,0 +1,411 @@
+# Машиночитаемая конфигурация скоринга (source of truth для tools/scoring.py).
+# Методика, обоснования и контрольные примеры: SCORING.md
+
+schema_version: 1
+
+# ---------------------------------------------------------------------------
+# 1. Профили Desirability (D) по линейкам
+# ---------------------------------------------------------------------------
+profiles:
+  audi-q5-2021-2024:
+    search_id: audi-q5-2021-2024
+    model_rules: rules/audi-q5-2021-2024.yaml
+    engine_cc: 1984
+    mhev_12v: true
+    vehicle_size: suv
+    weights:
+      trim: 0.45
+      mileage: 0.35
+      engine: 0.20
+      year: 0.0
+    mileage:
+      v_max: 75
+      p: 3.0
+    trim_by_year:
+      Premium:
+        "2021": 45
+        "2022": 55
+        "2023": 70
+        "2024": 80
+      Premium Plus:
+        "2021": 94
+        "2022": 95
+        "2023": 96
+        "2024": 96
+      Prestige:
+        "2021": 100
+        "2022": 100
+        "2023": 100
+        "2024": 100
+    option_bonuses:
+      Premium:
+        max_trim_score: 95
+        packages:
+          convenience: 8
+          panoramic_sunroof: 7
+    engine_scores:
+      40 TFSI: 65
+      45 TFSI: 100
+    expensive_repair_trims:
+      - Prestige
+    myauto_reference_usd:
+      "2021": [16500, 25000]
+      "2022": [22000, 30000]
+      "2023": [26000, 35000]
+      "2024": [32000, 42000]
+    risk_notes:
+      - "Prestige: дорогая оптика/HUD/датчики повышают стоимость ремонта при ударе в перед или остекление."
+      - "S tronic (DL382): при пробеге >= 40k mi проверить историю регламентного обслуживания КПП."
+      - "MY2021: обязательно проверить год производства на шильдике двери (2020 vs 2021) из-за 6-летнего порога акциза в Грузии."
+
+  audi-q3-2021-2024:
+    search_id: audi-q3-2021-2024
+    model_rules: rules/audi-q3-2021-2024.yaml
+    engine_cc: 1984
+    mhev_12v: false
+    vehicle_size: suv
+    weights:
+      trim: 0.45
+      mileage: 0.35
+      engine: 0.20
+      year: 0.0
+    mileage:
+      v_max: 75
+      p: 3.0
+    trim_by_year:
+      Premium:
+        "2021": 50
+        "2022": 60
+        "2023": 70
+        "2024": 80
+      Premium Plus:
+        "2021": 94
+        "2022": 97
+        "2023": 99
+        "2024": 100
+    option_bonuses:
+      Premium:
+        max_trim_score: 95
+        packages:
+          convenience: 10
+    engine_scores:
+      40 TFSI: 65
+      45 TFSI: 100
+    expensive_repair_trims: []
+    myauto_reference_usd:
+      "2021": [14000, 22000]
+      "2022": [18000, 28000]
+      "2023": [24000, 34000]
+      "2024": [28000, 38000]
+    risk_notes:
+      - "Панорамная крыша стандартна на всех Q3: проверять стекло и геометрию крыши при боковых ударах и граде."
+      - "8АКПП Aisin + quattro (Haldex): проверять поддон/радиаторы/приводы при фронтальных и нижних ударах."
+      - "MY2021: обязательно проверить год производства на шильдике двери (2020 vs 2021) из-за 6-летнего порога акциза в Грузии."
+
+  vw-tiguan-2022-2024:
+    search_id: vw-tiguan-2022-2024
+    model_rules: rules/vw-tiguan-2022-2024.yaml
+    engine_cc: 1984
+    mhev_12v: false
+    vehicle_size: suv
+    weights:
+      trim: 0.55
+      mileage: 0.45
+      engine: 0.0
+      year: 0.0
+    mileage:
+      v_max: 75
+      p: 3.0
+    trim_by_year:
+      SEL R-Line:
+        "2022": 100
+        "2023": 100
+        "2024": 100
+      SE R-Line Black:
+        "2022": 85
+        "2023": 85
+        "2024": 85
+      Wolfsburg Edition:
+        "2022": 60
+        "2023": 60
+        "2024": 60
+    option_bonuses: {}
+    engine_scores:
+      2.0 TSI: 100
+    expensive_repair_trims:
+      - SEL R-Line
+    myauto_reference_usd:
+      "2022": [19000, 27000]
+      "2023": [24000, 32000]
+      "2024": [30000, 40000]
+    risk_notes:
+      - "SEL R-Line: адаптивный свет, передний радар в эмблеме VW и камеры 360° повышают стоимость фронтального ремонта."
+      - "Панорамная крыша (SE R-Line Black, SEL R-Line): проверять геометрию крыши и стёкла."
+      - "Ранние MY2022: убедиться, что дата производства не старше 2021 (при декларировании в 2027 <= 6 лет)."
+
+# ---------------------------------------------------------------------------
+# 2. Restoration Risk (R)
+# ---------------------------------------------------------------------------
+restoration_risk:
+  weights:
+    structure: 0.30
+    srs: 0.25
+    powertrain: 0.20
+    suspension_steering: 0.15
+    electronics_adas: 0.10
+  allowed_scores: [0, 25, 50, 75, 100]
+  critical_score: 100
+  ignition_states:
+    - engine_running
+    - ignition_on
+    - cluster_off
+    - no_photo
+  dashboard_warning_to_criterion:
+    check_engine: powertrain
+    epc: powertrain
+    gearbox: powertrain
+    oil_pressure: powertrain
+    coolant: powertrain
+    battery_alternator: powertrain
+    airbag_srs: srs
+    seatbelt_restraint: srs
+    abs: suspension_steering
+    esc_traction: suspension_steering
+    steering_eps: suspension_steering
+    tpms: suspension_steering
+    suspension: suspension_steering
+    pre_sense_adas: electronics_adas
+    acc_lane_assist: electronics_adas
+    adaptive_light: electronics_adas
+    sensor_blocked: electronics_adas
+  panel_statuses:
+    - intact
+    - cosmetic
+    - deformed
+    - missing_or_destroyed
+    - not_visible
+  body_elements:
+    - front_bumper
+    - grille_radar
+    - radiator_core_support
+    - hood
+    - headlight_left
+    - headlight_right
+    - fender_front_left
+    - fender_front_right
+    - door_front_left
+    - door_rear_left
+    - door_front_right
+    - door_rear_right
+    - quarter_rear_left
+    - quarter_rear_right
+    - rocker_sills
+    - pillars_abc
+    - rear_bumper
+    - tailgate
+    - taillight_left
+    - taillight_right
+    - windshield
+    - panoramic_roof
+    - wheels_suspension_alignment
+
+# ---------------------------------------------------------------------------
+# 3. Value Assessment (V) — экономика ввоза в Грузию (Батуми / Поти)
+# ---------------------------------------------------------------------------
+value_assessment:
+  budget_compass_usd: 15000
+  target_country: Georgia
+  target_ports: [Batumi, Poti]
+  gel_per_usd: 2.59
+  gel_rate_date: "2026-12-23"
+  default_declaration_year: 2027
+  default_broker_fee_usd: 350
+  default_buffer_usd: 800
+  default_include_insurance: true
+  default_insurance_usd: 200
+  target_discounts_pct: [0, 15, 20]
+  bid_step_usd: 50
+
+  # Растаможка физлицом в Грузии (Закон № 1477 от 02.04.2026; перепроверять на rs.ge)
+  customs_georgia:
+    excise_age_cliff: 6
+    excise_rate_le_6_gel: 1.50
+    excise_rate_gt_6_gel: 4.50
+    hybrid_discount_multiplier: 0.40
+    mhev_treated_as_petrol: true
+    import_duty_base_per_cc: 0.05
+    import_duty_age_per_cc: 0.0025
+    fixed_fees_gel: 480
+
+  # Поправка на торг и прозрачность истории VIN на myauto.ge
+  market_vin_adjustments:
+    light: 0.94
+    medium: 0.88
+    heavy: 0.80
+
+  # Справочные сборы аукционов США (приоритет всегда у живого калькулятора bid.cars)
+  auction_fees:
+    copart_salvage:
+      gate_usd: 95
+      environmental_usd: 15
+      title_usd: 20
+      high_value_pct_from: 15000
+      high_value_pct: 0.075
+      buyer_tiers:
+        - {max_bid: 999.99, fee: 325}
+        - {max_bid: 1999.99, fee: 450}
+        - {max_bid: 2999.99, fee: 575}
+        - {max_bid: 3999.99, fee: 675}
+        - {max_bid: 4999.99, fee: 725}
+        - {max_bid: 5999.99, fee: 750}
+        - {max_bid: 7499.99, fee: 800}
+        - {max_bid: 7999.99, fee: 815}
+        - {max_bid: 9999.99, fee: 840}
+        - {max_bid: 14999.99, fee: 850}
+      virtual_bid_tiers:
+        - {max_bid: 999.99, fee: 60}
+        - {max_bid: 2999.99, fee: 85}
+        - {max_bid: 4999.99, fee: 105}
+        - {max_bid: 5999.99, fee: 115}
+        - {max_bid: 7499.99, fee: 125}
+        - {max_bid: 9999.99, fee: 140}
+        - {max_bid: 14999.99, fee: 150}
+        - {max_bid: 999999.99, fee: 165}
+    copart_clean:
+      gate_usd: 79
+      environmental_usd: 15
+      title_usd: 20
+      high_value_pct_from: 15000
+      high_value_pct: 0.060
+      buyer_tiers:
+        - {max_bid: 999.99, fee: 250}
+        - {max_bid: 1999.99, fee: 380}
+        - {max_bid: 2999.99, fee: 500}
+        - {max_bid: 3999.99, fee: 600}
+        - {max_bid: 4999.99, fee: 640}
+        - {max_bid: 5499.99, fee: 650}
+        - {max_bid: 5999.99, fee: 675}
+        - {max_bid: 6499.99, fee: 700}
+        - {max_bid: 6999.99, fee: 720}
+        - {max_bid: 7499.99, fee: 755}
+        - {max_bid: 7999.99, fee: 775}
+        - {max_bid: 8499.99, fee: 800}
+        - {max_bid: 9999.99, fee: 820}
+        - {max_bid: 11499.99, fee: 850}
+        - {max_bid: 14999.99, fee: 880}
+      virtual_bid_tiers:
+        - {max_bid: 999.99, fee: 60}
+        - {max_bid: 2999.99, fee: 85}
+        - {max_bid: 4999.99, fee: 105}
+        - {max_bid: 5999.99, fee: 115}
+        - {max_bid: 7499.99, fee: 125}
+        - {max_bid: 9999.99, fee: 140}
+        - {max_bid: 14999.99, fee: 150}
+        - {max_bid: 999999.99, fee: 165}
+    iaai_standard:
+      gate_usd: 105
+      environmental_usd: 15
+      title_usd: 20
+      high_value_pct_from: 15000
+      high_value_pct: 0.060
+      buyer_tiers:
+        - {max_bid: 999.99, fee: 350}
+        - {max_bid: 1999.99, fee: 475}
+        - {max_bid: 2999.99, fee: 610}
+        - {max_bid: 3499.99, fee: 655}
+        - {max_bid: 3999.99, fee: 705}
+        - {max_bid: 4499.99, fee: 725}
+        - {max_bid: 4999.99, fee: 750}
+        - {max_bid: 5499.99, fee: 775}
+        - {max_bid: 5999.99, fee: 800}
+        - {max_bid: 6499.99, fee: 825}
+        - {max_bid: 6999.99, fee: 845}
+        - {max_bid: 7499.99, fee: 880}
+        - {max_bid: 7999.99, fee: 900}
+        - {max_bid: 8499.99, fee: 925}
+        - {max_bid: 9999.99, fee: 945}
+        - {max_bid: 14999.99, fee: 950}
+      virtual_bid_tiers:
+        - {max_bid: 1999.99, fee: 79}
+        - {max_bid: 3999.99, fee: 89}
+        - {max_bid: 5999.99, fee: 105}
+        - {max_bid: 7499.99, fee: 125}
+        - {max_bid: 9999.99, fee: 140}
+        - {max_bid: 14999.99, fee: 150}
+        - {max_bid: 999999.99, fee: 165}
+
+  # Справочная логистика США -> Батуми / Поти (кроссовер SUV, сборный контейнер)
+  logistics_us_to_georgia:
+    port_unloading_georgia_usd: 250
+    export_ports:
+      nj:
+        label: "New Jersey / NY -> Batumi/Poti"
+        ocean_suv_usd: 1550
+        transit_days: [25, 35]
+      savannah:
+        label: "Savannah (GA) -> Batumi/Poti"
+        ocean_suv_usd: 1550
+        transit_days: [27, 37]
+      houston:
+        label: "Houston (TX) -> Batumi/Poti"
+        ocean_suv_usd: 1800
+        transit_days: [35, 45]
+      ca:
+        label: "Los Angeles / Long Beach (CA) -> Batumi/Poti"
+        ocean_suv_usd: 2250
+        transit_days: [45, 65]
+      hi:
+        label: "Hawaii (HI) -> West Coast -> Batumi/Poti (special quote)"
+        ocean_suv_usd: 3400
+        transit_days: [60, 85]
+    # Штат площадки аукциона -> ближайший экспортный порт и базовый эвакуатор по США (USD)
+    state_routing:
+      NJ: {port: nj, inland_usd: 250}
+      NY: {port: nj, inland_usd: 325}
+      PA: {port: nj, inland_usd: 325}
+      CT: {port: nj, inland_usd: 325}
+      MA: {port: nj, inland_usd: 375}
+      NH: {port: nj, inland_usd: 400}
+      ME: {port: nj, inland_usd: 450}
+      VT: {port: nj, inland_usd: 425}
+      RI: {port: nj, inland_usd: 375}
+      DE: {port: nj, inland_usd: 300}
+      MD: {port: nj, inland_usd: 325}
+      VA: {port: nj, inland_usd: 375}
+      WV: {port: nj, inland_usd: 475}
+      OH: {port: nj, inland_usd: 500}
+      MI: {port: nj, inland_usd: 550}
+      IN: {port: nj, inland_usd: 550}
+      IL: {port: nj, inland_usd: 600}
+      WI: {port: nj, inland_usd: 650}
+      MN: {port: nj, inland_usd: 725}
+      IA: {port: nj, inland_usd: 675}
+      GA: {port: savannah, inland_usd: 275}
+      SC: {port: savannah, inland_usd: 300}
+      NC: {port: savannah, inland_usd: 350}
+      FL: {port: savannah, inland_usd: 375}
+      AL: {port: savannah, inland_usd: 425}
+      TN: {port: savannah, inland_usd: 450}
+      KY: {port: savannah, inland_usd: 500}
+      MS: {port: savannah, inland_usd: 475}
+      TX: {port: houston, inland_usd: 325}
+      LA: {port: houston, inland_usd: 350}
+      OK: {port: houston, inland_usd: 475}
+      AR: {port: houston, inland_usd: 475}
+      KS: {port: houston, inland_usd: 575}
+      MO: {port: houston, inland_usd: 575}
+      NE: {port: houston, inland_usd: 650}
+      CO: {port: houston, inland_usd: 700}
+      NM: {port: houston, inland_usd: 625}
+      CA: {port: ca, inland_usd: 300}
+      NV: {port: ca, inland_usd: 425}
+      AZ: {port: ca, inland_usd: 425}
+      UT: {port: ca, inland_usd: 550}
+      OR: {port: ca, inland_usd: 650}
+      WA: {port: ca, inland_usd: 700}
+      ID: {port: ca, inland_usd: 675}
+      MT: {port: ca, inland_usd: 800}
+      HI: {port: hi, inland_usd: 350}
+    default_routing:
+      port: nj
+      inland_usd: 550

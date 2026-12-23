@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Auctioneer Raw Scoring Observations",
+  "description": "Structured manual/agent inputs for tools/scoring.py build: Window Sticker packages, visual R inspection (dashboard cluster + body damage map), MY2021 manufacture year, and V quotes/comparables.",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "lots"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "observed_at": { "type": "string", "description": "UTC ISO-8601 timestamp" },
+    "gel_per_usd": { "type": ["number", "null"], "description": "Optional NBG GEL/USD override" },
+    "lots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lot_id"],
+        "properties": {
+          "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
+          "vin": { "type": ["string", "null"] },
+          "manufacture_year": {
+            "type": ["integer", "null"],
+            "description": "Actual manufacture year from door jamb sticker / VIN build sheet (critical for MY2021 Georgia customs cliff)."
+          },
+          "manufacture_date_raw": { "type": ["string", "null"], "description": "E.g. 11/2020 or 03/2021" },
+          "confirmed_packages": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Package keys from rules/scoring.yaml confirmed via Window Sticker / Build Sheet (e.g. convenience, panoramic_sunroof)."
+          },
+          "window_sticker_source": { "type": ["string", "null"] },
+          "restoration_risk": {
+            "type": "object",
+            "properties": {
+              "dashboard": {
+                "type": "object",
+                "properties": {
+                  "ignition_state": {
+                    "type": "string",
+                    "enum": ["engine_running", "ignition_on", "cluster_off", "no_photo"]
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "odometer_photo_mi": { "type": ["integer", "null"] },
+                  "notes": { "type": ["string", "null"] }
+                }
+              },
+              "body_map": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": ["intact", "cosmetic", "deformed", "missing_or_destroyed", "not_visible"]
+                }
+              },
+              "scores": {
+                "type": "object",
+                "description": "Per-criterion score in {0, 25, 50, 75, 100, 'unknown'} with evidence.",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["score", "reason"],
+                  "properties": {
+                    "score": { "type": ["integer", "string"] },
+                    "reason": { "type": "string" },
+                    "source": { "type": ["string", "null"] }
+                  }
+                }
+              },
+              "blocking_issues": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "value_inputs": {
+            "type": "object",
+            "properties": {
+              "bidcars_auction_fees_usd": { "type": ["number", "null"] },
+              "bidcars_trucking_usd": { "type": ["number", "null"] },
+              "ocean_freight_usd": { "type": ["number", "null"] },
+              "port_unloading_usd": { "type": ["number", "null"] },
+              "broker_fee_usd": { "type": ["number", "null"] },
+              "insurance_usd": { "type": ["number", "null"] },
+              "repair_expected_usd": { "type": ["number", "null"] },
+              "repair_high_usd": { "type": ["number", "null"] },
+              "buffer_usd": { "type": ["number", "null"] },
+              "market_asking_median_usd": { "type": ["number", "null"] },
+              "market_vin_tier": { "type": ["string", "null"], "enum": ["light", "medium", "heavy", null] },
+              "effective_market_value_usd": { "type": ["number", "null"] },
+              "market_source": { "type": ["string", "null"] },
+              "v_limit_usd": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}

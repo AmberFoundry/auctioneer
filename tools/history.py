@@ -701,7 +701,8 @@ def discover_target_lots(
                 continue
             ls = _run_git(repo_root, ["ls-tree", "-r", "--name-only", ref, "registry"])
             card_files = [ln.strip() for ln in ls.stdout.splitlines() if ln.strip().endswith(".md")]
-            card_rel = card_files[0] if card_files else None
+            matched_cards = [p for p in card_files if Path(p).stem == lid]
+            card_rel = matched_cards[0] if matched_cards else (card_files[0] if card_files else None)
             fm = {}
             if card_rel:
                 show = _run_git(repo_root, ["show", f"{ref}:{card_rel}"])
