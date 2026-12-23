@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T11:59:17Z",
+  "updated_at": "2026-12-23T12:35:47Z",
   "vehicles": {
     "WA1BAAFY1M2137977": {
       "vin": "WA1BAAFY1M2137977",
@@ -51,6 +51,1109 @@
             "finalbid": "Data found",
             "vinscan": "Data found",
             "lesniewski": "No records",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "3VV8B7AX8NM042696": {
+      "vin": "3VV8B7AX8NM042696",
+      "lot_id": "0-46254231",
+      "auction": "IAAI",
+      "search": "vw-tiguan-2022-2024",
+      "iaai_item_id": "46754257",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46254231",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 1250,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46254231",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 1250,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Data found",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "3VV8B7AX8RM227689": {
+      "vin": "3VV8B7AX8RM227689",
+      "lot_id": "1-74556916",
+      "auction": "Copart",
+      "search": "vw-tiguan-2022-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Minimum Bid",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-74556916",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": null,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Minimum Bid",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [
+        "Конфликт по `Current Bid`: 6700 (copart/finalbid/vinscan), 5600 (bid_rider)"
+      ],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-74556916",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": null,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Minimum Bid",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1AAAFY2M2044476": {
+      "vin": "WA1AAAFY2M2044476",
+      "lot_id": "0-46391025",
+      "auction": "IAAI",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": "46891383",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46391025",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 25,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T17:30:00Z",
+        "rounds_count": 1
+      },
+      "rounds": [
+        {
+          "auction": "IAAI",
+          "lot_id": "0-46391025",
+          "date_iso": "2026-12-16",
+          "gmt_iso": null,
+          "stage": "Auction",
+          "final_bid_usd": 8100,
+          "final_bid_verification": "По источнику",
+          "final_bid_conflicts": [],
+          "last_prebid_usd": null,
+          "last_prebid_verification": "Не установлено",
+          "seller_reserve_usd": null,
+          "buy_now_usd": null,
+          "result": "On Approval",
+          "result_verification": "Подтверждено",
+          "result_conflicts": [],
+          "result_note": null,
+          "sources": [
+            "finalbid",
+            "vinscan"
+          ]
+        }
+      ],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46391025",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 25,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T17:30:00Z",
+            "rounds_count": 1
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1AUCF33N1005216": {
+      "vin": "WA1AUCF33N1005216",
+      "lot_id": "0-46376743",
+      "auction": "IAAI",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": "46877075",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46376743",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 50,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46376743",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 50,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1BAAFY5M2007295": {
+      "vin": "WA1BAAFY5M2007295",
+      "lot_id": "0-46784995",
+      "auction": "IAAI",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": "47285782",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46784995",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": null,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [
+        "Конфликт по `Current Bid`: 7800 (finalbid/vinscan), 7100 (bid_rider)"
+      ],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46784995",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": null,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1BAAFY5M2084975": {
+      "vin": "WA1BAAFY5M2084975",
+      "lot_id": "0-46568160",
+      "auction": "IAAI",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": "47068617",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46568160",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 6300,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46568160",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 6300,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1DECF32R1157505": {
+      "vin": "WA1DECF32R1157505",
+      "lot_id": "1-81707936",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-81707936",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": null,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [
+        "Конфликт по `Current Bid`: 450 (copart/finalbid/vinscan), 350 (bid_rider)"
+      ],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-81707936",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": null,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1DECF33R1075749": {
+      "vin": "WA1DECF33R1075749",
+      "lot_id": "1-72261966",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Minimum Bid",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-72261966",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 2550,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Minimum Bid",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-72261966",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 2550,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Minimum Bid",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1DECF35P1026629": {
+      "vin": "WA1DECF35P1026629",
+      "lot_id": "0-46395195",
+      "auction": "IAAI",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": "46895553",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46395195",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 300,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46395195",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 300,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1DECF35R1051680": {
+      "vin": "WA1DECF35R1051680",
+      "lot_id": "1-77271506",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-77271506",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": null,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T20:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [
+        "Конфликт по `Current Bid`: 525 (copart/vinscan), 225 (bid_rider/finalbid)"
+      ],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-77271506",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": null,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T20:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1DECF36R1203174": {
+      "vin": "WA1DECF36R1203174",
+      "lot_id": "0-46718613",
+      "auction": "IAAI",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": "47219202",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46718613",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 3150,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T16:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46718613",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 3150,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T16:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EAAFY0R2054190": {
+      "vin": "WA1EAAFY0R2054190",
+      "lot_id": "0-46616776",
+      "auction": "IAAI",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": "47117269",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46616776",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 7100,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46616776",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 7100,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EAAFY8N2066775": {
+      "vin": "WA1EAAFY8N2066775",
+      "lot_id": "0-46396917",
+      "auction": "IAAI",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": "46897275",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46396917",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 300,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46396917",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 300,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EECF33N1043267": {
+      "vin": "WA1EECF33N1043267",
+      "lot_id": "1-54490396",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Minimum Bid",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-54490396",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 175,
+        "buy_now_usd": 7600,
+        "seller_reserve_usd": null,
+        "sale_type": "On Minimum Bid",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T18:00:00Z",
+        "rounds_count": 2
+      },
+      "rounds": [
+        {
+          "auction": "Copart",
+          "lot_id": "1-54490396",
+          "date_iso": "2026-12-02",
+          "gmt_iso": null,
+          "stage": "Auction",
+          "final_bid_usd": 5500,
+          "final_bid_verification": "Подтверждено",
+          "final_bid_conflicts": [],
+          "last_prebid_usd": null,
+          "last_prebid_verification": "Не установлено",
+          "seller_reserve_usd": null,
+          "buy_now_usd": null,
+          "result": null,
+          "result_verification": "Конфликт",
+          "result_conflicts": [
+            {
+              "value": "Sold",
+              "sources": [
+                "finalbid",
+                "vinscan"
+              ],
+              "max_weight": 0.85
+            },
+            {
+              "value": "Not Sold",
+              "sources": [
+                "bidcars"
+              ],
+              "max_weight": 0.8
+            }
+          ],
+          "result_note": null,
+          "sources": [
+            "bidcars",
+            "finalbid",
+            "vinscan"
+          ]
+        },
+        {
+          "auction": "Copart",
+          "lot_id": "1-54490396",
+          "date_iso": "2026-12-16",
+          "gmt_iso": null,
+          "stage": "Auction",
+          "final_bid_usd": 4400,
+          "final_bid_verification": "Подтверждено",
+          "final_bid_conflicts": [],
+          "last_prebid_usd": null,
+          "last_prebid_verification": "Не установлено",
+          "seller_reserve_usd": null,
+          "buy_now_usd": null,
+          "result": "Not Sold / On Approval",
+          "result_verification": "По источнику",
+          "result_conflicts": [],
+          "result_note": "BidCars/архивы: Not Sold; VinScan/FinalBid: On Approval",
+          "sources": [
+            "bidcars",
+            "finalbid",
+            "vinscan"
+          ]
+        }
+      ],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-54490396",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 175,
+            "buy_now_usd": 7600,
+            "seller_reserve_usd": null,
+            "sale_type": "On Minimum Bid",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T18:00:00Z",
+            "rounds_count": 2
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Data found",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EECF37P1146484": {
+      "vin": "WA1EECF37P1146484",
+      "lot_id": "0-46439604",
+      "auction": "IAAI",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": "46939970",
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Approval",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "0-46439604",
+        "auction": "IAAI",
+        "status": "Upcoming",
+        "current_bid_usd": 1750,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Approval",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T14:30:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "0-46439604",
+            "auction": "IAAI",
+            "status": "Upcoming",
+            "current_bid_usd": 1750,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Approval",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T14:30:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "iaai": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EECF38N1060792": {
+      "vin": "WA1EECF38N1060792",
+      "lot_id": "1-66287566",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-66287566",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 275,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T19:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-66287566",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 275,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T19:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EECF38R1180694": {
+      "vin": "WA1EECF38R1180694",
+      "lot_id": "1-81010986",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-81010986",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 7400,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-81010986",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 7400,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1EECF3XR1074411": {
+      "vin": "WA1EECF3XR1074411",
+      "lot_id": "1-78017706",
+      "auction": "Copart",
+      "search": "audi-q3-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-78017706",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 300,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-78017706",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 300,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    },
+    "WA1GAAFYXN2063305": {
+      "vin": "WA1GAAFYXN2063305",
+      "lot_id": "1-72735796",
+      "auction": "Copart",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T12:35:47Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "Pure Sale",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-72735796",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": null,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "Pure Sale",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [
+        "Конфликт по `Current Bid`: 8200 (copart/finalbid), 1100 (bid_rider/vinscan)"
+      ],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T12:35:47Z",
+          "current_resolved": {
+            "lot_id": "1-72735796",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": null,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "Pure Sale",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "bidcars": "Unavailable (challenge)",
+            "vinscan": "Data found",
+            "finalbid": "Data found",
+            "copart": "Data found",
             "statvin": "Unavailable (env)"
           }
         }
