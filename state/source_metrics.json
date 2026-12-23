@@ -1,29 +1,29 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T18:08:46Z",
+  "updated_at": "2026-12-23T21:38:43Z",
   "sources": {
     "bid_rider": {
-      "data_found": 39,
+      "data_found": 59,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 46,
-      "matches_resolved": 46,
+      "field_observations": 81,
+      "matches_resolved": 81,
       "outliers": 0,
-      "conflicts": 5,
+      "conflicts": 10,
       "guard_triggers": 0
     },
     "copart": {
-      "data_found": 13,
+      "data_found": 20,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 36,
-      "matches_resolved": 36,
+      "field_observations": 55,
+      "matches_resolved": 55,
       "outliers": 0,
-      "conflicts": 4,
+      "conflicts": 6,
       "guard_triggers": 0
     },
     "bidcars": {
@@ -39,28 +39,28 @@
       "guard_triggers": 0
     },
     "finalbid": {
-      "data_found": 39,
+      "data_found": 59,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 107,
-      "matches_resolved": 107,
+      "field_observations": 174,
+      "matches_resolved": 174,
       "outliers": 0,
-      "conflicts": 5,
+      "conflicts": 11,
       "guard_triggers": 0
     },
     "vinscan": {
-      "data_found": 40,
+      "data_found": 60,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 83,
-      "matches_resolved": 83,
+      "field_observations": 128,
+      "matches_resolved": 128,
       "outliers": 0,
-      "conflicts": 5,
-      "guard_triggers": 6
+      "conflicts": 11,
+      "guard_triggers": 14
     },
     "lesniewski": {
       "data_found": 0,
@@ -77,7 +77,7 @@
     "statvin": {
       "data_found": 0,
       "no_records": 0,
-      "env_unavailable": 39,
+      "env_unavailable": 59,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
       "field_observations": 0,
@@ -87,13 +87,13 @@
       "guard_triggers": 0
     },
     "iaai": {
-      "data_found": 13,
+      "data_found": 25,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 16,
-      "matches_resolved": 16,
+      "field_observations": 34,
+      "matches_resolved": 34,
       "outliers": 0,
       "conflicts": 0,
       "guard_triggers": 0
