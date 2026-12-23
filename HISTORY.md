@@ -486,7 +486,12 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
 - `rules/history_sources.yaml` — реестр всех источников, веса доверия по полям, `env_prereq`, `guards`, пороги верификации и бюджет опроса;
 - `state/lot_history.json` — структурированная база наблюдений по VIN и последнее подтверждённое состояние (источник правды для diff `было → стало`);
 - `state/source_metrics.json` — накопительная статистика точности, свежести и доступности источников по средам для калибровки весов;
-- `schemas/raw_history.schema.json` и `tools/history.py` — контракт сбора и детерминированный CLI (Этап 2).
+- [`schemas/raw_history.schema.json`](schemas/raw_history.schema.json) и [`tools/history.py`](tools/history.py) — контракт сбора (JSON и компактный TSV) и детерминированный CLI (без внешних зависимостей):
+  - `python3 tools/history.py plan --env local_browser --out /tmp/history_plan.json` *(фильтры: `--only-merged`, `--only-open`, `--search`, `--lots`, `--upcoming-hours`, `--only-unverified`, `--mode baseline|recheck|calibration`)*;
+  - `python3 tools/history.py fetch-http --plan /tmp/history_plan.json --out /tmp/raw_http.json` *(прямой опрос `http_ssr`-источников без браузера)*;
+  - `python3 tools/history.py build --raw /tmp/raw_http.json --raw /tmp/raw_browser.json --write-state --out /tmp/history_report.json` *(нормализация денег/TZ, предохранители, расчёт отметок и diff `было → стало`, рендер таблиц и сводки)*;
+  - `python3 tools/history.py publish --report /tmp/history_report.json` *(поддерживает `--dry-run`; обновляет `state/*` + `MERGED`-карточки в `main`, `OPEN`-карточки в `git worktree` ветки `lot/<lot_id>`, единый комментарий PR и метки `history`/`sold`)*;
+  - `python3 tools/history.py rank-sources --env local_browser` и `python3 tools/history.py audit --offline`.
 
 Минимальные поля одного наблюдения в `state/lot_history.json`:
 

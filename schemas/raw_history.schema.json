@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Raw Auction History Observations",
+  "description": "Сырые наблюдения с источников аукционной истории (вход --raw для tools/history.py build; также поддерживается компактный TSV).",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "env", "records"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "observed_at": {
+      "type": "string",
+      "description": "Момент сбора в ISO-8601 UTC (например, 2026-12-23T08:55:00Z)."
+    },
+    "env": {
+      "type": "string",
+      "enum": ["local_browser", "cloud_browser", "http_direct"]
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["vin", "source", "coverage"],
+        "properties": {
+          "vin": { "type": "string", "pattern": "^[A-HJ-NPR-Z0-9]{17}$" },
+          "auction": { "type": ["string", "null"], "enum": ["IAAI", "Copart", "Other", null] },
+          "lot_id": { "type": ["string", "null"] },
+          "source": { "type": "string", "description": "ID источника из rules/history_sources.yaml (или новый ID по §4.9)." },
+          "source_url": { "type": ["string", "null"] },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "Data found",
+              "No records",
+              "Unavailable (env)",
+              "Unavailable (challenge)",
+              "Unavailable (other)",
+              "Skipped (budget)",
+              "Conflict"
+            ]
+          },
+          "reason": { "type": ["string", "null"] },
+          "observed_at": { "type": ["string", "null"] },
+          "page_updated_at_raw": { "type": ["string", "null"] },
+          "iaai_item_id": { "type": ["string", "null"], "description": "IAAI Salvage / Item ID (например, 42457596 для vehicledetail/42457596~US)." },
+          "current": {
+            "type": ["object", "null"],
+            "properties": {
+              "status": { "type": ["string", "null"] },
+              "sale_type": { "type": ["string", "null"] },
+              "starting_bid_usd": { "type": ["integer", "string", "null"] },
+              "current_bid_usd": { "type": ["integer", "string", "null"] },
+              "seller_reserve_usd": { "type": ["integer", "string", "null"] },
+              "buy_now_usd": { "type": ["integer", "string", "null"] },
+              "timed_at_raw": { "type": ["string", "null"] },
+              "timed_tz": { "type": ["string", "null"] },
+              "live_at_raw": { "type": ["string", "null"] },
+              "live_tz": { "type": ["string", "null"] },
+              "seller": { "type": ["string", "null"] },
+              "evidence": { "type": ["string", "null"] }
+            }
+          },
+          "rounds": {
+            "type": "array",
+            "description": "Датированные раунды торгов (включая прошлые и запланированные, если источник даёт их списком).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "auction": { "type": ["string", "null"] },
+                "lot_id": { "type": ["string", "null"] },
+                "round_id": { "type": ["string", "null"] },
+                "event_type": {
+                  "type": ["string", "null"],
+                  "description": "Listed | Timed | Live | Auction | Relisted | Counteroffer"
+                },
+                "event_at_raw": { "type": ["string", "null"] },
+                "source_timezone": { "type": ["string", "null"] },
+                "bid_amount_usd": { "type": ["integer", "string", "null"] },
+                "bid_type": {
+                  "type": ["string", "null"],
+                  "description": "Starting Bid | Current Bid | Last Pre-bid | Final Bid | Timed Result | Sold Price | null"
+                },
+                "seller_reserve_usd": { "type": ["integer", "string", "null"] },
+                "buy_now_usd": { "type": ["integer", "string", "null"] },
+                "sale_type": { "type": ["string", "null"] },
+                "result": {
+                  "type": ["string", "null"],
+                  "description": "Upcoming | Active | On Approval | Result Pending | Not Sold | Sold | Relisted | Unknown"
+                },
+                "evidence": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
