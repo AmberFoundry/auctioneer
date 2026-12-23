@@ -19,8 +19,8 @@
 ### Antigravity (Gemini)
 
 - **`Remote` (облачная песочница):** встроенный браузер получает `HTTP 403` от Cloudflare на `bid.cars` (проверено 22.12.2026) — для сбора `bid.cars` не подходит.
-- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP, поддержкой JS-eval (**Режим B**, `tools/bidcars_extract.js`) и интерактивным перехватом вкладки (`Stop` / `Take control`). При включённом *Remote Control* (`Settings → Environments`) можно запускать и контролировать с телефона или `antigravity.google.com`.
-- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается напрямую к установленному Google Chrome (v144+) через Chrome DevTools MCP (`chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**) — самый устойчивый к Cloudflare вариант.
+- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP проходит Cloudflare на `bid.cars` (проверено 23.12.2026 на выдаче `vw-tiguan-2022-2024` `All (35)` и страницах лотов IAAI/Copart, `HTTP 200`; если окно теряет фокус и появляется проверка — доступна пауза и интерактивный перехват вкладки). **Ограничение:** встроенный браузер App не поддерживает выполнение произвольного JS (`page.evaluate`), поэтому для него подходит сбор через DOM/TSV (**Режим A**), а не прямой запуск `tools/bidcars_extract.js` внутри страницы. При включённом *Remote Control* (`Settings → Environments`) можно запускать и контролировать с телефона или `antigravity.google.com`.
+- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается напрямую к установленному Google Chrome (v144+) через Chrome DevTools MCP (`chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — оптимальный и самый устойчивый к Cloudflare вариант.
 
 ### Claude
 

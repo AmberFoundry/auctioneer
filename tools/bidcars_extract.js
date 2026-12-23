@@ -160,10 +160,11 @@
 
   function hasBadgeNearElement(el, keywords, customSelector) {
     if (!el) return null;
-    if (customSelector && el.querySelector(customSelector)) return true;
+    if (customSelector) return Boolean(el.querySelector(customSelector));
     const icons = el.querySelectorAll("svg, i, img, span[title], span[data-original-title], span[aria-label], [data-bs-original-title]");
     for (const icon of icons) {
       const attrs = [
+        icon.getAttribute("src"),
         icon.getAttribute("title"),
         icon.getAttribute("aria-label"),
         icon.getAttribute("data-original-title"),
@@ -227,9 +228,9 @@
     if (!text) return { odometer_mi: null, mileage_k: null, odometer_status: null };
     const statusMatch = text.match(/\b(Not Actual|Actual|Exempt|Exceeds Mechanical Limits|Unknown)\b/i);
     const odometer_status = statusMatch ? statusMatch[1] : null;
-    const miMatch = text.match(/([\d,]+)\s*(?:mi|miles)\b/i);
+    const miMatch = text.match(/(\d{1,3}(?:[,\s]\d{3})+|\d+)\s*(?:mi|miles)\b/i);
     if (miMatch) {
-      const mi = parseInt(miMatch[1].replace(/,/g, ""), 10);
+      const mi = parseInt(miMatch[1].replace(/[,\s]/g, ""), 10);
       return { odometer_mi: mi, mileage_k: Math.round(mi / 1000), odometer_status };
     }
     const kMatch = text.match(/(\d+(?:\.\d+)?)\s*k\s*(?:mi|miles)?\b/i);
@@ -240,11 +241,51 @@
     return { odometer_mi: null, mileage_k: null, odometer_status };
   }
 
-  function normalizeAuctionDateToGmt(raw) {
+  const MONTH_MAP = {
+    jan: 0,
+    january: 0,
+    feb: 1,
+    february: 1,
+    mar: 2,
+    march: 2,
+    apr: 3,
+    april: 3,
+    may: 4,
+    jun: 5,
+    june: 5,
+    jul: 6,
+    july: 6,
+    aug: 7,
+    august: 7,
+    sep: 8,
+    sept: 8,
+    september: 8,
+    oct: 9,
+    october: 9,
+    nov: 10,
+    november: 10,
+    dec: 11,
+    december: 11,
+  };
+
+  function resolveOmittedYear(monthIdx, day, hour, minute, offsetHours, nowDate) {
+    const ref = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
+    const refYear = ref.getUTCFullYear();
+    const halfYearMs = 180 * 24 * 3600 * 1000;
+    let dt = new Date(Date.UTC(refYear, monthIdx, day, hour - offsetHours, minute));
+    if (dt.getTime() < ref.getTime() - halfYearMs) {
+      dt = new Date(Date.UTC(refYear + 1, monthIdx, day, hour - offsetHours, minute));
+    } else if (dt.getTime() > ref.getTime() + halfYearMs) {
+      dt = new Date(Date.UTC(refYear - 1, monthIdx, day, hour - offsetHours, minute));
+    }
+    return dt;
+  }
+
+  function normalizeAuctionDateToGmt(raw, nowDate) {
     if (!raw) return null;
     const txt = cleanText(raw);
     // Формат с явным ISO/YYYY-MM-DD HH:MM и опциональным GMT/UTC смещением
-    const iso = txt.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?:\s*(?:GMT|UTC)([+-]\d{1,2})?)?/i);
+    const iso = txt.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?(?:\s*(?:Z|(?:GMT|UTC)\s*([+-]\d{1,2})?))?/i);
     if (iso) {
       const offset = iso[3] ? parseInt(iso[3], 10) : 0;
       const dt = new Date(`${iso[1]}T${iso[2]}:00Z`);
@@ -253,31 +294,66 @@
         return dt.toISOString().slice(0, 16).replace("T", " ");
       }
     }
-    // Формат вида "Dec 23, 2026 15:00 GMT" или "23 Dec 2026, 16:00 GMT+1"
-    const gmtMatch = txt.match(/(?:GMT|UTC)\s*([+-]\d{1,2})?/i);
-    if (gmtMatch) {
-      const offset = gmtMatch[1] ? parseInt(gmtMatch[1], 10) : 0;
-      const cleaned = txt.replace(/(?:GMT|UTC)\s*[+-]?\d{0,2}/i, "UTC").trim();
-      const dt = new Date(cleaned);
-      if (!Number.isNaN(dt.getTime())) {
-        dt.setUTCHours(dt.getUTCHours() - offset);
-        return dt.toISOString().slice(0, 16).replace("T", " ");
+    // Формат bid.cars в выдаче: "Wed 23 Dec, 15:30 GMT+1" или "23 Dec 2026, 16:00 GMT+1"
+    const dmy = txt.match(
+      /(?:\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})\s*(?:GMT|UTC)\s*([+-]\d{1,2})?/i
+    );
+    if (dmy) {
+      const monthIdx = MONTH_MAP[dmy[2].toLowerCase()];
+      if (monthIdx !== undefined) {
+        const day = parseInt(dmy[1], 10);
+        const hour = parseInt(dmy[4], 10);
+        const minute = parseInt(dmy[5], 10);
+        const offset = dmy[6] ? parseInt(dmy[6], 10) : 0;
+        const dt = dmy[3]
+          ? new Date(Date.UTC(parseInt(dmy[3], 10), monthIdx, day, hour - offset, minute))
+          : resolveOmittedYear(monthIdx, day, hour, minute, offset, nowDate);
+        if (!Number.isNaN(dt.getTime())) {
+          return dt.toISOString().slice(0, 16).replace("T", " ");
+        }
+      }
+    }
+    // Формат "Dec 23, 2026 15:00 GMT" или "Dec 23, 15:30 GMT+1"
+    const mdy = txt.match(
+      /(?:\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})\s*(?:GMT|UTC)\s*([+-]\d{1,2})?/i
+    );
+    if (mdy) {
+      const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
+      if (monthIdx !== undefined) {
+        const day = parseInt(mdy[2], 10);
+        const hour = parseInt(mdy[4], 10);
+        const minute = parseInt(mdy[5], 10);
+        const offset = mdy[6] ? parseInt(mdy[6], 10) : 0;
+        const dt = mdy[3]
+          ? new Date(Date.UTC(parseInt(mdy[3], 10), monthIdx, day, hour - offset, minute))
+          : resolveOmittedYear(monthIdx, day, hour, minute, offset, nowDate);
+        if (!Number.isNaN(dt.getTime())) {
+          return dt.toISOString().slice(0, 16).replace("T", " ");
+        }
       }
     }
     return null;
   }
 
-  function inferSaleStatus(cardText) {
+  function inferSaleStatus(cardText, statusBadgeText) {
+    const badge = cleanText(statusBadgeText).toLowerCase();
+    if (badge) {
+      if (/\bsold\b/.test(badge) && !/\bnot sold\b/.test(badge) && !/\bon approval\b/.test(badge)) return "sold";
+      if (/\bon approval\b|\bif bid\b/.test(badge)) return "on_approval";
+      if (/\blive\b/.test(badge)) return "live";
+      if (/\bended\b|\bnot sold\b|\barchived\b|\bfinished\b/.test(badge)) return "ended";
+      if (/\bopened\s+auction\b|\bpre-?bid\b|\bupcoming\b/.test(badge)) return "upcoming";
+    }
     const low = cardText.toLowerCase();
     if (/\bsold\b/.test(low) && !/\bnot sold\b/.test(low) && !/\bon approval\b/.test(low)) return "sold";
     if (/\bon approval\b|\bif bid\b/.test(low)) return "on_approval";
     if (/\blive now\b|\bin live\b|\bjoin live\b/.test(low)) return "live";
     if (/\bended\b|\bnot sold\b|\barchived\b/.test(low)) return "ended";
-    if (/\bpre-?bid\b|\bupcoming\b|\b\d+d\s+\d+h\b|\b\d+h\s+\d+m\b/.test(low)) return "upcoming";
+    if (/\bopened\s+auction\b|\bpre-?bid\b|\bupcoming\b|\b\d+\s*d\s+\d+\s*h\b|\b\d+\s*h\s+\d+\s*m(?:in)?\b/.test(low)) return "upcoming";
     return "unknown";
   }
 
-  function parseSearchCard(entry, selectors) {
+  function parseSearchCard(entry, selectors, nowDate) {
     const { lot_id, link, container } = entry;
     const text = cleanText(container.innerText || container.textContent);
     const href = link.getAttribute("href") || "";
@@ -297,7 +373,7 @@
     // Поле Seller — отдельно проверяем галочку Approved только внутри блока Seller!
     let sellerEl = selectors && selectors.search && selectors.search.seller_block
       ? container.querySelector(selectors.search.seller_block)
-      : null;
+      : container.querySelector("li.seller_desc");
     const sellerField = sellerEl
       ? { labelEl: sellerEl, valueEl: sellerEl, rowEl: sellerEl }
       : findLabeledFieldElement(container, [/^seller\b/i]);
@@ -305,7 +381,7 @@
     const seller_approved = sellerField
       ? hasBadgeNearElement(
           sellerField.valueEl,
-          ["approved", "verified", "insurance", "check", "fa-check", "badge-check", "icon-check"],
+          ["ph_seal-check-fill", "has been considered trustworthy", "approved", "verified", "insurance", "fa-check", "badge-check", "icon-check"],
           selectors && selectors.search && selectors.search.seller_approved_badge
         )
       : null;
@@ -313,7 +389,7 @@
     // Поле Sale doc. — отдельно проверяем значок Export possible!
     let docEl = selectors && selectors.search && selectors.search.sale_doc_block
       ? container.querySelector(selectors.search.sale_doc_block)
-      : null;
+      : container.querySelector("li.doc_desc");
     const docField = docEl
       ? { labelEl: docEl, valueEl: docEl, rowEl: docEl }
       : findLabeledFieldElement(container, [/^sale\s*doc\.?\b/i, /^document\b/i]);
@@ -321,41 +397,74 @@
     const export_ok = docField
       ? hasBadgeNearElement(
           docField.valueEl,
-          ["export possible", "registration in poland", "export", "check", "verified"],
+          ["ph_seal-check-fill", "export possible", "registration in poland", "export", "fa-check", "icon-check", "verified"],
           selectors && selectors.search && selectors.search.export_ok_badge
         )
       : null;
 
-    const odoField = findLabeledFieldElement(container, [/^odometer\b/i, /^mileage\b/i]);
-    const odoText = extractLabeledText(odoField, /^(?:odometer|mileage)\s*:?\s*/i) || text;
+    const odoEl = container.querySelector("li.odo_desc");
+    const odoField = odoEl
+      ? { labelEl: odoEl, valueEl: odoEl, rowEl: odoEl }
+      : findLabeledFieldElement(container, [/^odometer\b/i, /^mile?age\b/i]);
+    const odoText = extractLabeledText(odoField, /^(?:odometer|mile?age)\s*:?\s*/i) || text;
     const { odometer_mi, mileage_k, odometer_status } = parseOdometer(odoText);
 
-    const locField = findLabeledFieldElement(container, [/^location\b/i]);
+    const locEl = container.querySelector("li.loc_desc");
+    const locField = locEl
+      ? { labelEl: locEl, valueEl: locEl, rowEl: locEl }
+      : findLabeledFieldElement(container, [/^location\b/i]);
     const location = extractLabeledText(locField, /^location\s*:?\s*/i);
 
-    const dmgField = findLabeledFieldElement(container, [/^damage\b/i, /^primary\s*damage\b/i]);
+    const dmgEl = container.querySelector("li.damage-info:not(.doc_desc)");
+    const dmgField = dmgEl
+      ? { labelEl: dmgEl, valueEl: dmgEl, rowEl: dmgEl }
+      : findLabeledFieldElement(container, [/^damage\b/i, /^primary\s*damage\b/i]);
     const damage = extractLabeledText(dmgField, /^(?:primary\s*)?damage\s*:?\s*/i);
 
-    const statusField = findLabeledFieldElement(container, [/^status\b/i, /^condition\b/i, /^start\s*code\b/i]);
+    const statusEl = container.querySelector("li.status_item");
+    const statusField = statusEl
+      ? { labelEl: statusEl, valueEl: statusEl, rowEl: statusEl }
+      : findLabeledFieldElement(container, [/^status\b/i, /^condition\b/i, /^start\s*code\b/i]);
     let status = extractLabeledText(statusField, /^(?:status|condition|start\s*code)\s*:?\s*/i);
     if (!status) {
       const m = text.match(/\b(Run and Drive|Stationary(?:,\s*key missing)?|Starts|No information(?:,\s*key missing)?)\b/i);
       status = m ? m[1] : null;
     }
 
-    const estMatch = text.match(/\$\s*([\d,]+)\s*[–-]\s*\$\s*([\d,]+)/);
+    const estEl = container.querySelector(".estimated_price");
+    const estSource = estEl ? cleanText(estEl.innerText || estEl.textContent) : text;
+    const estMatch = estSource.match(/\$\s*([\d,]+)\s*[–-]\s*\$\s*([\d,]+)/);
     const est_min_usd = estMatch ? parseInt(estMatch[1].replace(/,/g, ""), 10) : null;
     const est_max_usd = estMatch ? parseInt(estMatch[2].replace(/,/g, ""), 10) : null;
 
-    const bidField = findLabeledFieldElement(container, [/^current\s*bid\b/i, /^final\s*bid\b/i, /^pre-?bid\b/i]);
-    const current_bid_usd = bidField ? parseUsd(extractLabeledText(bidField)) : null;
+    const priceBox = container.querySelector(".price-box");
+    const priceBoxText = priceBox ? cleanText(priceBox.innerText || priceBox.textContent) : "";
+    let current_bid_usd = null;
+    let buy_now_usd = null;
+    if (priceBoxText) {
+      const bm = priceBoxText.match(/(?:current|final|pre-?)\s*bid\s*:?\s*\$\s*([\d,]+)/i);
+      if (bm) current_bid_usd = parseInt(bm[1].replace(/,/g, ""), 10);
+      const bnm = priceBoxText.match(/(?:buy\s*now|fast\s*buy)\s*:?\s*\$\s*([\d,]+)/i);
+      if (bnm) buy_now_usd = parseInt(bnm[1].replace(/,/g, ""), 10);
+    }
+    if (current_bid_usd === null) {
+      const bidField = findLabeledFieldElement(container, [/^current\s*bid\b/i, /^final\s*bid\b/i, /^pre-?bid\b/i]);
+      current_bid_usd = bidField ? parseUsd(extractLabeledText(bidField)) : null;
+    }
+    if (buy_now_usd === null) {
+      const bnField = findLabeledFieldElement(container, [/^buy\s*now\b/i, /^fast\s*buy\b/i]);
+      buy_now_usd = bnField ? parseUsd(extractLabeledText(bnField)) : null;
+    }
 
-    const bnField = findLabeledFieldElement(container, [/^buy\s*now\b/i, /^fast\s*buy\b/i]);
-    const buy_now_usd = bnField ? parseUsd(extractLabeledText(bnField)) : null;
-
-    const dateField = findLabeledFieldElement(container, [/^auction\s*date\b/i, /^sale\s*date\b/i, /^date\b/i]);
+    const dateEl = container.querySelector(".item-price .date, .date");
+    const dateField = dateEl
+      ? { labelEl: dateEl, valueEl: dateEl, rowEl: dateEl }
+      : findLabeledFieldElement(container, [/^auction\s*date\b/i, /^sale\s*date\b/i, /^date\b/i]);
     const auction_start_raw = extractLabeledText(dateField, /^(?:auction|sale)?\s*date\s*:?\s*/i);
-    const auction_start_gmt = normalizeAuctionDateToGmt(auction_start_raw || text);
+    const auction_start_gmt = normalizeAuctionDateToGmt(auction_start_raw || text, nowDate);
+
+    const saleBadgeEl = container.querySelector(".item-price .spec-line .type, .spec-line .type");
+    const saleBadgeText = saleBadgeEl ? cleanText(saleBadgeEl.innerText || saleBadgeEl.textContent) : "";
 
     return {
       lot_id,
@@ -383,7 +492,7 @@
       auction_start_raw,
       current_bid_usd,
       buy_now_usd,
-      sale_status: inferSaleStatus(text),
+      sale_status: inferSaleStatus(text, saleBadgeText),
     };
   }
 
@@ -474,9 +583,10 @@
       counter_after = readAllCounter(selectors);
     }
 
+    const nowDate = options.now ? new Date(options.now) : new Date();
     const lots = [];
     for (const entry of anchors.values()) {
-      lots.push(parseSearchCard(entry, selectors));
+      lots.push(parseSearchCard(entry, selectors, nowDate));
     }
 
     // Детектор сломанной вёрстки
@@ -527,8 +637,52 @@
     };
   }
 
+  function wrapDetailRow(el) {
+    if (!el) return null;
+    const rightInfo = el.querySelector(".right-info");
+    if (rightInfo) {
+      return { labelEl: el, valueEl: rightInfo, rowEl: el };
+    }
+    return { labelEl: el, valueEl: el, rowEl: el };
+  }
+
+  function findDetailField(roots, customSelector, labelPatterns) {
+    if (customSelector) {
+      const matched = Array.from(document.querySelectorAll(customSelector));
+      if (matched.length === 1) {
+        return wrapDetailRow(matched[0]);
+      }
+      if (matched.length > 1) {
+        for (const el of matched) {
+          const ownText = cleanText(
+            Array.from(el.childNodes)
+              .filter((n) => n.nodeType === Node.TEXT_NODE)
+              .map((n) => n.textContent)
+              .join(" ")
+          );
+          const fullText = cleanText(el.innerText || el.textContent);
+          if (labelPatterns.some((re) => re.test(ownText) || re.test(fullText))) {
+            return wrapDetailRow(el);
+          }
+        }
+      }
+    }
+    for (const r of roots) {
+      const found = findLabeledFieldElement(r, labelPatterns);
+      if (found) {
+        const rightInfo = found.rowEl && found.rowEl.querySelector ? found.rowEl.querySelector(".right-info") : null;
+        if (rightInfo && found.valueEl === found.labelEl) {
+          return { labelEl: found.labelEl, valueEl: rightInfo, rowEl: found.rowEl };
+        }
+        return found;
+      }
+    }
+    return null;
+  }
+
   function extractLotDetail(options = {}) {
     const observed_at = nowIsoUtc();
+    const nowDate = options.now ? new Date(options.now) : new Date();
     const selectors = options.selectors || null;
     const url = globalScope.location.href;
     const idMatch = url.match(LOT_HREF_RE);
@@ -539,72 +693,91 @@
       return { lot_id, status: "blocked", reason: block.reason, url, observed_at };
     }
 
-    const root =
-      (selectors && selectors.detail && selectors.detail.vehicle_info_container
-        ? document.querySelector(selectors.detail.vehicle_info_container)
-        : null) || document.body;
+    let roots = [];
+    if (selectors && selectors.detail && selectors.detail.vehicle_info_container) {
+      roots = Array.from(document.querySelectorAll(selectors.detail.vehicle_info_container)).filter(
+        (el) => cleanText(el.innerText || el.textContent).length > 0
+      );
+    }
+    if (roots.length === 0) {
+      roots = [document.body];
+    }
 
-    const fullText = cleanText(root.innerText || root.textContent);
-    const vinMatch = fullText.match(VIN_RE) || url.match(VIN_RE);
+    const fullText = cleanText((document.body && (document.body.innerText || document.body.textContent)) || "");
+    const infoText = roots.map((r) => cleanText(r.innerText || r.textContent)).join(" ");
+    const vinMatch = infoText.match(VIN_RE) || fullText.match(VIN_RE) || url.match(VIN_RE);
     const vin = vinMatch ? vinMatch[1].toUpperCase() : null;
 
-    const sellerField =
-      selectors && selectors.detail && selectors.detail.seller_row && document.querySelector(selectors.detail.seller_row)
-        ? {
-            labelEl: document.querySelector(selectors.detail.seller_row),
-            valueEl: document.querySelector(selectors.detail.seller_row),
-            rowEl: document.querySelector(selectors.detail.seller_row),
-          }
-        : findLabeledFieldElement(root, [/^seller\b/i]);
-
+    const sellerField = findDetailField(
+      roots,
+      selectors && selectors.detail && selectors.detail.seller_row,
+      [/^seller\b/i]
+    );
     const seller = extractLabeledText(sellerField, /^seller\s*:?\s*/i);
     const seller_approved = sellerField
       ? hasBadgeNearElement(
           sellerField.valueEl,
-          ["approved", "verified", "insurance", "check", "fa-check", "badge-check", "icon-check"],
+          ["ph_seal-check-fill", "has been considered trustworthy", "approved", "verified", "insurance", "fa-check", "badge-check", "icon-check"],
           selectors && selectors.detail && selectors.detail.seller_approved_badge
         )
       : null;
 
-    const docField = findLabeledFieldElement(root, [/^sale\s*document\b/i, /^sale\s*doc\.?\b/i]);
+    const docField = findDetailField(
+      roots,
+      selectors && selectors.detail && selectors.detail.sale_doc_row,
+      [/^sale\s*document\b/i, /^sale\s*doc\.?\b/i]
+    );
     const sale_doc = extractLabeledText(docField, /^sale\s*doc(?:ument)?\.?\s*:?\s*/i);
     const export_ok = docField
       ? hasBadgeNearElement(
           docField.valueEl,
-          ["export possible", "registration in poland", "export", "check", "verified"],
+          ["ph_seal-check-fill", "export possible", "registration in poland", "approved", "export", "fa-check", "icon-check", "verified"],
           selectors && selectors.detail && selectors.detail.export_ok_badge
         )
       : null;
 
-    const lossField = findLabeledFieldElement(root, [/^loss\b/i, /^loss\s*type\b/i]);
-    const loss_type = extractLabeledText(lossField, /^loss(?:\s*type)?\s*:?\s*/i);
+    const lossField = findDetailField(roots, null, [/^loss\b/i, /^loss\s*type\b/i]);
+    const lossRaw = extractLabeledText(lossField, /^loss(?:\s*type)?\s*:?\s*/i);
+    const loss_type = lossRaw && !/^[-—]+$/.test(lossRaw) ? lossRaw : null;
 
-    const primField = findLabeledFieldElement(root, [/^primary\s*damage\b/i]);
+    const primField = findDetailField(roots, null, [/^primary\s*damage\b/i]);
     const primary_damage = extractLabeledText(primField, /^primary\s*damage\s*:?\s*/i);
 
-    const secField = findLabeledFieldElement(root, [/^secondary\s*damage\b/i]);
-    const secondary_damage = extractLabeledText(secField, /^secondary\s*damage\s*:?\s*/i);
+    const secField = findDetailField(
+      roots,
+      selectors && selectors.detail && selectors.detail.secondary_damage_row,
+      [/^secondary\s*damage\b/i]
+    );
+    const secRaw = extractLabeledText(secField, /^secondary\s*damage\s*:?\s*/i);
+    const secondary_damage = secRaw ? (/^[-—]+$/.test(secRaw) ? "None" : secRaw) : null;
 
-    const odoField = findLabeledFieldElement(root, [/^odometer\b/i]);
+    const odoField = findDetailField(roots, null, [/^odometer\b/i]);
     const { odometer_mi, odometer_status } = parseOdometer(extractLabeledText(odoField, /^odometer\s*:?\s*/i));
 
-    const statusField = findLabeledFieldElement(root, [/^start\s*code\b/i, /^status\b/i, /^condition\b/i]);
+    const statusField = findDetailField(roots, null, [/^start\s*code\b/i, /^status\b/i, /^condition\b/i]);
     const vehicle_status = extractLabeledText(statusField, /^(?:start\s*code|status|condition)\s*:?\s*/i);
 
-    const airbagsField = findLabeledFieldElement(root, [/^airbags?\b/i]);
+    const airbagsField = findDetailField(roots, null, [/^airbags?\b/i]);
     const airbags = extractLabeledText(airbagsField, /^airbags?\s*:?\s*/i);
 
-    const keysField = findLabeledFieldElement(root, [/^keys?\b/i]);
+    const keysField = findDetailField(roots, null, [/^keys?\b/i]);
     const keys = extractLabeledText(keysField, /^keys?\s*:?\s*/i);
 
-    const bidField = findLabeledFieldElement(root, [/^current\s*bid\b/i, /^final\s*bid\b/i]);
+    const bidRoot = document.querySelector("#bidding-info") || document.body;
+    const bidPriceEl = bidRoot.querySelector(".price.current_bid");
+    const bidField = bidPriceEl
+      ? { labelEl: bidPriceEl, valueEl: bidPriceEl, rowEl: bidPriceEl }
+      : findLabeledFieldElement(bidRoot, [/^current\s*bid\b/i, /^final\s*bid\b/i]);
     const current_bid_usd = bidField ? parseUsd(extractLabeledText(bidField)) : null;
 
-    const bnField = findLabeledFieldElement(root, [/^buy\s*now\b/i, /^fast\s*buy\b/i]);
+    const bnPriceEl = bidRoot.querySelector(".buy-now-wr .price");
+    const bnField = bnPriceEl
+      ? { labelEl: bnPriceEl, valueEl: bnPriceEl, rowEl: bnPriceEl }
+      : findLabeledFieldElement(bidRoot, [/^fast\s*buy\b/i, /^buy\s*now\b/i]);
     const buy_now_usd = bnField ? parseUsd(extractLabeledText(bnField)) : null;
 
-    const dateField = findLabeledFieldElement(root, [/^auction\s*date\b/i, /^sale\s*date\b/i]);
-    const auction_start_gmt = normalizeAuctionDateToGmt(extractLabeledText(dateField));
+    const dateField = findLabeledFieldElement(document.body, [/^auction\s*date\b/i, /^sale\s*date\b/i]);
+    const auction_start_gmt = normalizeAuctionDateToGmt(extractLabeledText(dateField), nowDate);
 
     const isLayoutError = !seller && !sale_doc && !primary_damage && !vin;
 

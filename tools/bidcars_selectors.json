@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "calibrated": false,
-  "calibrated_at": null,
-  "calibrated_note": "Селекторы ещё не откалиброваны на живом DOM bid.cars (в облачном браузере Cloudflare вернул HTTP 403). При первом запуске от агента с доступом к bid.cars выполните window.AuctioneerExtract.inspectDom() на выдаче и на странице лота, заполните поля ниже и установите calibrated: true.",
+  "calibrated": true,
+  "calibrated_at": "2026-12-23T06:15:00Z",
+  "calibrated_note": "Откалибровано на живом DOM bid.cars во встроенном браузере Antigravity App (This Computer, Windows) на поиске vw-tiguan-2022-2024 (All (35), HTTP 200), широкой выдаче VW Tiguan (All (483), кнопка Load More...) и 3 страницах лотов: IAAI 0-46643321 (Progressive, Approved + Export OK), Copart 1-71843966 (Insurance Company + Fast Buy) и Copart 1-82516346 (Non-insurance Company без галочки + Certificate of title с галочкой Export possible). Примечание: встроенный браузер Antigravity App проходит Cloudflare на This Computer, но не поддерживает page.evaluate — для Режима B с прямым JS-eval используйте локальный Google Chrome (agy/IDE + Chrome DevTools).",
   "search": {
-    "counter_all": null,
-    "load_more_button": null,
-    "card": null,
-    "seller_block": null,
-    "seller_approved_badge": null,
-    "sale_doc_block": null,
-    "export_ok_badge": null
+    "counter_all": "ul.tabs a[data-value=\"All\"] .search-count",
+    "load_more_button": ".breadcrumbs.load-more a[data-next-page]",
+    "card": ".item-horizontal.lots-search",
+    "seller_block": "li.seller_desc",
+    "seller_approved_badge": "img[src*=\"ph_seal-check-fill\"], img[alt*=\"has been considered trustworthy\"]",
+    "sale_doc_block": "li.doc_desc",
+    "export_ok_badge": "img[src*=\"ph_seal-check-fill\"], img[alt*=\"Export possible\"]"
   },
   "detail": {
-    "vehicle_info_container": null,
-    "seller_row": null,
-    "seller_approved_badge": null,
-    "sale_doc_row": null,
-    "export_ok_badge": null,
-    "secondary_damage_row": null
+    "vehicle_info_container": "#main-info, #secondary-info",
+    "seller_row": "#main-info .options-list > .option",
+    "seller_approved_badge": "img[src*=\"ph_seal-check-fill\"], img[alt=\"Approved\"]",
+    "sale_doc_row": "#main-info .options-list > .option.sale_doc:not(.img_tltp_wrapper)",
+    "export_ok_badge": "img[src*=\"ph_seal-check-fill\"], img[alt=\"Approved\"]",
+    "secondary_damage_row": "#secondary-info .options-list > .option"
   }
 }
