@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23T11:59:17Z",
+  "vehicles": {
+    "WA1BAAFY1M2137977": {
+      "vin": "WA1BAAFY1M2137977",
+      "lot_id": "1-78334576",
+      "auction": "Copart",
+      "search": "audi-q5-2021-2024",
+      "iaai_item_id": null,
+      "last_checked_at": "2026-12-23T11:59:17Z",
+      "sold_confirmed": false,
+      "latest_status": "Upcoming",
+      "sale_type": "On Minimum Bid",
+      "seller_reserve_usd": null,
+      "last_known_seller_reserve": null,
+      "current_resolved": {
+        "lot_id": "1-78334576",
+        "auction": "Copart",
+        "status": "Upcoming",
+        "current_bid_usd": 2400,
+        "buy_now_usd": null,
+        "seller_reserve_usd": null,
+        "sale_type": "On Minimum Bid",
+        "timed_at_gmt": null,
+        "live_at_gmt": "2026-12-23T15:00:00Z",
+        "rounds_count": 0
+      },
+      "rounds": [],
+      "unresolved_conflicts": [],
+      "observations_log": [
+        {
+          "observed_at": "2026-12-23T11:59:17Z",
+          "current_resolved": {
+            "lot_id": "1-78334576",
+            "auction": "Copart",
+            "status": "Upcoming",
+            "current_bid_usd": 2400,
+            "buy_now_usd": null,
+            "seller_reserve_usd": null,
+            "sale_type": "On Minimum Bid",
+            "timed_at_gmt": null,
+            "live_at_gmt": "2026-12-23T15:00:00Z",
+            "rounds_count": 0
+          },
+          "changes": [],
+          "coverage": {
+            "bid_rider": "Data found",
+            "copart": "Data found",
+            "bidcars": "Data found",
+            "finalbid": "Data found",
+            "vinscan": "Data found",
+            "lesniewski": "No records",
+            "statvin": "Unavailable (env)"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23T11:59:17Z",
+  "sources": {
+    "bid_rider": {
+      "data_found": 1,
+      "no_records": 0,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 2,
+      "matches_resolved": 2,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "copart": {
+      "data_found": 1,
+      "no_records": 0,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 3,
+      "matches_resolved": 3,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "bidcars": {
+      "data_found": 1,
+      "no_records": 0,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 3,
+      "matches_resolved": 3,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "finalbid": {
+      "data_found": 1,
+      "no_records": 0,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 3,
+      "matches_resolved": 3,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "vinscan": {
+      "data_found": 1,
+      "no_records": 0,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 2,
+      "matches_resolved": 2,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "lesniewski": {
+      "data_found": 0,
+      "no_records": 1,
+      "env_unavailable": 0,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 0,
+      "matches_resolved": 0,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    },
+    "statvin": {
+      "data_found": 0,
+      "no_records": 0,
+      "env_unavailable": 1,
+      "challenge_unavailable": 0,
+      "other_unavailable": 0,
+      "field_observations": 0,
+      "matches_resolved": 0,
+      "outliers": 0,
+      "conflicts": 0,
+      "guard_triggers": 0
+    }
+  }
+}
