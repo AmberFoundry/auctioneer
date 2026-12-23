@@ -136,7 +136,7 @@ sources:
     weights:
       current_bid: 1.00
       buy_now: 1.00
-      seller_reserve: 0.25
+      seller_reserve: 1.00
       sale_type: 1.00
       event_time: 1.00
       final_bid_and_status: 0.95
@@ -144,7 +144,7 @@ sources:
     guards:
       - imperva_hcaptcha_requires_user_warmup
       - reserve_dollar_amount_not_disclosed_without_login
-    notes: "Главный первоисточник для Copart. После однократного прохода Imperva/hCaptcha в браузере отдаёт Current Bid, Starting Bid, Buy Now, официальный Sale Type (Minimum bid / Pure Sale / On Approval), Seller и точное время/TZ без логина. Прошлые раунды не показывает."
+    notes: "Главный первоисточник для Copart. Без логина отдаёт Current Bid, Starting Bid, Buy Now, официальный Sale Type, Seller и время/TZ (сумму резерва не раскрывает → null). В авторизованном кабинете/после торгов (Seller Minimum) подтверждает резерв с первичным весом 1.00."
 
   # =========================================================================
   # 4.2 Основные агрегаторы (Main Aggregators)
@@ -195,7 +195,7 @@ sources:
     weights:
       current_bid: 0.80
       buy_now: 0.10
-      seller_reserve: 0.35
+      seller_reserve: 0.80
       sale_type: 0.55
       event_time: 0.40
       final_bid_and_status: 0.80
@@ -204,7 +204,7 @@ sources:
       - reserve_conflates_buy_now
       - js_dynamic_prices_block
       - no_clock_time_or_timezone
-    notes: "Открывается без CF, цены рендерятся JS (проверять загруженные блоки Prices и Auction History). Полезен для прошлых ставок и статуса On approval. ВНИМАНИЕ: в поле Seller reserve подставляет цену Buy Now и не показывает Buy Now отдельно — срабатывает guard reserve_conflates_buy_now."
+    notes: "Открывается без CF, цены рендерятся JS (проверять загруженные блоки Prices и Auction History). Калибровка 2026-12-23 на лоте Copart 1-78334576 подтвердила точное совпадение Seller reserve до доллара ($12,259 == официальный Copart Seller Minimum $12,259 при отсутствии Buy Now) → вес seller_reserve поднят до 0.80. При наличии Buy Now по-прежнему действует guard reserve_conflates_buy_now (понижение до 0.20, если сумма совпадает с Buy Now без отдельного поля Buy Now)."
 
   - id: statvin
     name: "Stat.vin"

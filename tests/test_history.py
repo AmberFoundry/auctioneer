@@ -245,6 +245,27 @@ class TestVerificationAndGuards(unittest.TestCase):
         self.assertEqual(rep["fields"]["live"]["value"], "2026-12-29T18:00:00Z")
         self.assertFalse(rep["sold_confirmed"])
 
+        # Real Copart 1-78334576 scenario: Buy Now is ABSENT, so VinScan $12,259 is NOT blocked by guard
+        # and resolves as "По источнику" (0.80) pre-auction, and "Подтверждено" once Copart Seller Minimum confirms!
+        q5_nobn_records = [
+            {
+                "vin": "WA1BAAFY1M2137977",
+                "auction": "Copart",
+                "lot_id": "1-78334576",
+                "source": "vinscan",
+                "coverage": "Data found",
+                "current": {"status": "Upcoming", "current_bid_usd": 2400, "seller_reserve_usd": 12259, "buy_now_usd": None},
+                "rounds": [],
+            },
+        ]
+        rep_pre = history._build_vehicle_report(
+            "WA1BAAFY1M2137977", q5_nobn_records, {"lot_id": "1-78334576", "auction": "Copart", "vin": "WA1BAAFY1M2137977"},
+            None, self.registry, self.smap, obs_dt, 4, "Asia/Tbilisi", metrics_acc,
+        )
+        self.assertEqual(rep_pre["fields"]["seller_reserve"]["value"], 12259)
+        self.assertEqual(rep_pre["fields"]["seller_reserve"]["verification"], "По источнику")
+        self.assertEqual(rep_pre["guard_notes"], [])
+
 
 class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
     def _init_temp_repo(self) -> Path:

@@ -21,6 +21,7 @@
 
 ## 2026-12-23 (UTC)
 
+- **Эмпирическая калибровка `Seller Reserve` (`VinScan.ge` + `Copart`):** после завершения Live по лоту `1-78334576` официальный интерфейс Copart показал `Seller Minimum: $12,259`, до доллара совпавший с предаукционным `Seller reserve: $12,259` на `VinScan.ge` (при отсутствии `Buy Now`). В [`rules/history_sources.yaml`](rules/history_sources.yaml) и [`HISTORY.md`](HISTORY.md) вес `vinscan.weights.seller_reserve` поднят с `0.35` до `0.80` (с сохранением предохранителя `reserve_conflates_buy_now` при совпадении с `Buy Now`), а `copart.weights.seller_reserve` поднят до `1.00` (для явных авторизованных/постаукционных значений); добавлен регрессионный тест в [`tests/test_history.py`](tests/test_history.py).
 - **Калибровка порядка доменов, веса `Bid Rider` и правила повторного CF-запроса по итогам пакетного прогона (20 лотов):**
   - в [`rules/history_sources.yaml`](rules/history_sources.yaml) и [`tools/history.py`](tools/history.py) (`plan`) порядок Прохода 1 перестроен на `vinscan` → `finalbid` → `statvin` → `copart` → `iaai`, а `bidcars` переведён в Проход 2 (эскалация по прошлым раундам и конфликтам), что сокращает число обращений к `bid.cars` на ~85–90%;
   - вес `bid_rider.weights.current_bid` откалиброван с `0.65` до `0.55`, чтобы первичный `Copart` (`1.00`) автоматически перекрывал отстающие в день торгов ставки `Bid Rider` без ложного конфликта (добавлен тест в [`tests/test_history.py`](tests/test_history.py));
