@@ -223,8 +223,10 @@ class TestRestorationRiskAndGeorgiaValue(unittest.TestCase):
         self.assertEqual(rr["r_max"], 45.0)
 
 
-class TestEndToEndAndCardMarkers(unittest.TestCase):
-    def test_audit_passes_on_real_repo(self) -> None:
+class TestEndToEndAndIndependentAxes(unittest.TestCase):
+    def test_audit_passes_dynamically_for_all_active_searches(self) -> None:
+        import registry as reg  # noqa: WPS433
+
         proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "tools" / "scoring.py"), "audit", "--offline"],
             cwd=str(REPO_ROOT),
@@ -234,142 +236,95 @@ class TestEndToEndAndCardMarkers(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
         out = json.loads(proc.stdout)
         self.assertTrue(out["ok"])
-        self.assertEqual(
-            set(out["profiles_checked"]),
-            {"audi-q5-2021-2024", "audi-q3-2021-2024", "vw-tiguan-2022-2024"},
-        )
+        active_lines = {c["line"] for c in reg.load_searches(REPO_ROOT).values() if c["status"] == "active"}
+        self.assertTrue(active_lines.issubset(set(out["profiles_checked"])))
 
-    def test_non_destructive_card_and_pr_comment_coexistence_with_history(self) -> None:
-        sample_card = (
-            "---\nlot_id: 1-78334576\nsearch: audi-q5-2021-2024\nstatus: active\n---\n\n"
-            "# 2021 Audi Q5 Premium Plus 45 TFSI — 1-78334576\n\n"
-            "## Резюме\n\n"
-            "<!-- history:summary:start -->\n- История OK\n<!-- history:summary:end -->\n\n"
-            "## Аукцион\n\nТаблица\n\n"
-            "## Открытые вопросы\n\n"
-            "<!-- history:questions:start -->\n- Вопрос истории\n<!-- history:questions:end -->\n"
-        )
-        rendered = {
-            "summary_md": f"{sc.CARD_SCORING_SUMMARY_START}\n- Скоринг OK\n{sc.CARD_SCORING_SUMMARY_END}",
-            "detail_md": f"{sc.CARD_SCORING_DETAIL_START}\nДетали скоринга\n{sc.CARD_SCORING_DETAIL_END}",
-            "questions_md": f"{sc.CARD_SCORING_QUESTIONS_START}\n- Вопрос скоринга\n{sc.CARD_SCORING_QUESTIONS_END}",
-            "pr_comment_block": f"{sc.SCORING_COMMENT_START}\n### Скоринг\n{sc.SCORING_COMMENT_END}",
-        }
-        updated = sc.apply_scoring_card_updates(sample_card, rendered)
-        # Re-applying must be idempotent and preserve history markers verbatim
-        updated_twice = sc.apply_scoring_card_updates(updated, rendered)
-        self.assertEqual(updated, updated_twice)
-        self.assertIn("<!-- history:summary:start -->\n- История OK\n<!-- history:summary:end -->", updated)
-        self.assertIn("<!-- history:questions:start -->\n- Вопрос истории\n<!-- history:questions:end -->", updated)
-        self.assertIn("## Скоринг", updated)
-        self.assertIn(sc.CARD_SCORING_DETAIL_START, updated)
+    def test_independent_desire_repair_value_axes_never_overwrite_each_other(self) -> None:
+        import registry as reg  # noqa: WPS433
 
-        # Legacy unmarked ## Скоринг section is cleanly replaced without touching neighboring sections
-        legacy_card = (
-            "# Card\n\n## Резюме\n\n## Скоринг\n\nСтарый черновик v0.1 D=91.9\n\n## Смежные источники\n\n- Link\n\n## Открытые вопросы\n"
-        )
-        upgraded = sc.apply_scoring_card_updates(legacy_card, rendered)
-        self.assertNotIn("v0.1", upgraded)
-        self.assertIn("Детали скоринга", upgraded)
-        self.assertIn("## Смежные источники\n\n- Link", upgraded)
-
-        # PR single-comment merge preserves history block
-        hist_comment = f"{hist.HISTORY_COMMENT_MARKER}\n### Аукционная история\n- Статус: On Approval"
-        merged_1 = sc.merge_pr_comment_body(hist_comment, rendered["pr_comment_block"])
-        merged_2 = sc.merge_pr_comment_body(merged_1, rendered["pr_comment_block"].replace("Скоринг", "Скоринг v2"))
-        self.assertIn(hist.HISTORY_COMMENT_MARKER, merged_2)
-        self.assertIn("Скоринг v2", merged_2)
-        self.assertEqual(merged_2.count(sc.SCORING_COMMENT_START), 1)
-
-    def test_e2e_build_and_publish_open_and_merged_cards(self) -> None:
         with tempfile.TemporaryDirectory(prefix="auctioneer_score_e2e_") as tmp:
             root = Path(tmp) / "repo"
             root.mkdir()
-            subprocess.run(["git", "init", "-b", "main"], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test Agent"], cwd=str(root), check=True, capture_output=True)
-
-            # Copy rules & searches
             shutil.copytree(REPO_ROOT / "rules", root / "rules")
             shutil.copytree(REPO_ROOT / "searches", root / "searches")
-            (root / "snapshots" / "audi-q5-2021-2024").mkdir(parents=True)
-            (root / "snapshots" / "audi-q5-2021-2024" / "2026-12-23T0646Z.csv").write_text(
-                "lot_id,auction,year,trim,vin,mileage_k,mileage_conf,seller,seller_status,sale_doc,export_ok,location,damage,status,est_min_usd,est_max_usd,auction_start_gmt,current_bid_usd,buy_now_usd,url,secondary_damage,sale_status\n"
-                "0-46336383,IAAI,2022,Premium Plus 45 TFSI,WA1EAAFY0N2126046,35,100,Progressive,insurer,Rebuildable (FL),yes,Miami-North (FL),Collision | Left side,Run and Drive,10670,15680,2026-12-24 14:30,0,15500,https://bid.cars/en/lot/0-46336383,,upcoming\n"
-                "1-78334576,Copart,2021,Premium Plus 45 TFSI,WA1BAAFY1M2137977,24,100,Farmers,insurer,ST (VA),yes,Fredericksburg (VA),Front end,Run and Drive,10580,14480,2026-12-23 15:00,2400,,https://bid.cars/en/lot/1-78334576,,upcoming\n",
-                encoding="utf-8",
-            )
-            (root / "state").mkdir()
-            (root / "state" / "lot_facts.json").write_text(
-                json.dumps({"schema_version": 1, "lots": {}}, indent=2) + "\n", encoding="utf-8"
-            )
-            (root / "state" / "lot_history.json").write_text(
-                json.dumps({
-                    "schema_version": 1,
-                    "vehicles": {
-                        "WA1BAAFY1M2137977": {
-                            "lot_id": "1-78334576",
-                            "sold_confirmed": False,
-                            "seller_reserve_usd": 12259,
-                            "current_resolved": {"current_bid_usd": 11000, "seller_reserve_usd": 12259, "buy_now_usd": None, "sale_type": "On Minimum Bid", "rounds_count": 1},
-                        }
+
+            v = {
+                "schema_version": 2, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "vehicle": {"make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                "external_history_rounds": [],
+            }
+            l = {
+                "schema_version": 2, "entity": "lot", "lot_id": "1-78334576", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "platform": "Copart", "url": "https://bid.cars/en/lot/1-78334576", "iaai_item_id": None,
+                "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+                "auction_state": "pending_result", "decision": "watching", "decision_reason": None, "decision_at": None,
+                "v_limit_usd": None, "counteroffer_usd": None,
+                "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-23 15:00", "current_bid_usd": 2400, "buy_now_usd": None},
+                "history": {"last_checked_at": "2026-12-23T16:53:53Z", "sold_confirmed": False, "latest_status": "On Approval", "sale_type": "On Minimum Bid", "seller_reserve_usd": 12259, "current_resolved": {"current_bid_usd": 11000, "seller_reserve_usd": 12259, "buy_now_usd": None, "sale_type": "On Minimum Bid", "rounds_count": 1}, "rounds": [], "unresolved_conflicts": [], "coverage": {}},
+                "desire": None, "repair": None, "value": None, "open_questions": [],
+            }
+            reg.save_vehicle_card(root, v, [l])
+            reg.save_lot_card(root, l, v, sibling_lots=[l])
+
+            # 1) Run DESIRE only
+            self.assertEqual(sc.main(["--repo-root", str(root), "desire", "--lots", "1-78334576", "--write"]), 0)
+            after_d = reg.load_all_lots(root)["1-78334576"]
+            self.assertEqual(after_d["desire"]["d_display"], 96.2)
+            self.assertIsNone(after_d["repair"])
+            self.assertIsNone(after_d["value"])
+
+            # 2) Run REPAIR only (with door jamb manufacture_year=2021 -> saved permanently to Vehicle card!)
+            obs_r = Path(tmp) / "obs_r.json"
+            obs_r.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-24T12:00:00Z",
+                "lots": [{
+                    "lot_id": "1-78334576",
+                    "manufacture_year": 2021,
+                    "manufacture_date_raw": "04/21",
+                    "restoration_risk": {
+                        "dashboard": {"ignition_state": "engine_running", "warnings": []},
+                        "body_map": {"front_bumper": "deformed", "hood": "intact"},
+                        "scores": {
+                            "structure": {"score": 25, "reason": "OK"},
+                            "srs": {"score": 0, "reason": "Intact"},
+                            "powertrain": {"score": 0, "reason": "OK"},
+                            "suspension_steering": {"score": 0, "reason": "OK"},
+                            "electronics_adas": {"score": 25, "reason": "Sensor"},
+                        },
                     },
-                }, indent=2) + "\n",
-                encoding="utf-8",
-            )
+                }],
+            }), encoding="utf-8")
+            self.assertEqual(sc.main(["--repo-root", str(root), "repair", "--obs", str(obs_r), "--lots", "1-78334576", "--write"]), 0)
+            after_r = reg.load_all_lots(root)["1-78334576"]
+            self.assertEqual(after_r["desire"]["d_display"], 96.2)  # NOT overwritten!
+            self.assertEqual(after_r["repair"]["r_display"], 10.0)
+            self.assertIsNone(after_r["value"])
+            # Passport updated permanently on Vehicle card
+            self.assertEqual(reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]["vehicle"]["manufacture_year"], 2021)
 
-            # 1) MERGED card in main
-            m_card = root / "registry" / "audi-q5-2021-2024" / "0-46336383.md"
-            m_card.parent.mkdir(parents=True)
-            m_card.write_text(
-                "---\nlot_id: 0-46336383\nsearch: audi-q5-2021-2024\nauction: IAAI\nvin: WA1EAAFY0N2126046\nyear: 2022\ntrim: Premium Plus 45 TFSI\nmileage_k: 35\nstatus: active\n---\n\n# Card\n\n## Резюме\n\n## Открытые вопросы\n",
-                encoding="utf-8",
-            )
-            subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "Init"], cwd=str(root), check=True, capture_output=True)
-
-            # 2) OPEN card on branch lot/1-78334576
-            subprocess.run(["git", "checkout", "-b", "lot/1-78334576"], cwd=str(root), check=True, capture_output=True)
-            o_card = root / "registry" / "audi-q5-2021-2024" / "1-78334576.md"
-            o_card.write_text(
-                "---\nlot_id: 1-78334576\nsearch: audi-q5-2021-2024\nauction: Copart\nvin: WA1BAAFY1M2137977\nyear: 2021\ntrim: Premium Plus 45 TFSI\nmileage_k: 24\nstatus: active\n---\n\n# Card\n\n## Резюме\n\n## Открытые вопросы\n",
-                encoding="utf-8",
-            )
-            subprocess.run(["git", "add", str(o_card)], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "Add lot 1-78334576"], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "main"], cwd=str(root), check=True, capture_output=True)
-
-            # Build with write-state and publish --no-push
-            rep_path = Path(tmp) / "report.json"
-            p_build = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "tools" / "scoring.py"), "--repo-root", str(root), "build", "--offline", "--write-state", "--out", str(rep_path)],
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(p_build.returncode, 0, msg=p_build.stderr + p_build.stdout)
-            rep = json.loads(rep_path.read_text(encoding="utf-8"))
-            self.assertEqual(rep["lots_count"], 2)
-            by_id = {x["lot_id"]: x for x in rep["lots"]}
-            self.assertEqual(by_id["0-46336383"]["desirability"]["d_display"], 94.2)
-            self.assertEqual(by_id["1-78334576"]["desirability"]["d_display"], 96.2)
-            self.assertEqual(by_id["1-78334576"]["value_assessment"]["reference_bid_usd"], 12259.0)
-            self.assertIsNotNone(by_id["1-78334576"]["value_assessment"]["customs_2020_penalty_usd"])
-
-            p_pub = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "tools" / "scoring.py"), "--repo-root", str(root), "publish", "--report", str(rep_path), "--no-push"],
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(p_pub.returncode, 0, msg=p_pub.stderr + p_pub.stdout)
-            self.assertIn(sc.CARD_SCORING_DETAIL_START, m_card.read_text(encoding="utf-8"))
-            show_open = subprocess.run(
-                ["git", "show", "lot/1-78334576:registry/audi-q5-2021-2024/1-78334576.md"],
-                cwd=str(root),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            self.assertIn(sc.CARD_SCORING_DETAIL_START, show_open.stdout)
+            # 3) Run VALUE only -> uses manufacture_year=2021 from Vehicle card (no 2020 penalty!), leaves D & R untouched!
+            obs_v = Path(tmp) / "obs_v.json"
+            obs_v.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-24T12:05:00Z",
+                "lots": [{
+                    "lot_id": "1-78334576",
+                    "value_inputs": {
+                        "repair_expected_usd": 3000,
+                        "repair_high_usd": 4500,
+                        "effective_market_value_usd": 22000,
+                        "v_limit_usd": 19500,
+                    },
+                }],
+            }), encoding="utf-8")
+            self.assertEqual(sc.main(["--repo-root", str(root), "value", "--obs", str(obs_v), "--lots", "1-78334576", "--write"]), 0)
+            after_v = reg.load_all_lots(root)["1-78334576"]
+            self.assertEqual(after_v["desire"]["d_display"], 96.2)  # untouched!
+            self.assertEqual(after_v["repair"]["r_display"], 10.0)  # untouched!
+            self.assertEqual(after_v["value"]["status"], "full")
+            self.assertEqual(after_v["value"]["reference_bid_usd"], 12259.0)
+            self.assertIsNone(after_v["value"]["customs_2020_penalty_usd"])  # 2021 confirmed on Vehicle!
+            self.assertEqual(after_v["v_limit_usd"], 19500)
+            self.assertTrue((root / "BOARD.md").exists())
 
 
 if __name__ == "__main__":

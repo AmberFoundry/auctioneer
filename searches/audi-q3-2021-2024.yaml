@@ -3,6 +3,8 @@
 # Правила модели: rules/audi-q3-2021-2024.yaml (пояснения: rules/audi-q3-2021-2024.md)
 
 id: audi-q3-2021-2024
+line: audi-q3-2021-2024
+status: active
 model_rules: rules/audi-q3-2021-2024.yaml
 
 # Фильтры сайта (bid.cars). Привод не фильтруем: у всех Q3 этих лет в США quattro

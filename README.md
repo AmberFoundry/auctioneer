@@ -1,1 +1,27 @@
 # auctioneer
+
+Система отбора, мониторинга торгов и оценки автомобилей на аукционах США (IAAI / Copart) для импорта в Грузию.
+
+## Карта документов
+
+| Файл | Назначение |
+|---|---|
+| [BOARD.md](BOARD.md) | Автогенерируемая сводная доска активных поисков и лотов (`bidding`, `watching`, `new`, завершённые) |
+| [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
+| [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
+| [MONITOR.md](MONITOR.md) | Регламент планового сбора выдачи `bid.cars`, фильтрации, снапшотов и обновления реестра |
+| [HISTORY.md](HISTORY.md) | Методика восстановления и мониторинга аукционной истории по VIN |
+| [DESIRE.md](DESIRE.md) | Ось `D` (Desirability): привлекательность автомобиля и профили линеек |
+| [REPAIR.md](REPAIR.md) | Ось `R` (Restoration Risk): гейты, диагностика приборки и кузова, риск восстановления |
+| [VALUE.md](VALUE.md) | Ось `V` (Value Assessment): экономика ввоза в Грузию, растаможка, рынок `myauto.ge`, `b_max` |
+| [CHANGELOG.md](CHANGELOG.md) | Журнал системных изменений |
+
+## Структура репозитория
+
+- `searches/<id>.yaml` — конфигурации поисков (гипотез).
+- `rules/` — общие правила (`common.yaml`), таблицы VIN по линейкам (`<line>.yaml|.md`), реестр источников истории (`history_sources.yaml`) и параметры `D`/`R`/`V` (`scoring.yaml`).
+- `registry/vehicles/<line>/<VIN>.md` — SSOT-карточки автомобилей (статичный паспорт навсегда).
+- `registry/lots/<line>/<lot_id>.md` — SSOT-карточки лотов (`auction_state`, `decision`, торги, `D`/`R`/`V`).
+- `snapshots/<line>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
+- `state/` — системный кэш отсеянных лотов (`excluded_lots.json`) и метрики источников (`source_metrics.json`).
+- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `history.py`, `scoring.py`, `mini_yaml.py`, `bidcars_extract.js`).

@@ -2,15 +2,14 @@
 """Deterministic agent-first monitoring CLI for AmberFoundry/auctioneer.
 
 Subcommands:
-  plan        Validate raw search JSON, run phase-1 filters & cache lookup, emit minimal detail_urls.
-  build       Merge lot details, run full filters/VIN/diff, write LF CSV snapshot & update cache.
-  publish     Idempotently commit snapshot+cache to main and open PRs on lot/<lot_id> branches.
-  init-cache  Bootstrap state/lot_facts.json from existing snapshots and lot/* branches.
-  audit       Audit rules, searches, snapshots, and (when online) PRs/branches against AGENTS/MONITORING.
+  plan        Validate raw search JSON/TSV, run phase-1 filters & registry/cache lookup, emit minimal detail_urls.
+  build       Merge lot details, run full filters/VIN/diff, write LF CSV snapshot & update excluded-lot cache.
+  publish     Upsert registry/vehicles/ + registry/lots/, auto-compute DESIRE (D), rebuild BOARD.md, commit to main.
+  audit       Audit rules, searches, historical snapshots (non-breaking on criteria edits), and registry SSOT.
 
 Exit codes:
   0  Success
-  1  Configuration, argument, or runtime error
+  1  Configuration, argument, suspended-search, or runtime error
   2  Incomplete search collection (All (N) mismatch)
   3  Site blocked / Cloudflare / CAPTCHA challenge (stop immediately)
   4  Site layout error / invalid raw payload
@@ -21,26 +20,24 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
-import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-# Allow running directly via `python3 tools/monitor.py` or importing as `tools.monitor`
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from mini_yaml import load_yaml_file, load_yaml_text  # noqa: E402
+from mini_yaml import load_yaml_file  # noqa: E402
+import registry as reg  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -52,7 +49,6 @@ EXIT_AUDIT_FAIL = 5
 LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")
-CARD_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---", re.S)
 
 LEGACY_CSV_COLUMNS = [
     "lot_id",
@@ -83,13 +79,7 @@ LEGACY_CSV_COLUMNS = [
 # ---------------------------------------------------------------------------
 
 def resolve_model_rules_path(repo_root: Path, raw_ref: str) -> Path:
-    ref = Path(raw_ref)
-    candidate = ref if ref.is_absolute() else (repo_root / ref)
-    if candidate.suffix == ".md":
-        yaml_sibling = candidate.with_suffix(".yaml")
-        if yaml_sibling.exists():
-            return yaml_sibling
-    return candidate
+    return reg.resolve_model_rules_path(repo_root, raw_ref)
 
 
 def load_configs(repo_root: Path, search_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -101,11 +91,20 @@ def load_configs(repo_root: Path, search_id: str) -> tuple[dict[str, Any], dict[
         raise FileNotFoundError(f"Missing search config: {search_path}")
     common_rules = load_yaml_file(common_path)
     search_cfg = load_yaml_file(search_path)
+    search_cfg.setdefault("status", "active")
+    search_cfg.setdefault("line", search_cfg.get("id") or search_id)
     model_path = resolve_model_rules_path(repo_root, str(search_cfg["model_rules"]))
     if not model_path.exists():
         raise FileNotFoundError(f"Missing model rules: {model_path}")
     model_rules = load_yaml_file(model_path)
     return common_rules, search_cfg, model_rules
+
+
+def _check_search_runnable(search_cfg: dict[str, Any], allow_suspended: bool) -> str | None:
+    st = str(search_cfg.get("status") or "active")
+    if st in ("suspended", "retired") and not allow_suspended:
+        return f"Search `{search_cfg.get('id')}` has status `{st}` (pass --allow-suspended to override)."
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +218,6 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             trim = raw_trim
             formatted_trim = trim_fmt.format(trim=trim, engine=engine or "").strip()
 
-    # Cross-check engine against horsepower from listing
     power_map = {int(k): str(v) for k, v in (model_rules.get("power_hp_to_engine") or {}).items()}
     hp_engine = power_map.get(int(horsepower)) if horsepower is not None else None
     vin_power_mismatch = False
@@ -229,7 +227,6 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             f"Конфликт VIN и мощности выдачи: VIN указывает `{engine}`, а мощность `{horsepower}HP` соответствует `{hp_engine}`."
         )
     elif hp_engine and not engine:
-        # Useful hint for excluded engines (e.g. 362HP hybrid on Q5) even if VIN code was unseen
         engine = hp_engine
 
     return {
@@ -294,7 +291,6 @@ def evaluate_seller(
             "exclude_reason": None,
         }
 
-    # Explicit non-insurer keyword check (unless literally "Insurance Company")
     if low not in generic_names and low not in likely_names:
         for kw in non_insurer_kws:
             if kw in low:
@@ -306,7 +302,6 @@ def evaluate_seller(
                     "exclude_reason": f"seller_non_insurer:{kw}",
                 }
 
-    # Blue Approved checkmark check (rules/common.md §1)
     if seller_approved is False:
         return {
             "decision": "exclude",
@@ -325,7 +320,6 @@ def evaluate_seller(
                 "flags": [],
                 "exclude_reason": "seller_no_info_not_approved",
             }
-        # rules/common.md §1-2: "No information" with blue checkmark -> keep as likely_insurance if salvage/parts_only/unverified
         if doc_class == "clean":
             return {
                 "decision": "exclude",
@@ -347,9 +341,7 @@ def evaluate_seller(
             "exclude_reason": None,
         }
 
-    # Named insurer or "Insurance Company"
     if seller_approved is None:
-        # Badge wasn't determinable from listing — verify on lot detail page
         return {
             "decision": "needs_detail",
             "seller_status": "unverified",
@@ -420,18 +412,15 @@ def check_search_vehicle_filters(
         if mileage_k > max_k:
             return f"mileage_over_max:{mileage_k}k"
 
-    # Body exclusions (e.g., Sportback on Q5)
     body_cfg = search_cfg.get("body") or {}
     body_exclude = {str(b).lower() for b in body_cfg.get("exclude", [])}
     if decoded.get("body") and str(decoded["body"]).lower() in body_exclude:
         return f"body_excluded:{decoded['body']}"
 
-    # Drive filter (e.g., AWD on Tiguan)
     req_drive = site_cfg.get("drive")
     if req_drive and decoded.get("drive") and str(decoded["drive"]).lower() not in ("unknown", str(req_drive).lower()):
         return f"drive_excluded:{decoded['drive']}"
 
-    # Engine filters
     eng_cfg = search_cfg.get("engine") or {}
     eng_exclude = {str(e).lower() for e in eng_cfg.get("exclude", [])}
     eng_include = {str(e).lower() for e in eng_cfg.get("include", [])}
@@ -442,7 +431,6 @@ def check_search_vehicle_filters(
         if eng_include and str(eng).lower() not in eng_include:
             return f"engine_not_included:{eng}"
 
-    # Trim filters: unknown_vin / trim=="unknown" is KEPT with flag (never silently dropped)
     trims_cfg = search_cfg.get("trims") or {}
     trims_exclude = {str(t).lower() for t in trims_cfg.get("exclude", [])}
     trims_include = {str(t).lower() for t in trims_cfg.get("include", [])}
@@ -457,171 +445,78 @@ def check_search_vehicle_filters(
 
 
 # ---------------------------------------------------------------------------
-# Repository state: lot_facts cache, known PR/branch/VIN index, snapshots
+# SSOT Registry index & excluded-lots cache
 # ---------------------------------------------------------------------------
 
-def load_lot_facts_cache(cache_path: Path) -> dict[str, Any]:
+def load_excluded_lots_cache(cache_path: Path) -> dict[str, Any]:
     if not cache_path.exists():
         return {"schema_version": 1, "updated_at": None, "lots": {}}
     return json.loads(cache_path.read_text(encoding="utf-8"))
 
 
-def save_lot_facts_cache(cache_path: Path, cache: dict[str, Any]) -> None:
+def save_excluded_lots_cache(cache_path: Path, cache: dict[str, Any]) -> None:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Deterministic sorted keys for clean git diffs
     ordered = {
         "schema_version": cache.get("schema_version", 1),
-        "updated_at": cache["updated_at"],
+        "updated_at": reg.utc_now_iso(),
         "lots": dict(sorted((cache.get("lots") or {}).items())),
     }
-    cache_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    cache_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def load_registry_index(repo_root: Path) -> dict[str, Any]:
+    """Build known-lots, known-VINs, and verified-facts lookup strictly from registry/ + excluded_lots.json."""
+    lots_map = reg.load_all_lots(repo_root)
+    excl_cache = load_excluded_lots_cache(repo_root / "state" / "excluded_lots.json")
+
+    facts: dict[str, dict[str, Any]] = {}
+    for lid, entry in (excl_cache.get("lots") or {}).items():
+        facts[lid] = dict(entry)
+
+    lots_seen: dict[str, dict[str, Any]] = {}
+    vins_seen: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for lid, lot in lots_map.items():
+        vin = str(lot["vin"]).upper()
+        lst = lot.get("listing") or {}
+        info = {
+            "lot_id": lid,
+            "vin": vin,
+            "line": lot.get("line"),
+            "auction_state": lot.get("auction_state") or "upcoming",
+            "decision": lot.get("decision") or "new",
+            "decision_reason": lot.get("decision_reason"),
+        }
+        lots_seen[lid] = info
+        vins_seen[vin].append(info)
+        facts[lid] = {
+            "vin": vin,
+            "seller": lst.get("seller"),
+            "seller_approved": lst.get("seller_approved"),
+            "seller_status": lst.get("seller_status"),
+            "sale_doc": lst.get("sale_doc"),
+            "export_ok": lst.get("export_ok"),
+            "secondary_damage": lst.get("secondary_damage"),
+            "secondary_checked": bool(lst.get("secondary_checked", False)),
+            "airbags": lst.get("airbags"),
+            "keys": lst.get("keys"),
+            "odometer_status": lst.get("odometer_status"),
+        }
+
+    return {
+        "lots": lots_seen,
+        "vins": dict(vins_seen),
+        "facts": facts,
+        "excluded_cache": excl_cache,
+    }
 
 
 def run_cmd(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, cwd=str(cwd), text=True, capture_output=True, check=check)
 
 
-def _snapshot_lot_vin_map(repo_root: Path) -> dict[str, str]:
-    """Build lot_id -> VIN lookup from all existing CSV snapshots + state/lot_facts.json."""
-    mapping: dict[str, str] = {}
-    cache_path = repo_root / "state" / "lot_facts.json"
-    if cache_path.exists():
-        try:
-            cache = load_lot_facts_cache(cache_path)
-            for lid, info in (cache.get("lots") or {}).items():
-                if info.get("vin"):
-                    mapping[lid] = str(info["vin"]).upper()
-        except Exception:
-            pass
-    snap_root = repo_root / "snapshots"
-    if snap_root.exists():
-        for csv_path in sorted(snap_root.glob("*/*.csv")):
-            with csv_path.open("r", encoding="utf-8", newline="") as f:
-                for row in csv.DictReader(f):
-                    lid = (row.get("lot_id") or "").strip()
-                    vin = (row.get("vin") or "").strip().upper()
-                    if lid and VIN_RE.fullmatch(vin):
-                        mapping[lid] = vin
-    return mapping
-
-
-def _extract_vin_from_branch(repo_root: Path, ref: str) -> str | None:
-    try:
-        files = run_cmd(["git", "ls-tree", "-r", "--name-only", ref], repo_root).stdout.splitlines()
-        reg = [f for f in files if f.startswith("registry/") and f.endswith(".md")]
-        if not reg:
-            return None
-        content = run_cmd(["git", "show", f"{ref}:{reg[0]}"], repo_root).stdout
-        m = re.search(r"^vin:\s*([A-HJ-NPR-Z0-9]{17})\s*$", content, re.M)
-        return m.group(1).upper() if m else None
-    except subprocess.CalledProcessError:
-        return None
-
-
-def load_known_index(
-    repo_root: Path,
-    offline: bool = False,
-    known_index_path: Path | None = None,
-) -> dict[str, Any]:
-    """Build authoritative index of all historical lots and VINs.
-
-    Checks:
-      1) GitHub PRs (OPEN, MERGED, CLOSED) via `gh pr list --state all` (unless offline)
-      2) Remote & local `lot/*` branches
-      3) Committed `registry/*/*.md` cards in `main`
-      4) Snapshot + cache `lot_id -> VIN` lookup (recovers VINs of closed PRs whose branches were deleted)
-    """
-    if known_index_path is not None:
-        return json.loads(known_index_path.read_text(encoding="utf-8"))
-
-    lot_to_vin = _snapshot_lot_vin_map(repo_root)
-    lots_seen: dict[str, dict[str, Any]] = {}
-    vins_seen: dict[str, list[dict[str, Any]]] = defaultdict(list)
-
-    def record(lot_id: str, state: str, source: str, pr_number: int | None = None, vin: str | None = None) -> None:
-        resolved_vin = (vin or lot_to_vin.get(lot_id) or "").upper() or None
-        existing = lots_seen.get(lot_id)
-        entry = {
-            "lot_id": lot_id,
-            "state": state,
-            "source": source,
-            "pr_number": pr_number,
-            "vin": resolved_vin,
-        }
-        # Prefer PR record over plain branch record
-        if not existing or (existing.get("pr_number") is None and pr_number is not None):
-            lots_seen[lot_id] = entry
-        elif resolved_vin and not existing.get("vin"):
-            existing["vin"] = resolved_vin
-
-    # 1. Registry cards already merged into main
-    reg_root = repo_root / "registry"
-    if reg_root.exists():
-        for md in reg_root.glob("*/*.md"):
-            lid = md.stem
-            if LOT_ID_RE.fullmatch(lid):
-                content = md.read_text(encoding="utf-8")
-                m = re.search(r"^vin:\s*([A-HJ-NPR-Z0-9]{17})\s*$", content, re.M)
-                record(lid, "MERGED", "registry", vin=m.group(1) if m else None)
-
-    # 2. Local and remote lot/* branches
-    try:
-        refs = run_cmd(
-            ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/lot/", "refs/remotes/origin/lot/"],
-            repo_root,
-        ).stdout.splitlines()
-        for ref in refs:
-            lid = ref.split("lot/", 1)[-1]
-            if LOT_ID_RE.fullmatch(lid):
-                vin = lot_to_vin.get(lid) or _extract_vin_from_branch(repo_root, ref)
-                record(lid, "BRANCH", f"git:{ref}", vin=vin)
-    except subprocess.CalledProcessError:
-        pass
-
-    # 3. GitHub PRs (all states)
-    if not offline:
-        try:
-            proc = run_cmd(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--state",
-                    "all",
-                    "--limit",
-                    "1000",
-                    "--json",
-                    "number,state,headRefName,title,labels",
-                ],
-                repo_root,
-            )
-            prs = json.loads(proc.stdout or "[]")
-            for pr in prs:
-                head = pr.get("headRefName") or ""
-                if not head.startswith("lot/"):
-                    continue
-                lid = head[len("lot/") :]
-                if not LOT_ID_RE.fullmatch(lid):
-                    continue
-                state = str(pr.get("state") or "UNKNOWN").upper()
-                vin = lot_to_vin.get(lid)
-                record(lid, state, "github_pr", pr_number=pr.get("number"), vin=vin)
-        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-            print(f"[warn] Could not query GitHub PRs via gh: {exc}", file=sys.stderr)
-
-    for lid, info in lots_seen.items():
-        if info.get("vin"):
-            vins_seen[info["vin"]].append(info)
-
-    return {
-        "lots": lots_seen,
-        "vins": dict(vins_seen),
-    }
-
-
-def latest_snapshot_path(repo_root: Path, search_id: str) -> Path | None:
-    snap_dir = repo_root / "snapshots" / search_id
+def latest_snapshot_path(repo_root: Path, line: str) -> Path | None:
+    snap_dir = repo_root / "snapshots" / line
     if not snap_dir.exists():
         return None
     files = sorted(snap_dir.glob("*.csv"))
@@ -634,7 +529,7 @@ def load_snapshot_csv(path: Path) -> list[dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
-# Flexible raw input loading (JSON from JS extractor OR compact TSV from no-JS browsers)
+# Flexible raw input loading (JSON from JS extractor OR compact TSV)
 # ---------------------------------------------------------------------------
 
 def _parse_bool_tri(val: Any) -> bool | None:
@@ -712,7 +607,6 @@ def normalize_auction_start_gmt(raw: Any) -> str | None:
     s = str(raw).strip()
     if not s or s.upper() in ("TBD", "N/A", "-", "—"):
         return None
-    # ISO / YYYY-MM-DD HH:MM with optional GMT+N / UTC-N / Z
     m = re.match(
         r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?\s*(?:Z|(?:GMT|UTC)\s*([+-]\d{1,2})?)?$",
         s,
@@ -723,7 +617,6 @@ def normalize_auction_start_gmt(raw: Any) -> str | None:
         if m.group(3):
             dt = dt - timedelta(hours=int(m.group(3)))
         return dt.strftime("%Y-%m-%d %H:%M")
-    # Text date with explicit GMT/UTC offset, e.g. "Dec 23, 2026 16:00 GMT+1"
     gm = re.search(r"(?:GMT|UTC)\s*([+-]\d{1,2})?", s, re.I)
     if gm:
         offset = int(gm.group(1)) if gm.group(1) else 0
@@ -804,7 +697,6 @@ def _normalize_raw_lot_record(rec: dict[str, Any]) -> dict[str, Any]:
     if raw_start:
         out["auction_start_gmt"] = normalize_auction_start_gmt(raw_start)
 
-    # Normalize empty strings on optional text fields to None
     for fld in ("secondary_damage", "loss_type", "primary_damage", "airbags", "keys", "odometer_status", "sale_status", "url", "vehicle_status"):
         if fld in out and isinstance(out[fld], str) and out[fld].strip() == "":
             out[fld] = None
@@ -820,7 +712,6 @@ def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]
         if not stripped:
             continue
         if stripped.startswith("#"):
-            # Parse `# key=value key2=value2` metadata headers
             for m in re.finditer(r"(\w+)=([^\s#]+)", stripped[1:]):
                 meta[m.group(1)] = m.group(2)
             continue
@@ -838,19 +729,18 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
     if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
         meta, rows = _parse_tsv_with_meta(text)
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
-        raw: dict[str, Any] = {
+        return {
             "schema_version": 1,
             "status": meta.get("status", "ok"),
             "reason": meta.get("reason"),
             "calibrated": False,
             "source_mode": "tsv",
             "search_url": meta.get("search_url", ""),
-            "observed_at": meta.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "observed_at": meta.get("observed_at") or reg.utc_now_iso(),
             "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
             "counter_after": int(counter_val) if counter_val else None,
             "lots": [_normalize_raw_lot_record(r) for r in rows],
         }
-        return raw
 
     raw = json.loads(text)
     if isinstance(raw, dict) and isinstance(raw.get("lots"), list):
@@ -877,7 +767,7 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
             lots.append(norm)
         return {
             "schema_version": 1,
-            "observed_at": meta.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "observed_at": meta.get("observed_at") or reg.utc_now_iso(),
             "lots": lots,
         }
 
@@ -947,18 +837,16 @@ def evaluate_lots(
     common_rules: dict[str, Any],
     search_cfg: dict[str, Any],
     model_rules: dict[str, Any],
-    cache: dict[str, Any],
-    known_index: dict[str, Any],
+    registry_index: dict[str, Any],
     details_map: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     details_map = details_map or {}
-    cache_lots = cache.get("lots") or {}
-    known_lots = known_index.get("lots") or {}
-    known_vins = known_index.get("vins") or {}
+    facts_map = registry_index.get("facts") or {}
+    known_lots = registry_index.get("lots") or {}
+    known_vins = registry_index.get("vins") or {}
     rounding = str((common_rules.get("mileage") or {}).get("rounding", "nearest"))
     suspicious_odo = {s.lower() for s in (common_rules.get("mileage") or {}).get("suspicious_odometer_statuses", [])}
 
-    # Deduplicate raw lots by lot_id while preserving order
     dedup_raw: dict[str, dict[str, Any]] = {}
     for item in raw.get("lots") or []:
         lid = str(item.get("lot_id") or "").strip()
@@ -969,8 +857,7 @@ def evaluate_lots(
     passing: list[dict[str, Any]] = []
     detail_urls: list[dict[str, Any]] = []
     cached_hits = 0
-    skipped_rejected_vins: list[dict[str, Any]] = []
-    relisted_active_vins: list[dict[str, Any]] = []
+    relisted_lots: list[dict[str, Any]] = []
     unknown_vin_codes: list[dict[str, Any]] = []
     vin_power_mismatches: list[dict[str, Any]] = []
     unverified_sellers: list[str] = []
@@ -978,7 +865,7 @@ def evaluate_lots(
     for lot_id in sorted(dedup_raw.keys()):
         item = dedup_raw[lot_id]
         detail = details_map.get(lot_id) if details_map.get(lot_id, {}).get("status") == "ok" else None
-        cached = cache_lots.get(lot_id)
+        cached = facts_map.get(lot_id)
 
         vin = ((detail or {}).get("vin") or item.get("vin") or "").strip().upper()
         auction = item.get("auction") or ("IAAI" if lot_id.startswith("0-") else "Copart")
@@ -1000,13 +887,11 @@ def evaluate_lots(
             funnel["missing_mileage"] += 1
             continue
 
-        # Phase-1 vehicle filter (year, mileage max, body, drive, engine, trim)
         veh_excl = check_search_vehicle_filters(decoded, search_cfg, year, mileage_k)
         if veh_excl:
             funnel[veh_excl] += 1
             continue
 
-        # Merge loss, primary, secondary damage (detail > cached > listing)
         loss_type = (detail or {}).get("loss_type") or item.get("loss_type")
         primary_damage = (detail or {}).get("primary_damage") or item.get("damage")
         secondary_damage = (
@@ -1029,7 +914,6 @@ def evaluate_lots(
             funnel[dmg_reason] += 1
             continue
 
-        # Merge sale_doc & export_ok
         sale_doc = (detail or {}).get("sale_doc") or item.get("sale_doc") or (cached or {}).get("sale_doc") or ""
         export_ok_bool = (
             detail.get("export_ok")
@@ -1042,7 +926,6 @@ def evaluate_lots(
         )
         doc_class = classify_sale_doc(sale_doc, common_rules)
 
-        # Merge seller + seller_approved (detail > listing if present > cached)
         raw_seller = (item.get("seller") or "").strip()
         raw_approved = item.get("seller_approved")
         used_cache_for_seller = False
@@ -1068,69 +951,55 @@ def evaluate_lots(
             funnel[seller_eval["exclude_reason"] or "seller_excluded"] += 1
             continue
 
-        # Novelty check by lot_id AND VIN
+        # Novelty check: Vehicle/VIN is permanent, Lot is its own entity (relists are flagged, never banned!)
         lot_known = known_lots.get(lot_id)
-        vin_history = known_vins.get(vin, [])
-        vin_closed = [h for h in vin_history if h.get("state") == "CLOSED" and h.get("lot_id") != lot_id]
-        vin_active = [h for h in vin_history if h.get("state") in ("OPEN", "MERGED", "BRANCH") and h.get("lot_id") != lot_id]
+        vin_siblings = [h for h in known_vins.get(vin, []) if h.get("lot_id") != lot_id]
+        is_new_lot = lot_known is None
+        is_rejected_lot = lot_known is not None and lot_known.get("decision") == "rejected"
+        is_relist = is_new_lot and bool(vin_siblings)
 
-        is_new_lot_id = lot_known is None
-        is_rejected_lot = lot_known is not None and lot_known.get("state") == "CLOSED"
-        is_relisted_rejected_vin = is_new_lot_id and bool(vin_closed)
-        is_relisted_active_vin = is_new_lot_id and bool(vin_active)
-        is_new_for_pr = is_new_lot_id and not is_relisted_rejected_vin and not is_relisted_active_vin
+        if is_relist:
+            relisted_lots.append({
+                "lot_id": lot_id,
+                "vin": vin,
+                "previous_lots": [
+                    {
+                        "lot_id": h.get("lot_id"),
+                        "auction_state": h.get("auction_state"),
+                        "decision": h.get("decision"),
+                        "decision_reason": h.get("decision_reason"),
+                    }
+                    for h in vin_siblings
+                ],
+            })
 
-        if is_relisted_rejected_vin:
-            skipped_rejected_vins.append(
-                {
-                    "lot_id": lot_id,
-                    "vin": vin,
-                    "previous_closed_lots": [h.get("lot_id") for h in vin_closed],
-                    "previous_prs": [h.get("pr_number") for h in vin_closed if h.get("pr_number")],
-                }
-            )
-        if is_relisted_active_vin:
-            relisted_active_vins.append(
-                {
-                    "lot_id": lot_id,
-                    "vin": vin,
-                    "active_lots": [h.get("lot_id") for h in vin_active],
-                    "active_prs": [h.get("pr_number") for h in vin_active if h.get("pr_number")],
-                }
-            )
-
-        # Decide whether browser needs to open this lot detail page (policy A2: seller:--- OR all new lots)
         needs_reasons: list[str] = []
-        if not is_rejected_lot and not is_relisted_rejected_vin:
+        if not is_rejected_lot:
             if seller_eval["decision"] == "needs_detail":
                 needs_reasons.append("seller_missing_or_unverified")
-            if is_new_for_pr and not secondary_checked:
+            if is_new_lot and not secondary_checked:
                 needs_reasons.append("new_lot_secondary_damage")
 
         if needs_reasons:
-            detail_urls.append(
-                {
-                    "lot_id": lot_id,
-                    "vin": vin,
-                    "url": url,
-                    "reasons": needs_reasons,
-                }
-            )
+            detail_urls.append({
+                "lot_id": lot_id,
+                "vin": vin,
+                "url": url,
+                "reasons": needs_reasons,
+            })
 
-        if seller_eval["seller_status"] == "unverified" and not is_rejected_lot and not is_relisted_rejected_vin:
+        if seller_eval["seller_status"] == "unverified" and not is_rejected_lot:
             unverified_sellers.append(lot_id)
 
         if decoded["unknown_vin"]:
             unknown_vin_codes.append({"lot_id": lot_id, "vin": vin, "code": decoded["code"], "title": item.get("title")})
         if decoded["vin_power_mismatch"]:
-            vin_power_mismatches.append(
-                {
-                    "lot_id": lot_id,
-                    "vin": vin,
-                    "vin_engine": decoded["engine"],
-                    "horsepower": hp,
-                }
-            )
+            vin_power_mismatches.append({
+                "lot_id": lot_id,
+                "vin": vin,
+                "vin_engine": decoded["engine"],
+                "horsepower": hp,
+            })
 
         mileage_conf = compute_mileage_conf(mileage_k, search_cfg["mileage_confidence"])
         odometer_status = (detail or {}).get("odometer_status") or item.get("odometer_status") or (cached or {}).get("odometer_status")
@@ -1165,46 +1034,46 @@ def evaluate_lots(
             if wkw.lower() in combined_damage.lower() or (secondary_damage and wkw.lower() in secondary_damage.lower()):
                 flags.append(f"warn_damage:{wkw}")
 
-        passing.append(
-            {
-                "lot_id": lot_id,
-                "auction": auction,
-                "year": int(year) if year is not None else "",
-                "trim": decoded["formatted_trim"],
-                "vin": vin,
-                "mileage_k": mileage_k,
-                "mileage_conf": mileage_conf,
-                "seller": seller_eval["seller_normalized"],
-                "seller_status": seller_eval["seller_status"],
-                "sale_doc": sale_doc,
-                "export_ok": "yes" if export_ok_bool is True else ("no" if export_ok_bool is False else "unknown"),
-                "location": (item.get("location") or "").strip(),
-                "damage": combined_damage,
-                "status": vehicle_status,
-                "est_min_usd": "" if item.get("est_min_usd") is None else int(item["est_min_usd"]),
-                "est_max_usd": "" if item.get("est_max_usd") is None else int(item["est_max_usd"]),
-                "auction_start_gmt": auction_start,
-                "current_bid_usd": 0 if current_bid is None else int(current_bid),
-                "buy_now_usd": "" if buy_now is None else int(buy_now),
-                "url": url,
-                "secondary_damage": "" if secondary_damage is None else str(secondary_damage).strip(),
-                "sale_status": sale_status,
-                # Extra metadata (not written as CSV columns, used for card/PR/diff/cache)
-                "_meta": {
-                    "is_new_for_pr": is_new_for_pr,
-                    "is_relisted_rejected_vin": is_relisted_rejected_vin,
-                    "is_relisted_active_vin": is_relisted_active_vin,
-                    "secondary_checked": secondary_checked,
-                    "airbags": (detail or {}).get("airbags") or (cached or {}).get("airbags"),
-                    "keys": (detail or {}).get("keys") or (cached or {}).get("keys"),
-                    "odometer_status": odometer_status,
-                    "flags": flags,
-                    "vin_warnings": decoded["warnings"],
-                    "doc_class": doc_class,
-                    "seller_approved": eff_approved,
-                },
-            }
-        )
+        passing.append({
+            "lot_id": lot_id,
+            "auction": auction,
+            "year": int(year) if year is not None else "",
+            "trim": decoded["formatted_trim"],
+            "vin": vin,
+            "mileage_k": mileage_k,
+            "mileage_conf": mileage_conf,
+            "seller": seller_eval["seller_normalized"],
+            "seller_status": seller_eval["seller_status"],
+            "sale_doc": sale_doc,
+            "export_ok": "yes" if export_ok_bool is True else ("no" if export_ok_bool is False else "unknown"),
+            "location": (item.get("location") or "").strip(),
+            "damage": combined_damage,
+            "status": vehicle_status,
+            "est_min_usd": "" if item.get("est_min_usd") is None else int(item["est_min_usd"]),
+            "est_max_usd": "" if item.get("est_max_usd") is None else int(item["est_max_usd"]),
+            "auction_start_gmt": auction_start,
+            "current_bid_usd": 0 if current_bid is None else int(current_bid),
+            "buy_now_usd": "" if buy_now is None else int(buy_now),
+            "url": url,
+            "secondary_damage": "" if secondary_damage is None else str(secondary_damage).strip(),
+            "sale_status": sale_status,
+            "_meta": {
+                "is_new_lot": is_new_lot,
+                "is_relist": is_relist,
+                "secondary_checked": secondary_checked,
+                "airbags": (detail or {}).get("airbags") or (cached or {}).get("airbags"),
+                "keys": (detail or {}).get("keys") or (cached or {}).get("keys"),
+                "odometer_status": odometer_status,
+                "flags": flags,
+                "vin_warnings": decoded["warnings"],
+                "doc_class": doc_class,
+                "seller_approved": eff_approved,
+                "canonical_trim": decoded["trim"],
+                "canonical_engine": decoded["engine"],
+                "body": decoded["body"],
+                "drive": decoded["drive"],
+            },
+        })
 
     return {
         "total_raw": len(dedup_raw),
@@ -1213,8 +1082,7 @@ def evaluate_lots(
         "cached_hits": cached_hits,
         "detail_urls": detail_urls,
         "passing": passing,
-        "relisted_rejected_vins": skipped_rejected_vins,
-        "relisted_active_vins": relisted_active_vins,
+        "relisted_lots": relisted_lots,
         "unknown_vin_codes": unknown_vin_codes,
         "vin_power_mismatches": vin_power_mismatches,
         "unverified_sellers": unverified_sellers,
@@ -1241,7 +1109,6 @@ def compute_snapshot_diff(
         for fld in tracked_fields:
             pv = str(p.get(fld, "")).strip()
             cv = str(c.get(fld, "")).strip()
-            # Avoid false diff when legacy snapshot lacks trailing columns
             if fld == "sale_status" and fld not in p:
                 continue
             if pv != cv:
@@ -1267,175 +1134,54 @@ def compute_snapshot_diff(
     }
 
 
-# ---------------------------------------------------------------------------
-# Card & PR rendering from canonical templates
-# ---------------------------------------------------------------------------
+def _map_sale_status_to_auction_state(sale_status: str | None) -> str:
+    s = (sale_status or "").strip().lower()
+    if s == "live":
+        return "live"
+    if s == "sold":
+        return "sold"
+    if s in ("on_approval", "ended"):
+        return "pending_result"
+    if s == "archived":
+        return "disappeared"
+    return "upcoming"
 
-def _fmt_usd(val: Any) -> str:
-    if val is None or val == "":
-        return "—"
-    return f"${int(val):,}"
 
-
-def render_lot_card(
-    repo_root: Path,
-    lot: dict[str, Any],
-    search_id: str,
-    model_rules: dict[str, Any],
-    common_rules: dict[str, Any],
-    snapshot_rel: str,
-    first_seen: str,
-) -> str:
-    tpl = (repo_root / "templates" / "lot_card.md").read_text(encoding="utf-8")
+def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, Any]) -> list[str]:
     meta = lot.get("_meta") or {}
     flags = set(meta.get("flags") or [])
-
-    damage_table = str(lot["damage"]).replace("|", r"\|")
-    est_min, est_max = lot.get("est_min_usd"), lot.get("est_max_usd")
-    if est_min != "" and est_max != "":
-        est_display = f"{_fmt_usd(est_min)} – {_fmt_usd(est_max)}"
-    else:
-        est_display = "—"
-    auction_start_display = f"{lot['auction_start_gmt']} GMT" if lot.get("auction_start_gmt") else "TBD"
-
-    # Build ## Повреждения section if detail-level info was collected
-    dmg_lines: list[str] = []
-    if meta.get("secondary_checked"):
-        sec_val = lot.get("secondary_damage") or "Не указано"
-        dmg_lines.append(f"- Основное: {lot['damage']}")
-        dmg_lines.append(f"- Вторичное (bid.cars, Vehicle information): {sec_val}")
-        if meta.get("airbags"):
-            dmg_lines.append(f"- Подушки (Airbags): {meta['airbags']}")
-        if meta.get("keys"):
-            dmg_lines.append(f"- Ключи (Keys): {meta['keys']}")
-    damages_body = ("\n" + "\n".join(dmg_lines) + "\n") if dmg_lines else "\n"
-
-    # Build ## Открытые вопросы strictly from rule facts
     questions: list[str] = []
     if lot["seller_status"] == "likely_insurance":
-        questions.append(
-            "- Продавец «No information» с голубой галочкой (страница лота), документ salvage-типа: "
-            "`seller: likely_insurance` (rules/common.md, разд. 1–2)."
-        )
+        questions.append("Продавец «No information» с голубой галочкой (`seller: likely_insurance`) — проверить историю.")
     elif lot["seller_status"] == "unverified":
-        questions.append(
-            "- Продавец не подтверждён (`seller_status: unverified`). Проверить поле Seller на странице лота (rules/common.md, разд. 1)."
-        )
-
+        questions.append("Продавец не подтверждён (`seller_status: unverified`) — проверить страницу лота.")
     if int(lot["mileage_conf"]) < 100:
-        questions.append(
-            f"- Уверенность по пробегу {lot['mileage_conf']}% ({lot['mileage_k']}k mi, rules/common.md, разд. 4)."
-        )
+        questions.append(f"Уверенность по пробегу {lot['mileage_conf']}% ({lot['mileage_k']}k mi).")
     if "mileage_zero" in flags:
-        questions.append("- Пробег указан как `0k mi` — проверить достоверность одометра.")
+        questions.append("Пробег указан как `0k mi` — проверить достоверность одометра.")
     if meta.get("odometer_status") and any(f.startswith("odometer:") for f in flags):
-        questions.append(f"- Статус одометра: `{meta['odometer_status']}` — проверить фактический пробег.")
-
+        questions.append(f"Статус одометра `{meta['odometer_status']}` — проверить фактический пробег.")
     non_running = [s.lower() for s in common_rules.get("non_running_statuses", ["Stationary", "Starts", "No information"])]
     veh_status_low = str(lot.get("status", "")).lower()
     if any(nr in veh_status_low for nr in non_running) or "key missing" in veh_status_low:
-        questions.append(f"- Состояние на аукционе: {lot['status']}.")
-
+        questions.append(f"Состояние на аукционе: {lot['status']}.")
     if any(f.startswith("warn_damage:") for f in flags):
-        questions.append(f"- Множественные повреждения (`{lot['damage']}`).")
-
+        questions.append(f"Множественные повреждения (`{lot['damage']}`).")
     if "unknown_vin" in flags:
-        questions.append("- Неизвестный или низкоуверенный код VIN (`trim: unknown`): проверить комплектацию и пополнить `rules/*.yaml`.")
+        questions.append("Неизвестный/низкоуверенный код VIN (`trim: unknown`): проверить комплектацию и пополнить `rules/*.yaml`.")
     if "vin_power_mismatch" in flags:
         for w in meta.get("vin_warnings") or []:
             if "Конфликт VIN" in w:
-                questions.append(f"- {w}")
-
+                questions.append(w)
     if "doc_parts_only" in flags:
-        questions.append(f"- Документ `{lot['sale_doc']}` — `doc: parts_only` (rules/common.md, разд. 2).")
+        questions.append(f"Документ `{lot['sale_doc']}` — `doc: parts_only`.")
     elif "check_doc" in flags:
-        questions.append(f"- Чистый титул (`{lot['sale_doc']}`) при страховом продавце: `flag: check_doc` (rules/common.md, разд. 2).")
+        questions.append(f"Чистый титул (`{lot['sale_doc']}`) при страховом продавце (`flag: check_doc`).")
     elif "doc_unverified" in flags:
-        questions.append(f"- Документ `{lot['sale_doc']}` расшифрован неуверенно — `doc: unverified` (rules/common.md, разд. 2).")
-
+        questions.append(f"Документ `{lot['sale_doc']}` расшифрован неуверенно (`doc: unverified`).")
     if "secondary_unchecked" in flags:
-        questions.append("- Вторичное повреждение не проверено (rules/common.md, разд. 3).")
-
-    open_questions_body = ("\n" + "\n".join(questions) + "\n") if questions else "\n"
-
-    return tpl.format(
-        lot_id=lot["lot_id"],
-        search=search_id,
-        auction=lot["auction"],
-        vin=lot["vin"],
-        year=lot["year"],
-        trim=lot["trim"],
-        mileage_k=lot["mileage_k"],
-        mileage_conf=lot["mileage_conf"],
-        seller=lot["seller"],
-        seller_status=lot["seller_status"],
-        sale_doc=lot["sale_doc"],
-        export_ok=lot["export_ok"],
-        url=lot["url"],
-        first_seen=first_seen,
-        make=model_rules.get("make", ""),
-        model=model_rules.get("model", ""),
-        snapshot_path=snapshot_rel,
-        location=lot["location"],
-        damage_table=damage_table,
-        vehicle_status=lot["status"],
-        est_display=est_display,
-        current_bid_display=_fmt_usd(lot.get("current_bid_usd", 0)),
-        buy_now_display=_fmt_usd(lot.get("buy_now_usd")),
-        auction_start_display=auction_start_display,
-        damages_body=damages_body,
-        open_questions_body=open_questions_body,
-    )
-
-
-def render_lot_pr(
-    repo_root: Path,
-    lot: dict[str, Any],
-    snapshot_rel: str,
-    observed_at: str,
-    common_rules: dict[str, Any],
-) -> str:
-    tpl = (repo_root / "templates" / "lot_pr.md").read_text(encoding="utf-8")
-    short_url = f"https://bid.cars/en/lot/{lot['lot_id']}"
-    auction_start_gmt = lot.get("auction_start_gmt") or ""
-    auction_start_display = f"{auction_start_gmt} GMT" if auction_start_gmt else "TBD"
-    seller_pr = (
-        lot["seller_status"]
-        if lot["seller_status"] in ("likely_insurance", "unverified")
-        else lot["seller"]
-    )
-
-    started = False
-    active_ended = set(common_rules.get("active_or_ended_sale_statuses", ["live", "sold", "on_approval", "ended", "archived"]))
-    if lot.get("sale_status") in active_ended:
-        started = True
-    elif auction_start_gmt and observed_at:
-        try:
-            obs_dt = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
-            start_dt = datetime.strptime(auction_start_gmt, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
-            if start_dt <= obs_dt:
-                started = True
-        except ValueError:
-            pass
-
-    started_warning = (
-        f"\n> ⚠️ **Внимание:** торги по лоту уже начались или завершились (статус: `{lot.get('sale_status', 'unknown')}`, время: {auction_start_display}).\n"
-        if started
-        else ""
-    )
-
-    return tpl.format(
-        snapshot_path=snapshot_rel,
-        started_warning=started_warning,
-        lot_id=lot["lot_id"],
-        short_url=short_url,
-        year=lot["year"],
-        trim=lot["trim"],
-        mileage_k=lot["mileage_k"],
-        mileage_conf=lot["mileage_conf"],
-        seller_pr_display=seller_pr,
-        auction_start_display=auction_start_display,
-    )
+        questions.append("Вторичное повреждение не проверено (rules/common.md, разд. 3).")
+    return questions
 
 
 # ---------------------------------------------------------------------------
@@ -1445,21 +1191,26 @@ def render_lot_pr(
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     common_rules, search_cfg, model_rules = load_configs(repo_root, args.search)
-    raw = load_raw_search_input(Path(args.raw))
+    err_st = _check_search_runnable(search_cfg, args.allow_suspended)
+    if err_st:
+        print(json.dumps({"status": "error", "exit_code": EXIT_ERROR, "reason": err_st}, ensure_ascii=False, indent=2))
+        return EXIT_ERROR
 
+    raw = load_raw_search_input(Path(args.raw))
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
         out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err, "layout_warnings": raw.get("layout_warnings", [])}
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 
-    cache = load_lot_facts_cache(repo_root / "state" / "lot_facts.json")
-    known_index = load_known_index(repo_root, offline=args.offline, known_index_path=Path(args.known_index) if args.known_index else None)
-    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, cache, known_index)
+    reg_idx = load_registry_index(repo_root)
+    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, reg_idx)
 
     plan = {
         "status": "ok",
         "search": args.search,
+        "line": search_cfg["line"],
+        "search_status": search_cfg["status"],
         "observed_at": raw.get("observed_at"),
         "source_mode": raw.get("source_mode", "json"),
         "calibrated": bool(raw.get("calibrated", False)),
@@ -1469,14 +1220,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "excluded_by_reason": ev["excluded_by_reason"],
         "detail_urls_count": len(ev["detail_urls"]),
         "detail_urls": ev["detail_urls"],
-        "relisted_rejected_vins": ev["relisted_rejected_vins"],
-        "relisted_active_vins": ev["relisted_active_vins"],
+        "relisted_lots": ev["relisted_lots"],
         "unknown_vin_codes": ev["unknown_vin_codes"],
         "vin_power_mismatches": ev["vin_power_mismatches"],
     }
     payload = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
     if args.out:
-        Path(args.out).write_text(payload, encoding="utf-8")
+        Path(args.out).write_text(payload, encoding="utf-8", newline="\n")
     print(payload, end="")
     return EXIT_OK
 
@@ -1484,8 +1234,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
 def cmd_build(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     common_rules, search_cfg, model_rules = load_configs(repo_root, args.search)
-    raw = load_raw_search_input(Path(args.raw))
+    err_st = _check_search_runnable(search_cfg, args.allow_suspended)
+    if err_st:
+        print(json.dumps({"status": "error", "exit_code": EXIT_ERROR, "reason": err_st}, ensure_ascii=False, indent=2))
+        return EXIT_ERROR
 
+    raw = load_raw_search_input(Path(args.raw))
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
         out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err}
@@ -1503,45 +1257,21 @@ def cmd_build(args: argparse.Namespace) -> int:
             if entry.get("lot_id"):
                 details_map[str(entry["lot_id"])] = entry
 
-    cache_path = repo_root / "state" / "lot_facts.json"
-    cache = load_lot_facts_cache(cache_path)
-    known_index = load_known_index(repo_root, offline=args.offline, known_index_path=Path(args.known_index) if args.known_index else None)
+    reg_idx = load_registry_index(repo_root)
+    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, reg_idx, details_map=details_map)
 
-    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, cache, known_index, details_map=details_map)
-
-    # Update cache with newly confirmed detail-page facts (NEVER cache unverified sellers!)
+    # Cache ONLY excluded detail-verified lots in state/excluded_lots.json (passing lots live in registry/lots/)
     cache_updated = False
-    if args.update_cache:
-        cache_lots = cache.setdefault("lots", {})
-        for lot in ev["passing"]:
-            lid = lot["lot_id"]
-            meta = lot["_meta"]
-            if lot["seller_status"] in ("insurer", "likely_insurance") or meta["secondary_checked"]:
-                existing = cache_lots.get(lid, {})
-                updated_entry = {
-                    "vin": lot["vin"],
-                    "seller": lot["seller"] if lot["seller_status"] != "unverified" else existing.get("seller"),
-                    "seller_approved": meta.get("seller_approved") if lot["seller_status"] != "unverified" else existing.get("seller_approved"),
-                    "seller_status": lot["seller_status"] if lot["seller_status"] != "unverified" else existing.get("seller_status"),
-                    "sale_doc": lot["sale_doc"] or existing.get("sale_doc"),
-                    "export_ok": (lot["export_ok"] == "yes") if lot["export_ok"] in ("yes", "no") else existing.get("export_ok"),
-                    "secondary_damage": lot["secondary_damage"] if meta["secondary_checked"] else existing.get("secondary_damage"),
-                    "secondary_checked": bool(meta["secondary_checked"] or existing.get("secondary_checked")),
-                    "airbags": meta.get("airbags") or existing.get("airbags"),
-                    "keys": meta.get("keys") or existing.get("keys"),
-                    "odometer_status": meta.get("odometer_status") or existing.get("odometer_status"),
-                    "checked_at": raw.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                }
-                if updated_entry != existing:
-                    cache_lots[lid] = updated_entry
-                    cache_updated = True
-        # Also record explicitly excluded detail-page sellers/secondary damages so they aren't re-fetched
+    if args.update_cache and details_map:
+        excl_path = repo_root / "state" / "excluded_lots.json"
+        excl_cache = reg_idx["excluded_cache"]
+        excl_lots = excl_cache.setdefault("lots", {})
         passing_ids = {lot["lot_id"] for lot in ev["passing"]}
         for lid, det in details_map.items():
             if det.get("status") != "ok" or lid in passing_ids:
                 continue
             if det.get("seller") is not None or det.get("secondary_damage") is not None:
-                existing = cache_lots.get(lid, {})
+                existing = excl_lots.get(lid, {})
                 det_doc_class = classify_sale_doc(det.get("sale_doc") or existing.get("sale_doc"), common_rules)
                 det_seller_eval = evaluate_seller(det.get("seller"), det.get("seller_approved"), det_doc_class, common_rules)
                 updated_excl = {
@@ -1556,17 +1286,16 @@ def cmd_build(args: argparse.Namespace) -> int:
                     "checked_at": det.get("observed_at") or raw.get("observed_at"),
                 }
                 if updated_excl != existing:
-                    cache_lots[lid] = updated_excl
+                    excl_lots[lid] = updated_excl
                     cache_updated = True
         if cache_updated:
-            save_lot_facts_cache(cache_path, cache)
+            save_excluded_lots_cache(excl_path, excl_cache)
 
-    # Snapshot diff vs previous snapshot
-    prev_path = latest_snapshot_path(repo_root, args.search)
+    line = str(search_cfg["line"])
+    prev_path = latest_snapshot_path(repo_root, line)
     prev_rows = load_snapshot_csv(prev_path) if prev_path else []
     diff = compute_snapshot_diff(prev_rows, ev["passing"])
 
-    # Determine snapshot timestamp & CSV content
     ts_str = args.timestamp
     if not ts_str:
         obs = raw.get("observed_at")
@@ -1577,10 +1306,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         ts_str = dt.strftime("%Y-%m-%dT%H%MZ")
 
     csv_columns = list(common_rules.get("csv_columns") or LEGACY_CSV_COLUMNS)
-    snap_rel = f"snapshots/{args.search}/{ts_str}.csv"
+    snap_rel = f"snapshots/{line}/{ts_str}.csv"
     snap_path = repo_root / snap_rel
 
-    import io
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=csv_columns, extrasaction="ignore", lineterminator="\n")
     writer.writeheader()
@@ -1595,24 +1323,26 @@ def cmd_build(args: argparse.Namespace) -> int:
             prev_text = prev_path.read_text(encoding="utf-8").replace("\r\n", "\n")
             if prev_text == csv_text:
                 snapshot_skipped_unchanged = True
-                snap_rel = str(prev_path.relative_to(repo_root))
+                snap_rel = prev_path.relative_to(repo_root).as_posix()
         if not snapshot_skipped_unchanged:
             snap_path.parent.mkdir(parents=True, exist_ok=True)
             snap_path.write_text(csv_text, encoding="utf-8", newline="\n")
             snapshot_written = True
 
-    new_for_pr = [lot for lot in ev["passing"] if lot["_meta"]["is_new_for_pr"]]
+    new_lots = [lot for lot in ev["passing"] if lot["_meta"]["is_new_lot"]]
 
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "ok",
         "search": args.search,
-        "observed_at": raw.get("observed_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "line": line,
+        "search_status": search_cfg["status"],
+        "observed_at": raw.get("observed_at") or reg.utc_now_iso(),
         "timestamp": ts_str,
         "snapshot_path": snap_rel,
         "snapshot_written": snapshot_written,
         "snapshot_skipped_unchanged": snapshot_skipped_unchanged,
-        "previous_snapshot": str(prev_path.relative_to(repo_root)) if prev_path else None,
+        "previous_snapshot": prev_path.relative_to(repo_root).as_posix() if prev_path else None,
         "cache_updated": cache_updated,
         "total_raw": ev["total_raw"],
         "passed_count": ev["passed_count"],
@@ -1621,92 +1351,18 @@ def cmd_build(args: argparse.Namespace) -> int:
         "unverified_sellers": ev["unverified_sellers"],
         "unknown_vin_codes": ev["unknown_vin_codes"],
         "vin_power_mismatches": ev["vin_power_mismatches"],
-        "relisted_rejected_vins": ev["relisted_rejected_vins"],
-        "relisted_active_vins": ev["relisted_active_vins"],
+        "relisted_lots": ev["relisted_lots"],
         "diff": diff,
-        "new_for_pr_count": len(new_for_pr),
-        "new_for_pr": new_for_pr,
+        "new_lots_count": len(new_lots),
+        "new_lots": new_lots,
+        "passing": ev["passing"],
     }
 
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.out:
-        Path(args.out).write_text(payload, encoding="utf-8")
+        Path(args.out).write_text(payload, encoding="utf-8", newline="\n")
     print(payload, end="")
     return EXIT_OK
-
-
-def _open_pr_with_fallback(
-    repo_root: Path,
-    head: str,
-    title: str,
-    body: str,
-    label: str,
-) -> str:
-    proc = subprocess.run(
-        [
-            "gh",
-            "pr",
-            "create",
-            "--base",
-            "main",
-            "--head",
-            head,
-            "--title",
-            title,
-            "--body",
-            body,
-            "--label",
-            label,
-        ],
-        cwd=str(repo_root),
-        text=True,
-        capture_output=True,
-    )
-    if proc.returncode == 0:
-        return proc.stdout.strip()
-
-    # Fallback to REST API if GraphQL write returns HTTP 403
-    if "403" in (proc.stderr or "") or "GraphQL" in (proc.stderr or ""):
-        remote_url = run_cmd(["git", "remote", "get-url", "origin"], repo_root).stdout.strip()
-        m = re.search(r"github\.com[:/]([^/]+)/([^/.]+)", remote_url)
-        if not m:
-            raise RuntimeError(f"gh pr create failed ({proc.stderr}) and could not parse origin URL {remote_url}")
-        owner, repo = m.group(1), m.group(2)
-        api_out = run_cmd(
-            [
-                "gh",
-                "api",
-                "-X",
-                "POST",
-                f"repos/{owner}/{repo}/pulls",
-                "-f",
-                f"title={title}",
-                "-f",
-                f"body={body}",
-                "-f",
-                f"head={head}",
-                "-f",
-                "base=main",
-            ],
-            repo_root,
-        ).stdout
-        pr_data = json.loads(api_out)
-        pr_num = pr_data["number"]
-        run_cmd(
-            [
-                "gh",
-                "api",
-                "-X",
-                "POST",
-                f"repos/{owner}/{repo}/issues/{pr_num}/labels",
-                "-f",
-                f"labels[]={label}",
-            ],
-            repo_root,
-        )
-        return str(pr_data.get("html_url", f"#{pr_num}"))
-
-    raise RuntimeError(f"gh pr create failed for {head}: {proc.stderr.strip()}")
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
@@ -1717,173 +1373,249 @@ def cmd_publish(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     search_id = report["search"]
-    common_rules, _search_cfg, model_rules = load_configs(repo_root, search_id)
-    display_model = str(model_rules.get("display_model") or model_rules.get("model") or "")
-    snap_rel = report["snapshot_path"]
-    ts_str = report["timestamp"]
-    # Human readable time in commit subject: YYYY-MM-DDTHH:MMZ
+    common_rules, search_cfg, model_rules = load_configs(repo_root, search_id)
+    err_st = _check_search_runnable(search_cfg, args.allow_suspended)
+    if err_st:
+        print(json.dumps({"status": "error", "exit_code": EXIT_ERROR, "reason": err_st}, ensure_ascii=False, indent=2))
+        return EXIT_ERROR
+
+    line = str(report.get("line") or search_cfg["line"])
+    observed_at = str(report.get("observed_at") or reg.utc_now_iso())
+    snap_rel = str(report.get("snapshot_path") or "")
+    ts_str = str(report.get("timestamp") or "")
     ts_human = re.sub(r"T(\d{2})(\d{2})Z$", r"T\1:\2Z", ts_str)
 
-    results: dict[str, Any] = {
-        "search": search_id,
-        "dry_run": bool(args.dry_run),
-        "snapshot_committed": False,
-        "prs_created": [],
-        "prs_skipped_existing": [],
-    }
+    # Optional DESIRE auto-calculation
+    scoring_profile = None
+    sc_mod = None
+    scoring_cfg_path = repo_root / "rules" / "scoring.yaml"
+    if scoring_cfg_path.exists():
+        import scoring as sc_mod  # noqa: WPS433
 
-    if not args.dry_run:
-        # AGENTS.md: always fetch & rebase main before committing; never force push
+        sc_cfg = sc_mod.load_scoring_config(repo_root)
+        scoring_profile = (sc_cfg.get("profiles") or {}).get(line)
+
+    vehicles = reg.load_all_vehicles(repo_root)
+    lots = reg.load_all_lots(repo_root)
+    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lobj in lots.values():
+        lots_by_vin[str(lobj["vin"]).upper()].append(lobj)
+
+    vehicles_created: list[str] = []
+    lots_created: list[str] = []
+    lots_updated: list[str] = []
+    lots_marked_disappeared: list[str] = []
+
+    if not args.dry_run and not args.no_git:
         run_cmd(["git", "fetch", "origin"], repo_root)
         cur_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root).stdout.strip()
         if cur_branch != "main":
             run_cmd(["git", "checkout", "main"], repo_root)
         run_cmd(["git", "rebase", "origin/main"], repo_root)
 
-    # 1. Commit snapshot & updated cache directly to main (AGENTS.md)
-    if not args.no_snapshot_commit and (report.get("snapshot_written") or report.get("cache_updated")):
-        files_to_stage: list[str] = []
-        if report.get("snapshot_written") and (repo_root / snap_rel).exists():
+    passing_list = report.get("passing") or report.get("new_lots") or []
+    for item in passing_list:
+        lid = str(item["lot_id"])
+        vin = str(item["vin"]).upper()
+        meta = item.get("_meta") or {}
+
+        # 1. Upsert Vehicle (static passport)
+        vdata = vehicles.get(vin)
+        if vdata is None:
+            vdata = {
+                "schema_version": 2,
+                "entity": "vehicle",
+                "vin": vin,
+                "line": line,
+                "vehicle": {
+                    "make": model_rules.get("make"),
+                    "model": model_rules.get("model"),
+                    "year": int(item["year"]) if item.get("year") not in ("", None) else None,
+                    "manufacture_year": None,
+                    "manufacture_date_raw": None,
+                    "trim": meta.get("canonical_trim") or "unknown",
+                    "engine": meta.get("canonical_engine"),
+                    "body": meta.get("body") or "SUV",
+                    "drive": meta.get("drive") or "AWD",
+                    "confirmed_packages": [],
+                    "window_sticker_source": None,
+                    "first_seen_at": observed_at,
+                },
+                "external_history_rounds": [],
+            }
+            vehicles[vin] = vdata
+            vehicles_created.append(vin)
+        else:
+            veh = vdata.setdefault("vehicle", {})
+            if (not veh.get("trim") or veh.get("trim") == "unknown") and meta.get("canonical_trim") and meta["canonical_trim"] != "unknown":
+                veh["trim"] = meta["canonical_trim"]
+            if not veh.get("engine") and meta.get("canonical_engine"):
+                veh["engine"] = meta["canonical_engine"]
+            if not veh.get("body") and meta.get("body"):
+                veh["body"] = meta["body"]
+            if not veh.get("drive") and meta.get("drive"):
+                veh["drive"] = meta["drive"]
+
+        # 2. Upsert Lot (preserving owner decision & participant auction states!)
+        incoming_state = _map_sale_status_to_auction_state(item.get("sale_status"))
+        exp_bool = True if item.get("export_ok") == "yes" else (False if item.get("export_ok") == "no" else None)
+        est_min = int(item["est_min_usd"]) if item.get("est_min_usd") not in ("", None) else None
+        est_max = int(item["est_max_usd"]) if item.get("est_max_usd") not in ("", None) else None
+        buy_now = int(item["buy_now_usd"]) if item.get("buy_now_usd") not in ("", None) else None
+        cur_bid = int(item["current_bid_usd"]) if item.get("current_bid_usd") not in ("", None) else 0
+        new_listing = {
+            "mileage_k": int(item["mileage_k"]) if item.get("mileage_k") not in ("", None) else None,
+            "mileage_conf": int(item["mileage_conf"]) if item.get("mileage_conf") not in ("", None) else None,
+            "odometer_status": meta.get("odometer_status"),
+            "seller": item.get("seller"),
+            "seller_approved": meta.get("seller_approved"),
+            "seller_status": item.get("seller_status"),
+            "sale_doc": item.get("sale_doc"),
+            "export_ok": exp_bool,
+            "location": item.get("location"),
+            "damage": item.get("damage"),
+            "secondary_damage": item.get("secondary_damage") or None,
+            "secondary_checked": bool(meta.get("secondary_checked", False)),
+            "vehicle_status": item.get("status"),
+            "airbags": meta.get("airbags"),
+            "keys": meta.get("keys"),
+            "est_min_usd": est_min,
+            "est_max_usd": est_max,
+            "auction_start_gmt": item.get("auction_start_gmt") or None,
+            "current_bid_usd": cur_bid,
+            "buy_now_usd": buy_now,
+        }
+
+        existing_lot = lots.get(lid)
+        if existing_lot is None:
+            ldata: dict[str, Any] = {
+                "schema_version": 2,
+                "entity": "lot",
+                "lot_id": lid,
+                "vin": vin,
+                "line": line,
+                "platform": item.get("auction") or ("IAAI" if lid.startswith("0-") else "Copart"),
+                "url": item.get("url"),
+                "iaai_item_id": None,
+                "first_seen_at": observed_at,
+                "last_seen_at": observed_at,
+                "first_snapshot": snap_rel,
+                "auction_state": incoming_state,
+                "decision": "new",
+                "decision_reason": None,
+                "decision_at": None,
+                "v_limit_usd": None,
+                "counteroffer_usd": None,
+                "listing": new_listing,
+                "history": None,
+                "desire": None,
+                "repair": None,
+                "value": None,
+                "open_questions": _build_listing_open_questions(item, common_rules),
+            }
+            lots[lid] = ldata
+            lots_by_vin[vin].append(ldata)
+            lots_created.append(lid)
+        else:
+            ldata = existing_lot
+            ldata["last_seen_at"] = observed_at
+            if item.get("url"):
+                ldata["url"] = item["url"]
+            old_lst = ldata.get("listing") or {}
+            # Preserve already-verified detail fields if current listing lacked them
+            for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage"):
+                if new_listing.get(keep_k) is None and old_lst.get(keep_k) is not None:
+                    new_listing[keep_k] = old_lst[keep_k]
+            if old_lst.get("secondary_checked"):
+                new_listing["secondary_checked"] = True
+            ldata["listing"] = new_listing
+            # Check if a genuinely new future auction date appeared for participant state transition
+            old_start = str(old_lst.get("auction_start_gmt") or "")
+            new_start = str(new_listing.get("auction_start_gmt") or "")
+            has_new_future = bool(new_start and new_start > old_start and new_start[:10] >= observed_at[:10])
+            ldata["auction_state"] = reg.merge_auction_state(
+                ldata.get("auction_state"),
+                incoming_state,
+                ldata.get("decision"),
+                has_new_future_round=has_new_future,
+            )
+            ldata["open_questions"] = _build_listing_open_questions(item, common_rules)
+            lots_updated.append(lid)
+
+        # Auto-compute DESIRE (D) without touching repair or value
+        if sc_mod is not None and scoring_profile is not None:
+            veh = vdata.get("vehicle") or {}
+            d_res = sc_mod.compute_desirability(
+                profile=scoring_profile,
+                year=veh.get("year"),
+                trim=None if veh.get("trim") in (None, "unknown") else veh.get("trim"),
+                engine=veh.get("engine"),
+                mileage_k=ldata["listing"].get("mileage_k"),
+                confirmed_packages=veh.get("confirmed_packages") or [],
+            )
+            d_res["computed_at"] = observed_at
+            ldata["desire"] = d_res
+
+    # 3. Mark disappeared lots (preserving sold / won / counteroffer / refused)
+    for disp in (report.get("diff") or {}).get("disappeared_lots") or []:
+        dlid = str(disp.get("lot_id") or "")
+        if dlid in lots:
+            dlot = lots[dlid]
+            new_st = reg.merge_auction_state(dlot.get("auction_state"), "disappeared", dlot.get("decision"))
+            if new_st != dlot.get("auction_state"):
+                dlot["auction_state"] = new_st
+                lots_marked_disappeared.append(dlid)
+
+    results: dict[str, Any] = {
+        "search": search_id,
+        "line": line,
+        "dry_run": bool(args.dry_run),
+        "vehicles_created": sorted(vehicles_created),
+        "lots_created": sorted(lots_created),
+        "lots_updated_count": len(lots_updated),
+        "lots_marked_disappeared": sorted(lots_marked_disappeared),
+        "committed": False,
+    }
+
+    if args.dry_run:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return EXIT_OK
+
+    # Persist affected vehicle & lot cards and rebuild BOARD.md
+    for vin, vdata in vehicles.items():
+        if vin in vehicles_created or any(l["lot_id"] in (set(lots_created) | set(lots_updated) | set(lots_marked_disappeared)) for l in lots_by_vin.get(vin, [])):
+            reg.save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []))
+
+    touched_lids = set(lots_created) | set(lots_updated) | set(lots_marked_disappeared)
+    for lid in sorted(touched_lids):
+        ldata = lots[lid]
+        reg.save_lot_card(repo_root, ldata, vehicles.get(ldata["vin"]), sibling_lots=lots_by_vin.get(ldata["vin"], []))
+
+    reg.write_board(repo_root, generated_at=observed_at, sync_vehicles=False)
+
+    if not args.no_git:
+        files_to_stage = ["registry/", "BOARD.md"]
+        if snap_rel and (repo_root / snap_rel).exists():
             files_to_stage.append(snap_rel)
-        if report.get("cache_updated") and (repo_root / "state" / "lot_facts.json").exists():
-            files_to_stage.append("state/lot_facts.json")
-
-        funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
-        commit_subject = f"Snapshot {search_id} {ts_human}: {report['passed_count']} lots"
-        commit_body = (
-            f"All: {report['total_raw']} -> passed: {report['passed_count']}\n"
-            f"Excluded: {funnel_parts}\n"
-            f"New for PR: {report['new_for_pr_count']}, Disappeared: {len(report['diff']['disappeared_lots'])}, "
-            f"Changed: {len(report['diff']['changed_lots'])}"
-        )
-        if args.dry_run:
-            results["snapshot_commit_preview"] = {"files": files_to_stage, "subject": commit_subject, "body": commit_body}
-        elif files_to_stage:
-            run_cmd(["git", "add", "--", *files_to_stage], repo_root)
-            staged = run_cmd(["git", "diff", "--cached", "--name-only"], repo_root).stdout.strip()
-            if staged:
-                run_cmd(["git", "commit", "-m", commit_subject, "-m", commit_body], repo_root)
+        if (repo_root / "state" / "excluded_lots.json").exists():
+            files_to_stage.append("state/excluded_lots.json")
+        run_cmd(["git", "add", "--", *files_to_stage], repo_root)
+        staged = run_cmd(["git", "diff", "--cached", "--name-only"], repo_root).stdout.strip()
+        if staged:
+            funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
+            subject = f"Snapshot {search_id} {ts_human}: {report['passed_count']} lots"
+            body = (
+                f"All: {report['total_raw']} -> passed: {report['passed_count']}\n"
+                f"Excluded: {funnel_parts}\n"
+                f"New lots: {len(lots_created)}, Relists: {len(report.get('relisted_lots') or [])}, "
+                f"Disappeared: {len(lots_marked_disappeared)}, Changed: {len((report.get('diff') or {}).get('changed_lots') or [])}"
+            )
+            run_cmd(["git", "commit", "-m", subject, "-m", body], repo_root)
+            if not args.no_push:
                 run_cmd(["git", "push", "origin", "main"], repo_root)
-                results["snapshot_committed"] = True
-
-    # 2. Idempotently create branches & PRs for each new lot
-    if not args.no_prs:
-        known = load_known_index(repo_root, offline=args.dry_run)
-        known_lots = known.get("lots") or {}
-        for lot in report.get("new_for_pr") or []:
-            lid = lot["lot_id"]
-            branch = f"lot/{lid}"
-            if lid in known_lots:
-                results["prs_skipped_existing"].append({"lot_id": lid, "reason": f"already known ({known_lots[lid]['state']})"})
-                continue
-
-            label = "iaai" if lid.startswith("0-") else "copart"
-            pr_title = f"Lot {lid}: {lot['year']} {display_model} {lot['trim']}, {lot['mileage_k']}k mi"
-            card_rel = f"registry/{search_id}/{lid}.md"
-            card_md = render_lot_card(repo_root, lot, search_id, model_rules, common_rules, snap_rel, ts_str)
-            pr_body = render_lot_pr(repo_root, lot, snap_rel, report["observed_at"], common_rules)
-
-            if args.dry_run:
-                results["prs_created"].append({"lot_id": lid, "branch": branch, "label": label, "title": pr_title, "file": card_rel})
-                continue
-
-            # Check remote branch right before worktree creation (extra safety for concurrent runs)
-            ls_rem = run_cmd(["git", "ls-remote", "--heads", "origin", branch], repo_root).stdout.strip()
-            if ls_rem:
-                results["prs_skipped_existing"].append({"lot_id": lid, "reason": "remote branch exists"})
-                continue
-
-            with tempfile.TemporaryDirectory(prefix=f"auctioneer-{lid}-") as tmpdir:
-                wt_path = Path(tmpdir) / "wt"
-                run_cmd(["git", "worktree", "add", "-b", branch, str(wt_path), "main"], repo_root)
-                try:
-                    target = wt_path / card_rel
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(card_md, encoding="utf-8", newline="\n")
-                    run_cmd(["git", "add", card_rel], wt_path)
-                    run_cmd(["git", "commit", "-m", f"Lot {lid}: {lot['year']} {display_model} {lot['trim']}"], wt_path)
-                    run_cmd(["git", "push", "-u", "origin", branch], wt_path)
-                finally:
-                    run_cmd(["git", "worktree", "remove", "--force", str(wt_path)], repo_root, check=False)
-                    run_cmd(["git", "branch", "-D", branch], repo_root, check=False)
-
-            pr_url = _open_pr_with_fallback(repo_root, branch, pr_title, pr_body, label)
-            results["prs_created"].append({"lot_id": lid, "branch": branch, "label": label, "title": pr_title, "url": pr_url})
+            results["committed"] = True
 
     print(json.dumps(results, ensure_ascii=False, indent=2))
-    return EXIT_OK
-
-
-def cmd_init_cache(args: argparse.Namespace) -> int:
-    repo_root = Path(args.repo_root).resolve()
-    cache_path = Path(args.out) if args.out else (repo_root / "state" / "lot_facts.json")
-    cache = load_lot_facts_cache(cache_path)
-    lots = cache.setdefault("lots", {})
-
-    # Read all snapshots in chronological order; keep only confirmed sellers (never cache `unverified`)
-    snap_root = repo_root / "snapshots"
-    added = 0
-    if snap_root.exists():
-        for csv_path in sorted(snap_root.glob("*/*.csv")):
-            ts_name = csv_path.stem
-            with csv_path.open("r", encoding="utf-8", newline="") as f:
-                for row in csv.DictReader(f):
-                    lid = (row.get("lot_id") or "").strip()
-                    s_status = (row.get("seller_status") or "").strip()
-                    if not lid or s_status not in ("insurer", "likely_insurance"):
-                        continue
-                    vin = (row.get("vin") or "").strip().upper()
-                    existing = lots.get(lid, {})
-                    sec_dmg = (row.get("secondary_damage") or "").strip() or existing.get("secondary_damage")
-                    lots[lid] = {
-                        "vin": vin or existing.get("vin"),
-                        "seller": row.get("seller", "").strip(),
-                        "seller_approved": True,
-                        "seller_status": s_status,
-                        "sale_doc": row.get("sale_doc", "").strip(),
-                        "export_ok": True if row.get("export_ok") == "yes" else (False if row.get("export_ok") == "no" else None),
-                        "secondary_damage": sec_dmg,
-                        "secondary_checked": bool(existing.get("secondary_checked") or bool(row.get("secondary_damage"))),
-                        "checked_at": ts_name,
-                    }
-                    added += 1
-
-    # Check if any lot/* branches already have confirmed seller updates (e.g. from HISTORY.md runs)
-    try:
-        refs = run_cmd(
-            ["git", "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/lot/"],
-            repo_root,
-        ).stdout.splitlines()
-        for ref in refs:
-            lid = ref.split("lot/", 1)[-1]
-            files = run_cmd(["git", "ls-tree", "-r", "--name-only", ref], repo_root).stdout.splitlines()
-            reg = [f for f in files if f.startswith("registry/") and f.endswith(".md")]
-            if not reg:
-                continue
-            content = run_cmd(["git", "show", f"{ref}:{reg[0]}"], repo_root).stdout
-            fm_m = CARD_FRONTMATTER_RE.match(content)
-            if not fm_m:
-                continue
-            fm = load_yaml_text(fm_m.group(1))
-            s_status = str(fm.get("seller_status") or "")
-            if s_status in ("insurer", "likely_insurance") and lid not in lots:
-                lots[lid] = {
-                    "vin": str(fm.get("vin") or "").upper(),
-                    "seller": str(fm.get("seller") or ""),
-                    "seller_approved": True,
-                    "seller_status": s_status,
-                    "sale_doc": str(fm.get("sale_doc") or ""),
-                    "export_ok": True if fm.get("export_ok") == "yes" else (False if fm.get("export_ok") == "no" else None),
-                    "secondary_damage": None,
-                    "secondary_checked": False,
-                    "checked_at": str(fm.get("first_seen") or ""),
-                }
-                added += 1
-    except subprocess.CalledProcessError:
-        pass
-
-    save_lot_facts_cache(cache_path, cache)
-    print(json.dumps({"status": "ok", "cache_path": str(cache_path), "cached_lots": len(lots), "processed_records": added}, ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
@@ -1892,7 +1624,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
     errors: list[str] = []
     warnings: list[str] = []
 
-    # 1. Validate rules/common.yaml and all searches/*.yaml + linked model rules
     common_path = repo_root / "rules" / "common.yaml"
     if not common_path.exists():
         errors.append("Missing rules/common.yaml")
@@ -1900,38 +1631,39 @@ def cmd_audit(args: argparse.Namespace) -> int:
     else:
         common_rules = load_yaml_file(common_path)
 
-    search_configs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-    for sp in sorted((repo_root / "searches").glob("*.yaml")):
+    searches = reg.load_searches(repo_root)
+    search_by_line: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for sid, scfg in sorted(searches.items()):
+        if scfg.get("status") not in reg.SEARCH_STATUSES:
+            errors.append(f"searches/{sid}.yaml: invalid status `{scfg.get('status')}`")
         try:
-            scfg = load_yaml_file(sp)
-            sid = scfg["id"]
             mpath = resolve_model_rules_path(repo_root, str(scfg["model_rules"]))
             if not mpath.exists():
-                errors.append(f"{sp.name}: missing model_rules {mpath}")
+                errors.append(f"searches/{sid}.yaml: missing model_rules {mpath}")
                 continue
             mcfg = load_yaml_file(mpath)
-            search_configs[sid] = (scfg, mcfg)
+            search_by_line[str(scfg["line"])] = (scfg, mcfg)
         except Exception as exc:
-            errors.append(f"Failed loading {sp.name}: {exc}")
+            errors.append(f"Failed loading searches/{sid}.yaml: {exc}")
 
-    # 2. Validate snapshots
+    # Validate historical snapshots structurally (never fail when current search criteria change!)
     snap_root = repo_root / "snapshots"
-    unverified_count = 0
     crlf_files: list[str] = []
+    unverified_count = 0
+    criteria_drift_rows = 0
     if snap_root.exists():
         for csv_path in sorted(snap_root.glob("*/*.csv")):
-            sid = csv_path.parent.name
-            raw_bytes = csv_path.read_bytes()
-            if b"\r\n" in raw_bytes:
-                crlf_files.append(str(csv_path.relative_to(repo_root)))
+            line = csv_path.parent.name
+            if b"\r\n" in csv_path.read_bytes():
+                crlf_files.append(csv_path.relative_to(repo_root).as_posix())
             rows = load_snapshot_csv(csv_path)
             lot_ids = [r.get("lot_id", "") for r in rows]
             if lot_ids != sorted(lot_ids):
                 errors.append(f"{csv_path.relative_to(repo_root)}: rows not sorted by lot_id")
-            if sid not in search_configs:
-                warnings.append(f"{csv_path.relative_to(repo_root)}: unknown search id `{sid}`")
+            if line not in search_by_line:
+                warnings.append(f"{csv_path.relative_to(repo_root)}: archived snapshot line `{line}` has no search config")
                 continue
-            scfg, mcfg = search_configs[sid]
+            scfg, _mcfg = search_by_line[line]
             for idx, r in enumerate(rows, start=2):
                 lid = r.get("lot_id", "")
                 vin = (r.get("vin") or "").strip().upper()
@@ -1942,65 +1674,32 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 try:
                     mk = int(r["mileage_k"])
                     mc = int(r["mileage_conf"])
-                    exp = compute_mileage_conf(mk, scfg["mileage_confidence"])
-                    if mc != exp:
-                        errors.append(f"{csv_path.name}:{idx} ({lid}): mileage_conf={mc}, expected {exp}")
+                    if not (0 <= mc <= 100) or mk < 0:
+                        errors.append(f"{csv_path.name}:{idx} ({lid}): out-of-range mileage fields")
+                    else:
+                        exp = compute_mileage_conf(mk, scfg["mileage_confidence"])
+                        if mc != exp:
+                            criteria_drift_rows += 1
                 except Exception:
                     errors.append(f"{csv_path.name}:{idx} ({lid}): invalid mileage fields")
                 if r.get("seller_status") == "unverified":
                     unverified_count += 1
-                excl, reason = check_damage_exclusions(None, r.get("damage"), r.get("secondary_damage"), common_rules, scfg)
+                excl, _reason = check_damage_exclusions(None, r.get("damage"), r.get("secondary_damage"), common_rules, scfg)
                 if excl:
-                    errors.append(f"{csv_path.name}:{idx} ({lid}): excluded damage leaked into snapshot ({reason})")
+                    criteria_drift_rows += 1
 
     if crlf_files:
         warnings.append(f"{len(crlf_files)} legacy snapshot CSV files use CRLF line endings (new snapshots use LF).")
     if unverified_count:
-        warnings.append(f"{unverified_count} snapshot rows have `seller_status: unverified` (will be verified on next live run).")
-
-    # 3. Validate PRs & lot/* branches when online
-    open_sold_prs: list[int] = []
-    duplicate_open_vins: dict[str, list[int]] = {}
-    if not args.offline:
-        try:
-            proc = run_cmd(
-                ["gh", "pr", "list", "--state", "open", "--limit", "500", "--json", "number,title,headRefName,labels,files"],
-                repo_root,
-            )
-            prs = json.loads(proc.stdout or "[]")
-            lot_to_vin = _snapshot_lot_vin_map(repo_root)
-            vin_to_prs: dict[str, list[int]] = defaultdict(list)
-            for pr in prs:
-                num = pr["number"]
-                head = pr.get("headRefName") or ""
-                labels = {lb["name"] for lb in (pr.get("labels") or [])}
-                files = [f["path"] for f in (pr.get("files") or [])]
-                if not head.startswith("lot/"):
-                    errors.append(f"Open PR #{num} violates AGENTS.md: non-lot branch `{head}`")
-                    continue
-                lid = head[len("lot/") :]
-                expected_label = "iaai" if lid.startswith("0-") else "copart"
-                if expected_label not in labels:
-                    errors.append(f"Open PR #{num} ({lid}): missing expected label `{expected_label}`")
-                if len(files) != 1 or not files[0].startswith("registry/") or not files[0].endswith(f"/{lid}.md"):
-                    errors.append(f"Open PR #{num} ({lid}): expected single file registry/<search>/{lid}.md, got {files}")
-                if "sold" in labels:
-                    open_sold_prs.append(num)
-                vin = lot_to_vin.get(lid)
-                if vin:
-                    vin_to_prs[vin].append(num)
-            duplicate_open_vins = {v: nums for v, nums in vin_to_prs.items() if len(nums) > 1}
-            for vin, nums in duplicate_open_vins.items():
-                errors.append(f"Duplicate VIN `{vin}` across open PRs: {nums}")
-        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-            warnings.append(f"Online PR audit skipped (gh error: {exc})")
-
-    if open_sold_prs:
-        warnings.append(f"Open PRs with `sold` label awaiting owner close: {open_sold_prs}")
+        warnings.append(f"{unverified_count} historical snapshot rows had `seller_status: unverified`.")
+    if criteria_drift_rows:
+        warnings.append(f"{criteria_drift_rows} historical snapshot rows differ from current search criteria (archived snapshots are immutable).")
 
     summary = {
         "status": "ok" if not errors else "failed",
-        "searches_validated": sorted(search_configs.keys()),
+        "active_searches": sorted(sid for sid, c in searches.items() if c.get("status") == "active"),
+        "suspended_searches": sorted(sid for sid, c in searches.items() if c.get("status") == "suspended"),
+        "draft_searches": sorted(sid for sid, c in searches.items() if c.get("status") == "draft"),
         "errors_count": len(errors),
         "warnings_count": len(warnings),
         "errors": errors,
@@ -2019,40 +1718,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT), help="Path to auctioneer repo root")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sp_plan = sub.add_parser("plan", help="Validate raw search JSON and emit minimal detail_urls to open.")
+    sp_plan = sub.add_parser("plan", help="Validate raw search JSON/TSV and emit minimal detail_urls to open.")
     sp_plan.add_argument("--search", required=True, help="Search id (matches searches/<id>.yaml)")
-    sp_plan.add_argument("--raw", required=True, help="Path to raw_search.json from tools/bidcars_extract.js")
+    sp_plan.add_argument("--raw", required=True, help="Path to raw search JSON or TSV")
     sp_plan.add_argument("--out", help="Optional output path for plan JSON")
-    sp_plan.add_argument("--offline", action="store_true", help="Do not call gh CLI")
-    sp_plan.add_argument("--known-index", help="Optional JSON file overriding known PR/branch/VIN index")
+    sp_plan.add_argument("--allow-suspended", action="store_true", help="Allow running on suspended/retired search")
     sp_plan.set_defaults(func=cmd_plan)
 
-    sp_build = sub.add_parser("build", help="Merge details, filter, build LF CSV snapshot, diff, and update cache.")
+    sp_build = sub.add_parser("build", help="Merge details, filter, build LF CSV snapshot, diff, and update excluded cache.")
     sp_build.add_argument("--search", required=True, help="Search id")
-    sp_build.add_argument("--raw", required=True, help="Path to raw_search.json")
-    sp_build.add_argument("--details", help="Optional path to raw_lot_details.json")
+    sp_build.add_argument("--raw", required=True, help="Path to raw search JSON or TSV")
+    sp_build.add_argument("--details", help="Optional path to raw lot details JSON or TSV")
     sp_build.add_argument("--timestamp", help="UTC snapshot timestamp YYYY-MM-DDTHHMMZ (defaults to observed_at)")
-    sp_build.add_argument("--write-snapshot", action="store_true", help="Write CSV snapshot into snapshots/<search>/")
+    sp_build.add_argument("--write-snapshot", action="store_true", help="Write CSV snapshot into snapshots/<line>/")
     sp_build.add_argument("--skip-unchanged", action="store_true", help="Skip writing snapshot if identical to latest CSV")
-    sp_build.add_argument("--update-cache", action="store_true", help="Persist newly verified lot facts to state/lot_facts.json")
+    sp_build.add_argument("--update-cache", action="store_true", help="Persist excluded detail-verified lots to state/excluded_lots.json")
+    sp_build.add_argument("--allow-suspended", action="store_true")
     sp_build.add_argument("--out", help="Output path for build_report.json")
-    sp_build.add_argument("--offline", action="store_true", help="Do not call gh CLI")
-    sp_build.add_argument("--known-index", help="Optional JSON file overriding known PR/branch/VIN index")
     sp_build.set_defaults(func=cmd_build)
 
-    sp_pub = sub.add_parser("publish", help="Idempotently commit snapshot+cache to main and open PRs for new lots.")
+    sp_pub = sub.add_parser("publish", help="Upsert registry/vehicles + registry/lots, rebuild BOARD.md, and commit to main.")
     sp_pub.add_argument("--report", required=True, help="Path to build_report.json from `build`")
-    sp_pub.add_argument("--dry-run", action="store_true", help="Preview git/PR actions without modifying git or GitHub")
-    sp_pub.add_argument("--no-snapshot-commit", action="store_true", help="Skip committing snapshot/cache to main")
-    sp_pub.add_argument("--no-prs", action="store_true", help="Skip opening PRs")
+    sp_pub.add_argument("--dry-run", action="store_true", help="Preview registry actions without modifying files or git")
+    sp_pub.add_argument("--no-git", action="store_true", help="Write registry/ and BOARD.md without running git commands")
+    sp_pub.add_argument("--no-push", action="store_true", help="Commit to main locally without pushing")
+    sp_pub.add_argument("--allow-suspended", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)
 
-    sp_init = sub.add_parser("init-cache", help="Bootstrap state/lot_facts.json from existing snapshots and lot/* branches.")
-    sp_init.add_argument("--out", help="Output path (defaults to state/lot_facts.json)")
-    sp_init.set_defaults(func=cmd_init_cache)
-
-    sp_aud = sub.add_parser("audit", help="Audit rules, searches, snapshots, and open PRs.")
-    sp_aud.add_argument("--offline", action="store_true", help="Skip GitHub API checks")
+    sp_aud = sub.add_parser("audit", help="Audit rules, searches, and historical snapshots.")
+    sp_aud.add_argument("--offline", action="store_true", help="Kept for CLI compatibility (audit is always local)")
     sp_aud.set_defaults(func=cmd_audit)
 
     return p

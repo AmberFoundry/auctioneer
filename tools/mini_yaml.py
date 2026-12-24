@@ -260,3 +260,115 @@ def load_yaml_text(text: str) -> Any:
 
 def load_yaml_file(path: Path | str) -> Any:
     return load_yaml_text(Path(path).read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# Deterministic zero-dependency YAML serializer (round-trip safe with load_yaml_text)
+# ---------------------------------------------------------------------------
+
+_YAML_BOOL_NULL_WORDS = {"true", "false", "null", "~"}
+_INT_RE = re.compile(r"^[+-]?\d+$")
+_FLOAT_RE = re.compile(r"^[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_SAFE_UNQUOTED_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+
+
+def _needs_quoting(s: str, *, is_key: bool = False) -> bool:
+    if s == "" or s != s.strip():
+        return True
+    if s.lower() in _YAML_BOOL_NULL_WORDS:
+        return True
+    if _INT_RE.fullmatch(s) or _FLOAT_RE.fullmatch(s):
+        return True
+    if is_key:
+        return not bool(_SAFE_UNQUOTED_KEY_RE.fullmatch(s))
+    if any(ch in s for ch in ("\n", "\r", "\t", '"', "'", "#")):
+        return True
+    if s[0] in "[]{}*-?!&%@|>,~":
+        return True
+    if ": " in s or s.endswith(":"):
+        return True
+    return False
+
+
+def _format_scalar(val: Any, *, is_key: bool = False) -> str:
+    if val is None:
+        return "null"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if val != val or val in (float("inf"), float("-inf")):
+            return "null"
+        return repr(val) if ("e" in str(val).lower()) else str(val)
+    s = str(val)
+    if _needs_quoting(s, is_key=is_key):
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+
+def _dump_lines(obj: Any, indent: int = 0) -> list[str]:
+    pad = " " * indent
+    if isinstance(obj, dict):
+        if not obj:
+            return [f"{pad}{{}}"]
+        lines: list[str] = []
+        for k, v in obj.items():
+            k_str = _format_scalar(k, is_key=True)
+            if isinstance(v, dict):
+                if not v:
+                    lines.append(f"{pad}{k_str}: {{}}")
+                else:
+                    lines.append(f"{pad}{k_str}:")
+                    lines.extend(_dump_lines(v, indent + 2))
+            elif isinstance(v, list):
+                if not v:
+                    lines.append(f"{pad}{k_str}: []")
+                else:
+                    lines.append(f"{pad}{k_str}:")
+                    lines.extend(_dump_lines(v, indent + 2))
+            else:
+                lines.append(f"{pad}{k_str}: {_format_scalar(v)}")
+        return lines
+    if isinstance(obj, list):
+        if not obj:
+            return [f"{pad}[]"]
+        lines = []
+        for item in obj:
+            if isinstance(item, dict):
+                if not item:
+                    lines.append(f"{pad}- {{}}")
+                    continue
+                first = True
+                for k, v in item.items():
+                    k_str = _format_scalar(k, is_key=True)
+                    prefix = f"{pad}- " if first else f"{pad}  "
+                    first = False
+                    if isinstance(v, dict):
+                        if not v:
+                            lines.append(f"{prefix}{k_str}: {{}}")
+                        else:
+                            lines.append(f"{prefix}{k_str}:")
+                            lines.extend(_dump_lines(v, indent + 4))
+                    elif isinstance(v, list):
+                        if not v:
+                            lines.append(f"{prefix}{k_str}: []")
+                        else:
+                            lines.append(f"{prefix}{k_str}:")
+                            lines.extend(_dump_lines(v, indent + 4))
+                    else:
+                        lines.append(f"{prefix}{k_str}: {_format_scalar(v)}")
+            elif isinstance(item, list):
+                if not item:
+                    lines.append(f"{pad}- []")
+                else:
+                    lines.append(f"{pad}-")
+                    lines.extend(_dump_lines(item, indent + 2))
+            else:
+                lines.append(f"{pad}- {_format_scalar(item)}")
+        return lines
+    return [f"{pad}{_format_scalar(obj)}"]
+
+
+def dump_yaml(data: Any) -> str:
+    return "\n".join(_dump_lines(data, 0)) + "\n"

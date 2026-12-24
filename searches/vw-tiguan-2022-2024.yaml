@@ -3,6 +3,8 @@
 # Правила модели: rules/vw-tiguan-2022-2024.yaml (пояснения: rules/vw-tiguan-2022-2024.md)
 
 id: vw-tiguan-2022-2024
+line: vw-tiguan-2022-2024
+status: active
 model_rules: rules/vw-tiguan-2022-2024.yaml
 
 # Фильтры сайта (bid.cars)

@@ -270,69 +270,63 @@ class TestVerificationAndGuards(unittest.TestCase):
 class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
     def _init_temp_repo(self) -> Path:
         td = Path(tempfile.mkdtemp(prefix="auctioneer_hist_test_"))
-        (td / "rules").mkdir()
+        shutil.copytree(REPO_ROOT / "rules", td / "rules")
+        shutil.copytree(REPO_ROOT / "searches", td / "searches")
         (td / "state").mkdir()
-        (td / "snapshots" / "audi-q5-2021-2024").mkdir(parents=True)
-        shutil.copy2(REPO_ROOT / "rules" / "history_sources.yaml", td / "rules" / "history_sources.yaml")
 
-        # Create a MERGED card in main/registry/
-        merged_dir = td / "registry" / "audi-q5-2021-2024"
-        merged_dir.mkdir(parents=True)
-        (merged_dir / "1-75017176.md").write_text(
-            "---\nlot_id: 1-75017176\nsearch: audi-q5-2021-2024\nauction: Copart\n"
-            "vin: WA1GAAFY3N2021106\nyear: 2022\ntrim: Premium 45 TFSI\nstatus: active\n"
-            "url: https://bid.cars/en/lot/1-75017176\n---\n\n# 2022 Audi Q5 — 1-75017176\n\n"
-            "## Резюме\n\n## Аукцион\n\nДанные снапшота.\n\n## Смежные источники\n\n## Открытые вопросы\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        # Snapshot
-        (td / "snapshots" / "audi-q5-2021-2024" / "2026-12-23T0646Z.csv").write_text(
-            "lot_id,auction,year,trim,vin,mileage_k,mileage_conf,seller,seller_status,sale_doc,export_ok,location,damage,status,est_min_usd,est_max_usd,auction_start_gmt,current_bid_usd,buy_now_usd,url,secondary_damage,sale_status\n"
-            "1-75017176,Copart,2022,Premium 45 TFSI,WA1GAAFY3N2021106,72,2,Bristol West,insurer,SC (MO),yes,St. Louis,Front end,Run and Drive,8540,12560,2026-12-29 18:00,0,9899,https://bid.cars/en/lot/1-75017176,,upcoming\n"
-            "0-41966163,IAAI,2021,Premium 45 TFSI,WA1DECF31M1127887,52,100,Progressive,insurer,Rebuildable (FL),yes,Tampa North,Left front,Run and Drive,6910,11820,2026-12-24 14:30,25,10275,https://bid.cars/en/lot/0-41966163,,upcoming\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        import registry as reg  # noqa: WPS433
 
-        subprocess.run(["git", "init", "-b", "main"], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "add", "."], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-m", "init"], cwd=str(td), check=True, capture_output=True)
-
-        # Create an OPEN lot branch lot/0-41966163 with strictly 1 card file
-        subprocess.run(["git", "checkout", "-b", "lot/0-41966163"], cwd=str(td), check=True, capture_output=True)
-        q3_dir = td / "registry" / "audi-q3-2021-2024"
-        q3_dir.mkdir(parents=True)
-        (q3_dir / "0-41966163.md").write_text(
-            "---\nlot_id: 0-41966163\nsearch: audi-q3-2021-2024\nauction: IAAI\n"
-            "vin: WA1DECF31M1127887\nyear: 2021\ntrim: Premium 45 TFSI\nstatus: active\n"
-            "url: https://bid.cars/en/lot/0-41966163\n---\n\n# 2021 Audi Q3 — 0-41966163\n\n"
-            "## Резюме\n\n## Аукцион\n\nДанные снапшота.\n\n## Смежные источники\n\n## Открытые вопросы\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        subprocess.run(["git", "add", "registry/audi-q3-2021-2024/0-41966163.md"], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-m", "Add lot 0-41966163"], cwd=str(td), check=True, capture_output=True)
-        subprocess.run(["git", "checkout", "main"], cwd=str(td), check=True, capture_output=True)
+        # Lot 1: Q5 bidding + counteroffer (tests priority 0 and participant state overwrite protection!)
+        v1 = {
+            "schema_version": 2, "entity": "vehicle", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
+            "vehicle": {"make": "Audi", "model": "Q5", "year": 2022, "manufacture_year": 2022, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+            "external_history_rounds": [],
+        }
+        l1 = {
+            "schema_version": 2, "entity": "lot", "lot_id": "1-75017176", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
+            "platform": "Copart", "url": "https://bid.cars/en/lot/1-75017176", "iaai_item_id": None,
+            "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+            "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {"mileage_k": 72, "mileage_conf": 2, "odometer_status": "Actual", "seller": "Bristol West", "seller_approved": True, "seller_status": "insurer", "sale_doc": "SC (MO)", "export_ok": True, "location": "St. Louis (MO)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 8540, "est_max_usd": 12560, "auction_start_gmt": "2026-12-29 18:00", "current_bid_usd": 0, "buy_now_usd": 9899},
+            "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+        }
+        # Lot 2: Q3 new (priority 2, will flip to sold on recheck)
+        v2 = {
+            "schema_version": 2, "entity": "vehicle", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
+            "vehicle": {"make": "Audi", "model": "Q3", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+            "external_history_rounds": [],
+        }
+        l2 = {
+            "schema_version": 2, "entity": "lot", "lot_id": "0-41966163", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
+            "platform": "IAAI", "url": "https://bid.cars/en/lot/0-41966163", "iaai_item_id": None,
+            "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:44:00Z", "first_snapshot": None,
+            "auction_state": "upcoming", "decision": "new", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {"mileage_k": 52, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Progressive", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Rebuildable (FL)", "export_ok": True, "location": "Tampa North (FL)", "damage": "Left front", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 6910, "est_max_usd": 11820, "auction_start_gmt": "2026-12-24 14:30", "current_bid_usd": 25, "buy_now_usd": 10275},
+            "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+        }
+        reg.save_vehicle_card(td, v1, [l1])
+        reg.save_lot_card(td, l1, v1, sibling_lots=[l1])
+        reg.save_vehicle_card(td, v2, [l2])
+        reg.save_lot_card(td, l2, v2, sibling_lots=[l2])
+        reg.write_board(td)
         return td
 
-    def test_plan_build_diff_and_publish_both_open_and_merged_including_sold_flip(self) -> None:
+    def test_plan_build_diff_publish_ssot_and_participant_state_protection(self) -> None:
+        import registry as reg  # noqa: WPS433
+
         td = self._init_temp_repo()
         try:
-            # 1) Plan discovers MERGED (priority 0) + OPEN (priority 1)
+            # 1) Plan prioritizes watching (1-75017176) ahead of new (0-41966163)
             plan_path = td / "plan.json"
-            rc = history.main(["--repo-root", str(td), "plan", "--offline", "--env", "local_browser", "--out", str(plan_path)])
-            self.assertEqual(rc, 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--env", "local_browser", "--out", str(plan_path)]), 0)
             plan = json.loads(plan_path.read_text(encoding="utf-8"))
             self.assertEqual(plan["selected_count"], 2)
             self.assertEqual(plan["selected_lots"][0]["lot_id"], "1-75017176")
-            self.assertEqual(plan["selected_lots"][0]["pr_state"], "MERGED")
             self.assertEqual(plan["selected_lots"][1]["lot_id"], "0-41966163")
-            self.assertEqual(plan["selected_lots"][1]["pr_state"], "OPEN")
 
-            # 2) First build (baseline) using compact TSV input!
+            # 2) Baseline build using compact TSV (including an external archival round for old lot 0-11111111!)
             tsv1 = td / "raw1.tsv"
             tsv1.write_text(
                 "# observed_at=2026-12-23T09:00:00Z env=local_browser\n"
@@ -340,122 +334,57 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
                 "current\tWA1GAAFY3N2021106\tCopart\t1-75017176\tcopart\thttps://www.copart.com/lot/75017176\tData found\tLive\tTue. Dec 29, 2026 10:00 PM GMT+4\t\tMinimum bid\tUpcoming\t$0\t$9,899\t\t\t\t\tCopart live\t\n"
                 "current\tWA1DECF31M1127887\tIAAI\t0-41966163\tfinalbid\thttps://finalbid.vin/en/audi/q3/2021/41966163-WA1DECF31M1127887\tData found\tLive\tDec 24, 2026\t\tOn approval\tUpcoming\t$25\t$10,275\t$10,275\t\t\t42457596\tFinalBid live\t\n"
                 "round\tWA1DECF31M1127887\tIAAI\t0-41966163\tbidcars\thttps://bid.cars/en/lot/0-41966163\tData found\tAuction\t2026-12-17\t\t\tNot Sold\t\t\t\t$8,425\tFinal Bid\t\tBidCars history\t\n"
-                "round\tWA1DECF31M1127887\tIAAI\t0-41966163\tlesniewski\thttps://lesniewskiauction.com/en/vin/WA1DECF31M1127887\tData found\tAuction\t2026-12-17\t\t\tNot Sold\t\t\t\t$8,425\tLast Pre-bid\t\tLesniewski\t\n"
-                "round\tWA1DECF31M1127887\tIAAI\t0-41966163\tlesniewski\thttps://lesniewskiauction.com/en/vin/WA1DECF31M1127887\tData found\tAuction\t2026-12-17\t\t\tNot Sold\t\t\t\t$8,425\tLast Pre-bid\t\tLesniewski dup\t\n",
+                "round\tWA1DECF31M1127887\tIAAI\t0-11111111\tlesniewski\thttps://lesniewskiauction.com/en/vin/WA1DECF31M1127887\tData found\tAuction\t2026-10-01\t\t\tNot Sold\t\t\t\t$7,000\tLast Pre-bid\t\tOld lot archive\t\n",
                 encoding="utf-8",
                 newline="\n",
             )
             rep1_path = td / "rep1.json"
-            rc = history.main(["--repo-root", str(td), "build", "--offline", "--raw", str(tsv1), "--write-state", "--out", str(rep1_path)])
-            self.assertEqual(rc, 0)
-            rep1 = json.loads(rep1_path.read_text(encoding="utf-8"))
-            self.assertEqual(rep1["vehicles_count"], 2)
-            v_q3 = next(v for v in rep1["vehicles"] if v["lot_id"] == "0-41966163")
-            self.assertTrue(v_q3["is_baseline"])
-            self.assertEqual(v_q3["changes"], [])
-            self.assertEqual(v_q3["iaai_item_id"], "42457596")
-            self.assertEqual(len(v_q3["rounds"]), 1)
-            self.assertEqual(v_q3["rounds"][0]["final_bid_usd"], 8425)
-            self.assertEqual(v_q3["rounds"][0]["last_prebid_usd"], 8425)
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(tsv1), "--write-state", "--out", str(rep1_path)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1_path), "--no-git"]), 0)
 
-            # 3) Publish (no-push) updates MERGED card in main AND OPEN card in lot/0-41966163
-            rc = history.main(["--repo-root", str(td), "publish", "--report", str(rep1_path), "--no-push"])
-            self.assertEqual(rc, 0)
-            merged_card_text = (td / "registry" / "audi-q5-2021-2024" / "1-75017176.md").read_text(encoding="utf-8")
-            self.assertIn("### Актуальное состояние и история", merged_card_text)
-            self.assertIn("status: active", merged_card_text)
-            open_card_text = subprocess.run(
-                ["git", "show", "lot/0-41966163:registry/audi-q3-2021-2024/0-41966163.md"],
-                cwd=str(td), text=True, encoding="utf-8", capture_output=True, check=True,
-            ).stdout
-            self.assertIn("### Актуальное состояние и история", open_card_text)
-            self.assertIn("$10,275", open_card_text)
+            lots_after_1 = reg.load_all_lots(td)
+            vehs_after_1 = reg.load_all_vehicles(td)
+            self.assertEqual(lots_after_1["0-41966163"]["iaai_item_id"], "42457596")
+            self.assertEqual(len(lots_after_1["0-41966163"]["history"]["rounds"]), 1)
+            # External archival round for 0-11111111 routed to Vehicle card (NOT cluttering registry/lots/)!
+            self.assertEqual(len(vehs_after_1["WA1DECF31M1127887"]["external_history_rounds"]), 1)
+            self.assertEqual(vehs_after_1["WA1DECF31M1127887"]["external_history_rounds"][0]["lot_id"], "0-11111111")
 
-            # 4) Second build (recheck): Q5 bid jumps $0 -> $4,500; Q3 is confirmed SOLD!
+            # Owner marks 1-75017176 as bidding + won; next public "Sold" MUST NOT downgrade won -> sold!
+            self.assertEqual(reg.main(["--repo-root", str(td), "decide", "--lot", "1-75017176", "--decision", "bidding", "--auction-state", "won"]), 0)
+
+            # 3) Recheck: both report Sold publicly -> Q5 stays `won`, Q3 flips to `sold` (preserving decision=`new`)
             raw2 = td / "raw2.json"
             raw2.write_text(json.dumps({
-                "schema_version": 1,
-                "observed_at": "2026-12-24T18:00:00Z",
-                "env": "local_browser",
+                "schema_version": 1, "observed_at": "2026-12-24T18:00:00Z", "env": "local_browser",
                 "records": [
-                    {
-                        "vin": "WA1GAAFY3N2021106",
-                        "auction": "Copart",
-                        "lot_id": "1-75017176",
-                        "source": "copart",
-                        "coverage": "Data found",
-                        "current": {
-                            "status": "Upcoming",
-                            "sale_type": "Minimum bid",
-                            "current_bid_usd": 4500,
-                            "buy_now_usd": 9899,
-                            "live_at_raw": "2026-12-29T18:00:00Z",
-                        },
-                        "rounds": [],
-                    },
-                    {
-                        "vin": "WA1DECF31M1127887",
-                        "auction": "IAAI",
-                        "lot_id": "0-41966163",
-                        "source": "finalbid",
-                        "coverage": "Data found",
-                        "current": {"status": "Sold", "current_bid_usd": 9600},
-                        "rounds": [
-                            {"event_at_raw": "2026-12-24", "lot_id": "0-41966163", "bid_amount_usd": 9600, "bid_type": "Sold Price", "result": "Sold"},
-                        ],
-                    },
-                    {
-                        "vin": "WA1DECF31M1127887",
-                        "auction": "IAAI",
-                        "lot_id": "0-41966163",
-                        "source": "bidcars",
-                        "coverage": "Data found",
-                        "current": {"status": "Sold", "current_bid_usd": 9600},
-                        "rounds": [
-                            {"event_at_raw": "2026-12-24", "lot_id": "0-41966163", "bid_amount_usd": 9600, "bid_type": "Final Bid", "result": "Sold"},
-                        ],
-                    },
+                    {"vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176", "source": "copart", "coverage": "Data found", "current": {"status": "Sold", "current_bid_usd": 9200}, "rounds": []},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "finalbid", "coverage": "Data found", "current": {"status": "Sold", "current_bid_usd": 9600}, "rounds": [{"event_at_raw": "2026-12-24", "lot_id": "0-41966163", "bid_amount_usd": 9600, "bid_type": "Sold Price", "result": "Sold"}]},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "bidcars", "coverage": "Data found", "current": {"status": "Sold", "current_bid_usd": 9600}, "rounds": [{"event_at_raw": "2026-12-24", "lot_id": "0-41966163", "bid_amount_usd": 9600, "bid_type": "Final Bid", "result": "Sold"}]},
                 ],
             }), encoding="utf-8", newline="\n")
 
             rep2_path = td / "rep2.json"
-            rc = history.main(["--repo-root", str(td), "build", "--offline", "--raw", str(raw2), "--write-state", "--out", str(rep2_path)])
-            self.assertEqual(rc, 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw2), "--out", str(rep2_path)]), 0)
             rep2 = json.loads(rep2_path.read_text(encoding="utf-8"))
             v_q5_2 = next(v for v in rep2["vehicles"] if v["lot_id"] == "1-75017176")
-            v_q3_2 = next(v for v in rep2["vehicles"] if v["lot_id"] == "0-41966163")
-
             self.assertFalse(v_q5_2["is_baseline"])
-            self.assertTrue(any(c["field"] == "current_bid_usd" and c["from"] == 0 and c["to"] == 4500 for c in v_q5_2["changes"]))
-            self.assertTrue(v_q3_2["sold_confirmed"])
-            self.assertEqual(len(v_q3_2["rounds"]), 2)
+            self.assertTrue(any(c["field"] == "current_bid_usd" and c["to"] == 9200 for c in v_q5_2["changes"]))
 
-            # 5) Publish flips frontmatter `status: active` -> `status: sold` on OPEN lot/0-41966163
-            rc = history.main(["--repo-root", str(td), "publish", "--report", str(rep2_path), "--no-push"])
-            self.assertEqual(rc, 0)
-            open_card_sold = subprocess.run(
-                ["git", "show", "lot/0-41966163:registry/audi-q3-2021-2024/0-41966163.md"],
-                cwd=str(td), text=True, encoding="utf-8", capture_output=True, check=True,
-            ).stdout
-            self.assertIn("status: sold", open_card_sold)
-            self.assertNotIn("status: active", open_card_sold)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2_path), "--no-git"]), 0)
+            lots_after_2 = reg.load_all_lots(td)
+            self.assertEqual(lots_after_2["1-75017176"]["auction_state"], "won")  # protected!
+            self.assertEqual(lots_after_2["1-75017176"]["decision"], "bidding")  # untouched!
+            self.assertEqual(lots_after_2["0-41966163"]["auction_state"], "sold")
+            self.assertEqual(lots_after_2["0-41966163"]["decision"], "new")  # untouched!
 
-            # 6) Next plan automatically excludes sold lot 0-41966163, unless passed via --lots!
+            # 4) Next plan excludes both final lots (won & sold), unless passed via --lots
             plan2_path = td / "plan2.json"
-            rc = history.main(["--repo-root", str(td), "plan", "--offline", "--out", str(plan2_path)])
-            self.assertEqual(rc, 0)
-            plan2 = json.loads(plan2_path.read_text(encoding="utf-8"))
-            self.assertEqual(plan2["selected_count"], 1)
-            self.assertEqual(plan2["skipped_sold"], 1)
-            self.assertEqual(plan2["selected_lots"][0]["lot_id"], "1-75017176")
-
-            # Explicit --lots overrides sold exclusion
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan2_path)]), 0)
+            self.assertEqual(json.loads(plan2_path.read_text(encoding="utf-8"))["selected_count"], 0)
             plan3_path = td / "plan3.json"
-            rc = history.main(["--repo-root", str(td), "plan", "--offline", "--lots", "0-41966163", "--out", str(plan3_path)])
-            self.assertEqual(rc, 0)
-            plan3 = json.loads(plan3_path.read_text(encoding="utf-8"))
-            self.assertEqual(plan3["selected_count"], 1)
-            self.assertEqual(plan3["selected_lots"][0]["lot_id"], "0-41966163")
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--lots", "0-41966163", "--out", str(plan3_path)]), 0)
+            self.assertEqual(json.loads(plan3_path.read_text(encoding="utf-8"))["selected_count"], 1)
         finally:
             shutil.rmtree(td, ignore_errors=True)
 

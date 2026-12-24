@@ -1,0 +1,190 @@
+# Мониторинг лотов bid.cars (Agent Runbook)
+
+Регламент планового мониторинга, спроектированный **специально для ИИ-агентов** (любой агент с браузером для `bid.cars`, Python 3 и `git`).
+
+Принцип разделения ответственности:
+- **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV** (для браузеров без выполнения JS, например облачный браузер Claude или встроенный браузер Antigravity App) или **JSON** (для браузеров с выполнением JS через `tools/bidcars_extract.js`).
+- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту `All (N)`, нормализует даты/пробеги/суммы, декодирует VIN, сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует отсеянные лоты (`state/excluded_lots.json`), дедуплицирует по `lot_id` и `VIN` через SSOT-реестр `registry/`, собирает `LF`-CSV, считает diff, создаёт/обновляет карточки `registry/vehicles/<line>/<VIN>.md` и `registry/lots/<line>/<lot_id>.md`, пересчитывает `DESIRE` (`D`), пересобирает `BOARD.md` и коммитит прямо в `main` по правилам [AGENTS.md](AGENTS.md).
+
+**Не декодируйте VIN вручную, не считайте формулу пробега в уме, не конвертируйте часовые пояса и не форматируйте CSV/карточки/`BOARD.md` руками** — используйте CLI.
+
+---
+
+## Выбор браузера для `bid.cars` (Cloudflare)
+
+На практике `bid.cars` защищён Cloudflare, который часто блокирует облачные песочницы и встроенные webview/Chromium (из-за нестандартного `User-Agent` и списка брендов без `Google Chrome`).
+
+Общее правило для всех агентов: если появилась проверка Cloudflare/CAPTCHA — **не пытайтесь её обходить**, остановитесь и сообщите в отчёте (код `3`).
+
+### Antigravity (Gemini)
+
+- **`Remote` (облачная песочница):** встроенный браузер получает `HTTP 403` от Cloudflare на `bid.cars` (проверено 22.12.2026) — для сбора `bid.cars` не подходит.
+- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP проходит Cloudflare на `bid.cars` (`HTTP 200`; если окно теряет фокус и появляется проверка — доступна пауза и интерактивный перехват вкладки). **Ограничение:** встроенный браузер App не поддерживает выполнение произвольного JS (`page.evaluate`), поэтому для него подходит сбор через DOM/TSV (**Режим A**).
+- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается напрямую к установленному Google Chrome (v144+) через Chrome DevTools MCP (`chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — оптимальный и самый устойчивый к Cloudflare вариант.
+
+### Claude
+
+- **Предпочтительно (без JS-eval):** облачный браузер Claude → используйте **Режим A (компактный TSV)** ниже.
+- **Оптимально (с JS-eval):** настоящий Chrome с расширением *Claude in Chrome* → используйте **Режим B (`tools/bidcars_extract.js`)**: минимальный расход токенов и автоматическая прокрутка/парсинг.
+- Встроенный браузер приложения Claude часто зацикливается на проверке Cloudflare.
+
+---
+
+## Компоненты и источники правды
+
+| Файл | Назначение |
+|---|---|
+| `searches/<id>.yaml` | URL выдачи, статус (`draft \| active \| suspended \| retired`) и фильтры поиска ([SEARCH.md](SEARCH.md)) |
+| `rules/common.yaml` | Машиночитаемые общие правила (продавцы, документы, повреждения, схема CSV) |
+| `rules/<line>.yaml` | Машиночитаемые таблицы VIN, мощностей и алиасов комплектаций (`rules/*.md` — справочно; приоритет у YAML) |
+| `registry/vehicles/<line>/<VIN>.md` | SSOT-карточки автомобилей (статичный паспорт `VIN` навсегда) |
+| `registry/lots/<line>/<lot_id>.md` | SSOT-карточки лотов (`auction_state`, `decision`, факты выставления, торги, `D`/`R`/`V`) |
+| `BOARD.md` | Автогенерируемая сводная доска всех активных поисков и лотов |
+| `state/excluded_lots.json` | Кэш отсеянных со страниц лотов (дилеры, скрытые `Rollover/Water/Flood/Fire/Burn`), не попавших в `registry/` |
+| `tools/bidcars_extract.js`, `tools/bidcars_selectors.json` | Браузерные экстракторы (`extractSearch`, `extractLotDetail`, `inspectDom`) и откалиброванные CSS-селекторы для Режима B |
+| `tools/monitor.py`, `tools/registry.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`) |
+| `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт для Режима B |
+
+---
+
+## Алгоритм запуска (только для поисков со `status: active`)
+
+Список активных поисков всегда берётся из CLI (не хардкодить список моделей):
+
+```bash
+python3 tools/registry.py list-searches --status active
+```
+
+*(Поиски в статусе `suspended` и `retired` пропускаются автоматически; запуск `plan`/`build`/`publish` по ним блокируется без явного `--allow-suspended`. Поиски в `draft` можно собирать для разведки, но их лоты не попадают в рабочие секции `BOARD.md` до перевода в `active`.)*
+
+### Шаг 0. Синхронизация и быстрая самопроверка
+
+```bash
+git fetch origin && git checkout main && git rebase origin/main
+python3 tools/registry.py audit
+python3 tools/monitor.py audit --offline
+```
+
+Если `audit` завершился с кодом `5` — остановиться и сообщить владельцу об ошибке в правилах/реестре.
+
+### Шаг 1. Сбор сырой выдачи в браузере
+
+Открыть `site.url` из `searches/<id>.yaml`. Если видна проверка Cloudflare/CAPTCHA — остановиться и сообщить.
+
+#### Режим A — браузер БЕЗ запуска JS
+1. Прокрутить выдачу и нажать «Load More...» до загрузки всех карточек (сравнить число карточек со счётчиком `All (N)`).
+2. Записать все собранные карточки (без ручной фильтрации!) в компактный TSV `/tmp/raw_<id>.tsv`:
+   ```tsv
+   # all=68 observed_at=2026-12-22T20:50:00Z
+   lot_id	vin	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
+   0-46784995	WA1BAAFY5M2007295	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
+   ```
+   - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`).
+   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`).
+
+#### Режим B — браузер С запуском JS (Chrome + расширение / Playwright / DevTools)
+1. Подгрузить [`tools/bidcars_extract.js`](tools/bidcars_extract.js) и прочитать `tools/bidcars_selectors.json`.
+2. Выполнить `await window.AuctioneerExtract.extractSearch({ selectors })`.
+3. Сохранить результат в `/tmp/raw_<id>.json`.
+
+### Шаг 2. Фаза 1 — фильтрация и минимальный список страниц лотов (`plan`)
+
+```bash
+python3 tools/monitor.py plan \
+  --search <id> \
+  --raw /tmp/raw_<id>.tsv \   # или /tmp/raw_<id>.json
+  --out /tmp/plan_<id>.json
+```
+
+Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` и кэшем отсеянных `state/excluded_lots.json`.
+
+Проверить код выхода:
+- `0` — перейти к шагу 3;
+- `2` (`incomplete`) — неполный сбор `All (N)`; снапшот не сохранять, отметить в отчёте и перейти к следующему поиску;
+- `3` (`blocked`) — блокировка/капча сайта; **немедленно остановить весь запуск** и сообщить в отчёте;
+- `4` (`layout_error`) — сломалась вёрстка `bid.cars`; остановить запуск и приложить `layout_warnings` в отчёте.
+
+### Шаг 3. Фаза 2 — дообогащение страниц лотов (только `plan.detail_urls`)
+
+В `plan.detail_urls` попадают **только**:
+- лоты без подтверждённого продавца в выдаче (`seller: ---` или неясный бейдж), которых ещё нет в `registry/lots/` и `state/excluded_lots.json`;
+- новые кандидаты в реестр, у которых ещё не проверено `Secondary Damage`.
+
+Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
+
+- **Режим A:** открыть каждый URL из `plan.detail_urls`, прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv`:
+  ```tsv
+  lot_id	vin	seller	seller_approved	sale_doc	export_ok	primary_damage	secondary_damage	status	airbags	keys
+  1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Front end	None	Run and Drive	Intact	Present
+  ```
+- **Режим B:** на каждой странице выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить `/tmp/details_<id>.json`.
+
+### Шаг 4. Сборка снапшота, расчёт diff и подготовка обновлений (`build`)
+
+```bash
+python3 tools/monitor.py build \
+  --search <id> \
+  --raw /tmp/raw_<id>.tsv \          # или .json
+  --details /tmp/details_<id>.tsv \  # опустить, если шаг 3 не требовался
+  --write-snapshot \
+  --update-cache \
+  --skip-unchanged \
+  --out /tmp/build_<id>.json
+```
+
+Что делает `build`:
+- применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** записи снапшота и реестра, сохраняя отсеянные лоты в `state/excluded_lots.json`);
+- записывает CSV `snapshots/<line>/<YYYY-MM-DDTHHMM>Z.csv` в формате `LF`, отсортированный по `lot_id` (22 колонки из `rules/common.yaml`), либо пропускает при `--skip-unchanged`, если CSV идентичен последнему снапшоту;
+- определяет новые лоты (`new_lots`), ре-листы уже известных `VIN` (`relisted_lots` — с указанием предыдущих лотов этого `VIN`, их `decision` и `decision_reason`), пропавшие (`diff.disappeared_lots`) и изменившиеся (`diff.changed_lots`) лоты;
+- считает воронку отсева.
+
+### Шаг 5. Публикация в реестр и `main` (`publish`)
+
+```bash
+python3 tools/monitor.py publish --report /tmp/build_<id>.json
+```
+
+*(Для предварительного просмотра используйте `--dry-run`.)*
+
+Что делает `publish`:
+1. Обновляет `main` (`git fetch origin && git rebase origin/main`, без force push).
+2. Для каждого прошедшего лота:
+   - если `VIN` новый — создаёт статичную карточку `registry/vehicles/<line>/<VIN>.md`;
+   - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
+   - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused`).
+3. Для лотов из `diff.disappeared_lots`, чей текущий `auction_state` был `upcoming`/`live`, выставляет `auction_state: disappeared` (не трогая `sold`/`won`/`refused`/`counteroffer`).
+4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
+5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом, карточками `registry/`, `BOARD.md` и `state/excluded_lots.json`, пушит `main`.
+
+---
+
+## Коды выхода `tools/monitor.py`
+
+| Код | Смысл | Действие агента |
+|---:|---|---|
+| `0` | Успех | Продолжить пайплайн |
+| `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
+| `2` | Неполный сбор (`All (N)` не совпал) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» в отчёте |
+| `3` | Блокировка сайта / Cloudflare / CAPTCHA | **Немедленно остановить запуск**, не пытаться обходить, сообщить в отчёте |
+| `4` | Сломана вёрстка `bid.cars` (`layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
+| `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |
+
+---
+
+## Запреты
+
+- Не менять `rules/`, `searches/`, `AGENTS.md`, этот файл и `decision` владельца в рамках планового запуска мониторинга.
+- Не обходить блокировки, Cloudflare и капчи сайта.
+- Не делать `force push` в `main` и не создавать ветки `lot/*` или PR ([AGENTS.md](AGENTS.md)).
+
+---
+
+## Итоговый отчёт запуска (и сигналы для `HISTORY` / `REPAIR` / `VALUE`)
+
+По каждому активному поиску вывести компактную сводку в чат:
+1. **Воронка и кэш:** `All: N → passed: M` (`excluded: ...`), `cached_hits`, сколько страниц лотов открывалось.
+2. **Новые лоты (`new_lots`)** с рассчитанным `D` (отсортированы по `D` убыв.) — готовы для выбора владельцем (`watching` / `rejected`).
+3. **Ре-листы известных `VIN` (`relisted_lots`):** новый `lot_id` + ссылка на прошлые лоты этого `VIN` и их решения (`rejected` + причина, `sold` и т. д.).
+4. **Исчезнувшие лоты (`diff.disappeared_lots`):** особенно отмечать `watching` / `bidding` — кандидаты на проверку `sold` / `not_sold` по [HISTORY.md](HISTORY.md).
+5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
+6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `unverified_sellers`, ошибки кодов `2`/`3`/`4`.

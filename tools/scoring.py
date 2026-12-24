@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Deterministic lot scoring CLI (D / R / V for Georgia import) for AmberFoundry/auctioneer.
+"""Deterministic lot scoring CLI (independent DESIRE / REPAIR / VALUE axes) for AmberFoundry/auctioneer.
+
+Shared infrastructure for DESIRE.md, REPAIR.md, VALUE.md (reads/writes SSOT registry/vehicles/ + registry/lots/).
 
 Subcommands:
-  plan     Discover active MERGED + OPEN lots and list missing D/R/V inputs.
-  build    Compute D, non-tech gates + R, and Georgia V (landed cost / equity / b_max), render report.
+  plan     Discover active lots from registry/ and list missing inputs for chosen axis (desire|repair|value|all).
+  desire   Independently compute DESIRE (D) and optionally write directly to registry/lots/ + BOARD.md.
+  repair   Independently compute REPAIR (R) + gates and optionally write directly to registry/ + BOARD.md.
+  value    Independently compute Georgia VALUE (V) and optionally write directly to registry/ + BOARD.md.
+  build    Unified compute command supporting --axis desire|repair|value|all (never overwrites other axes).
   calc-v   Standalone Georgia landed-cost, customs, equity, and b_max calculator.
-  publish  Update state/lot_scoring.json + MERGED cards on main, OPEN cards in lot/<lot_id> worktrees,
-           and non-destructively upsert the scoring block inside the single PR comment.
-  audit    Validate rules/scoring.yaml math invariants, profile alignment, and state/lot_scoring.json.
+  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ + BOARD.md in main.
+  audit    Validate rules/scoring.yaml math invariants and active-search profile alignment.
 
 Exit codes:
   0  Success
@@ -18,13 +22,11 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
 import re
 import subprocess
 import sys
-import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +39,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from mini_yaml import load_yaml_file  # noqa: E402
 import monitor as mon  # noqa: E402
-import history as hist  # noqa: E402
+import registry as reg  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -46,15 +48,7 @@ EXIT_AUDIT_FAIL = 5
 LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 STATE_CODE_RE = re.compile(r"\(([A-Z]{2})\)")
-
-SCORING_COMMENT_START = "<!-- auctioneer-scoring-summary:start -->"
-SCORING_COMMENT_END = "<!-- auctioneer-scoring-summary:end -->"
-CARD_SCORING_SUMMARY_START = "<!-- scoring:summary:start -->"
-CARD_SCORING_SUMMARY_END = "<!-- scoring:summary:end -->"
-CARD_SCORING_DETAIL_START = "<!-- scoring:detail:start -->"
-CARD_SCORING_DETAIL_END = "<!-- scoring:detail:end -->"
-CARD_SCORING_QUESTIONS_START = "<!-- scoring:questions:start -->"
-CARD_SCORING_QUESTIONS_END = "<!-- scoring:questions:end -->"
+VALID_AXES = ("desire", "repair", "value", "all")
 
 
 # ---------------------------------------------------------------------------
@@ -1059,474 +1053,263 @@ def compute_value_assessment(
 
 
 # ---------------------------------------------------------------------------
-# Lot Discovery & Enrichment (reusing history + monitor caches)
+# Lot Discovery & Enrichment (SSOT: registry/vehicles/ + registry/lots/)
 # ---------------------------------------------------------------------------
 
 def _enrich_discovered_lots(
     repo_root: Path,
     scoring_cfg: dict[str, Any],
-    offline: bool = False,
-    include_sold: bool = False,
+    *,
+    include_final: bool = False,
+    include_rejected: bool = False,
     search_filter: str | None = None,
     lots_filter: set[str] | None = None,
-    only_merged: bool = False,
-    only_open: bool = False,
+    decision_filter: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    discovered = hist.discover_target_lots(repo_root, offline=offline)
-    snaps = _load_latest_snapshots_by_lot(repo_root)
-    facts_state = load_json_state(repo_root / "state" / "lot_facts.json", {"lots": {}})
-    facts_map = facts_state.get("lots") or {}
-    hist_state = load_json_state(repo_root / "state" / "lot_history.json", {"vehicles": {}})
-    hist_vehicles = hist_state.get("vehicles") or {}
+    searches = reg.load_searches(repo_root)
+    s_by_line = reg.searches_by_line(searches)
+    common_rules = load_yaml_file(repo_root / "rules" / "common.yaml") if (repo_root / "rules" / "common.yaml").exists() else {}
+    vehicles = reg.load_all_vehicles(repo_root)
+    lots = reg.load_all_lots(repo_root)
     model_rules_cache = _load_model_rules_cache(repo_root, scoring_cfg)
     profiles = scoring_cfg.get("profiles") or {}
 
     enriched: list[dict[str, Any]] = []
-    for lot in discovered:
-        lid = lot["lot_id"]
-        vin = (lot.get("vin") or "").upper() or None
-        search_id = lot.get("search")
-        if search_filter and search_id != search_filter:
-            continue
-        if only_merged and lot.get("pr_state") != "MERGED":
-            continue
-        if only_open and lot.get("pr_state") != "OPEN":
-            continue
-        if lots_filter and (lid not in lots_filter and (not vin or vin not in lots_filter)):
+    for lid, lot in sorted(lots.items()):
+        vin = str(lot["vin"]).upper()
+        line = str(lot.get("line") or "")
+        veh_obj = vehicles.get(vin)
+        veh = (veh_obj or {}).get("vehicle") or {}
+        lst = lot.get("listing") or {}
+        hist_blk = lot.get("history") or {}
+
+        is_explicit = bool(lots_filter and (lid in lots_filter or vin in lots_filter))
+        if lots_filter and not is_explicit:
             continue
 
-        h_entry = hist_vehicles.get(vin) if vin else None
-        is_sold = (
-            lot.get("status") == "sold"
-            or "sold" in (lot.get("labels") or [])
-            or bool((h_entry or {}).get("sold_confirmed"))
-        )
-        if is_sold and not include_sold and not lots_filter:
-            continue
+        astate = str(lot.get("auction_state") or "upcoming")
+        dec = str(lot.get("decision") or "new")
+        if not is_explicit:
+            if astate in reg.FINAL_AUCTION_STATES and not include_final:
+                continue
+            if dec == "rejected" and not include_rejected:
+                continue
+            if decision_filter and dec not in decision_filter:
+                continue
+            if search_filter and line != search_filter:
+                continue
+            if dec == "new":
+                line_searches = s_by_line.get(line) or []
+                active_s = [s for s in line_searches if s.get("status") == "active"]
+                if not active_s:
+                    continue
+                if veh_obj is not None and not any(reg.evaluate_lot_against_search(veh_obj, lot, s, common_rules)[0] for s in active_s):
+                    continue
 
-        snap = snaps.get(lid) or {}
-        fact = facts_map.get(lid) or {}
-
-        # Read frontmatter from card if mileage_k missing in snap
-        card_fm: dict[str, Any] = {}
-        card_rel = lot.get("card_path")
-        if card_rel:
-            p_main = repo_root / card_rel
-            if p_main.exists():
-                card_fm = hist.parse_card_frontmatter(p_main.read_text(encoding="utf-8", errors="replace"))
-            elif lot.get("branch"):
-                for ref in (f"origin/{lot['branch']}", lot["branch"]):
-                    sh = hist._run_git(repo_root, ["show", f"{ref}:{card_rel}"])
-                    if sh.returncode == 0:
-                        card_fm = hist.parse_card_frontmatter(sh.stdout)
-                        break
-
-        mileage_k = _parse_float_or_none(snap.get("mileage_k") or card_fm.get("mileage_k"))
-        year = _parse_int_or_none(lot.get("year") or snap.get("year") or card_fm.get("year"))
-        profile = profiles.get(search_id)
-        model_rules = model_rules_cache.get(search_id)
+        profile = profiles.get(line)
+        model_rules = model_rules_cache.get(line)
         te = (
-            extract_trim_and_engine(vin, lot.get("trim") or snap.get("trim"), model_rules, profile)
+            extract_trim_and_engine(vin, veh.get("trim"), model_rules, profile)
             if profile
             else {"trim": None, "engine": None, "source": "no_profile", "notes": []}
         )
+        # Prefer explicit passport trim/engine if already confirmed
+        canon_trim = te["trim"] or (None if veh.get("trim") in (None, "unknown") else str(veh.get("trim")))
+        canon_engine = te["engine"] or veh.get("engine")
 
-        # Merge live price facts: lot_history takes priority over snapshot
-        h_cur = (h_entry or {}).get("current_resolved") or {}
+        h_cur = hist_blk.get("current_resolved") or {}
         live_prices = {
-            "current_bid_usd": h_cur.get("current_bid_usd") if h_cur.get("current_bid_usd") is not None else _parse_float_or_none(snap.get("current_bid_usd")),
-            "seller_reserve_usd": h_cur.get("seller_reserve_usd") if h_cur.get("seller_reserve_usd") is not None else (h_entry or {}).get("seller_reserve_usd"),
-            "buy_now_usd": h_cur.get("buy_now_usd") if h_cur.get("buy_now_usd") is not None else _parse_float_or_none(snap.get("buy_now_usd")),
-            "sale_type": h_cur.get("sale_type") or (h_entry or {}).get("sale_type"),
-            "rounds_count": h_cur.get("rounds_count") if h_cur.get("rounds_count") is not None else len((h_entry or {}).get("rounds") or []),
-            "history_checked_at": (h_entry or {}).get("last_checked_at"),
+            "current_bid_usd": h_cur.get("current_bid_usd") if h_cur.get("current_bid_usd") is not None else _parse_float_or_none(lst.get("current_bid_usd")),
+            "seller_reserve_usd": h_cur.get("seller_reserve_usd") if h_cur.get("seller_reserve_usd") is not None else hist_blk.get("seller_reserve_usd"),
+            "buy_now_usd": h_cur.get("buy_now_usd") if h_cur.get("buy_now_usd") is not None else _parse_float_or_none(lst.get("buy_now_usd")),
+            "sale_type": h_cur.get("sale_type") or hist_blk.get("sale_type"),
+            "rounds_count": h_cur.get("rounds_count") if h_cur.get("rounds_count") is not None else len(hist_blk.get("rounds") or []),
+            "history_checked_at": hist_blk.get("last_checked_at"),
+        }
+
+        fact = {
+            "export_ok": lst.get("export_ok"),
+            "sale_doc": lst.get("sale_doc"),
+            "seller_status": lst.get("seller_status"),
+            "odometer_status": lst.get("odometer_status"),
+            "keys": lst.get("keys"),
+            "airbags": lst.get("airbags"),
+            "secondary_damage": lst.get("secondary_damage"),
         }
 
         enriched.append({
-            **lot,
+            "lot_id": lid,
             "vin": vin,
-            "year": year,
-            "mileage_k": mileage_k,
-            "canonical_trim": te["trim"],
-            "canonical_engine": te["engine"],
+            "line": line,
+            "search": line,
+            "auction": lot.get("platform") or ("IAAI" if lid.startswith("0-") else "Copart"),
+            "auction_state": astate,
+            "decision": dec,
+            "v_limit_usd": lot.get("v_limit_usd"),
+            "url": lot.get("url"),
+            "year": _parse_int_or_none(veh.get("year")),
+            "manufacture_year": _parse_int_or_none(veh.get("manufacture_year")),
+            "manufacture_date_raw": veh.get("manufacture_date_raw"),
+            "confirmed_packages": list(veh.get("confirmed_packages") or []),
+            "window_sticker_source": veh.get("window_sticker_source"),
+            "mileage_k": _parse_float_or_none(lst.get("mileage_k")),
+            "canonical_trim": canon_trim,
+            "canonical_engine": canon_engine,
             "trim_engine_source": te["source"],
             "trim_engine_notes": te["notes"],
-            "location": snap.get("location") or None,
-            "damage": snap.get("damage") or None,
-            "vehicle_status": snap.get("status") or None,
-            "sale_doc": fact.get("sale_doc") or snap.get("sale_doc") or card_fm.get("sale_doc"),
-            "export_ok": fact.get("export_ok") if fact.get("export_ok") is not None else (snap.get("export_ok") or card_fm.get("export_ok")),
-            "seller_status": fact.get("seller_status") or snap.get("seller_status") or card_fm.get("seller_status"),
+            "location": lst.get("location"),
+            "damage": lst.get("damage"),
+            "vehicle_status": lst.get("vehicle_status"),
+            "sale_doc": lst.get("sale_doc"),
+            "export_ok": lst.get("export_ok"),
+            "seller_status": lst.get("seller_status"),
             "fact": fact,
             "live_prices": live_prices,
-            "is_sold": is_sold,
+            "existing_desire": lot.get("desire"),
+            "existing_repair": lot.get("repair"),
+            "existing_value": lot.get("value"),
         })
 
     return enriched
 
 
-# ---------------------------------------------------------------------------
-# Rendering (Chat Markdown, Card HTML Markers, Non-Destructive PR Comment)
-# ---------------------------------------------------------------------------
-
-def render_card_sections(item: dict[str, Any], scored_at: str) -> dict[str, str]:
-    d = item["desirability"]
-    r = item["restoration_risk"]
-    v = item["value_assessment"]
-
-    if d["provisional"]:
-        d_str = f"`{d['d_min']:.1f}–{d['d_max']:.1f}` (`provisional`, нет: {', '.join(d['missing'])})"
-    else:
-        d_str = f"**`{d['d_display']:.1f}`**"
-
-    if r["provisional"]:
-        r_str = f"`{r['r_min']:.1f}–{r['r_max']:.1f}` (`provisional`)" if r["evaluated"] else "`не оценён (0–100)`"
-    else:
-        r_str = f"**`{r['r_display']:.1f}`**"
-
-    v_parts: list[str] = []
-    if v.get("landed_before_repair_usd") is not None:
-        v_parts.append(f"до ремонта ({v['reference_bid_label']} {_fmt_usd(v['reference_bid_usd'])}): `{_fmt_usd(v['landed_before_repair_usd'])}`")
-    if "expected" in (v.get("scenarios") or {}):
-        sc_e = v["scenarios"]["expected"]
-        eq_s = f", выгода `{_fmt_signed_usd(sc_e.get('equity_usd'))}` (`{sc_e.get('discount_pct')}%`)" if sc_e.get("equity_usd") is not None else ""
-        v_parts.append(f"all-in (ожид.): `{_fmt_usd(sc_e.get('total_cost_at_ref_bid_usd'))}`{eq_s}")
-    if not v_parts:
-        v_parts.append(f"логистика `{_fmt_usd(v['logistics']['total_logistics_usd'])}` + растаможка `{_fmt_usd(v['customs']['total_usd'])}`")
-    v_str = "; ".join(v_parts)
-
-    summary_md = (
-        f"{CARD_SCORING_SUMMARY_START}\n"
-        f"- **Скоринг ({scored_at}):** `D` = {d_str} | `R` = {r_str} | `V` (Грузия): {v_str}.\n"
-        f"{CARD_SCORING_SUMMARY_END}"
-    )
-
-    # Detailed scoring section
-    comp = d["components"]
-    detail_lines = [
-        CARD_SCORING_DETAIL_START,
-        f"Расчёт на `{scored_at}` (профиль `{item['search']}`).",
-        "",
-        "### Desirability (`D`)",
-        "",
-        "| Критерий | Значение | Балл `s_i` | Вес |",
-        "|---|---|---:|---:|",
-        f"| Комплектация (`MY {item.get('year') or '—'}`) | `{item.get('canonical_trim') or 'unknown'}` | `{comp['trim'] if comp['trim'] is not None else 'unknown'}` | `{int(round(d['weights'].get('trim', 0)*100))}%` |",
-        f"| Пробег (`v_max=75, p=3`) | `{item.get('mileage_k')}k mi` | `{comp['mileage'] if comp['mileage'] is not None else 'unknown'}` | `{int(round(d['weights'].get('mileage', 0)*100))}%` |",
-    ]
-    if "engine" in d["weights"]:
-        detail_lines.append(
-            f"| Двигатель | `{item.get('canonical_engine') or 'unknown'}` | `{comp['engine'] if comp['engine'] is not None else 'unknown'}` | `{int(round(d['weights']['engine']*100))}%` |"
-        )
-    detail_lines.append(f"\nИтог `D`: {d_str}.")
-    if d.get("confirmed_packages_applied"):
-        pkgs = ", ".join(f"`{p['package']}` (+{int(p['bonus'])})" for p in d["confirmed_packages_applied"])
-        detail_lines.append(f"- Подтверждённые пакеты (Window Sticker): {pkgs}.")
-
-    detail_lines.extend(["", "### Restoration Risk (`R`)", ""])
-    if r["gates"]:
-        detail_lines.append("**Гейты и флаги:**")
-        for g in r["gates"]:
-            detail_lines.append(f"- `[{g['severity']}]` {g['message']}")
-        detail_lines.append("")
-    dash = r["dashboard"]
-    bmap = r["body_map"]
-    detail_lines.append(
-        f"- **Приборная панель:** зажигание `{dash['ignition_state']}`, "
-        f"лампы: `{', '.join(dash['warnings']) if dash['warnings'] else 'не выявлены / не проверено'}`."
-    )
-    if bmap["evaluated"]:
-        detail_lines.append(
-            f"- **Карта элементов кузова:** оценено `{bmap['visible_elements']}`, "
-            f"деформировано `{bmap['deformed']}`, отсутствует/разрушено `{bmap['missing_or_destroyed']}` "
-            f"(тяжёлых: `{bmap['severe_ratio_pct']}%`, всего затронуто: `{bmap['any_damage_ratio_pct']}%`)."
-        )
-    detail_lines.extend([
-        "",
-        "| Узел | Балл `r_i` | Обоснование |",
-        "|---|---:|---|",
-    ])
-    for crit, sc in r["scores"].items():
-        detail_lines.append(f"| `{crit}` | `{sc['score']}` | {sc['reason']} |")
-    detail_lines.append(f"\nИтог `R`: {r_str}.")
-
-    detail_lines.extend(["", "### Value Assessment (`V`, Грузия — Батуми / Поти)", ""])
-    log = v["logistics"]
-    cus = v["customs"]
-    detail_lines.extend([
-        "| Статья | Сумма (USD) | Источник / примечание |",
-        "|---|---:|---|",
-        f"| Логистика США → Грузия (`{log['export_port_label']}`) | `{_fmt_usd(log['total_logistics_usd'])}` | inland `{_fmt_usd(log['inland_usd'])}` + море `{_fmt_usd(log['ocean_suv_usd'])}` + порт `{_fmt_usd(log['port_unloading_georgia_usd'])}` + страх. `{_fmt_usd(log['insurance_usd'])}` |",
-        f"| Растаможка Грузии (`{cus['engine_cc']} см³`, вып. `{cus['manufacture_year']}`, декл. `{cus['declaration_year']}`) | `{_fmt_usd(cus['total_usd'])}` | `{cus['total_gel']:.0f} ₾` при `{cus['gel_per_usd']} ₾/$` (акциз `{cus['excise_rate_gel_per_cc']} ₾/см³`) |",
-    ])
-    if v.get("customs_2020_build_risk"):
-        c20 = v["customs_2020_build_risk"]
-        detail_lines.append(
-            f"| *Риск выпуска `2020` у MY2021* | **`{_fmt_usd(c20['total_usd'])}`** | *`{c20['total_gel']:.0f} ₾` (`+{_fmt_usd(v['customs_2020_penalty_usd'])}` при акцизе `4.50 ₾/см³`)* |"
-        )
-    if v.get("reference_bid_usd") is not None and v.get("fees_at_ref_bid"):
-        detail_lines.append(
-            f"| Сборы аукциона + брокер при `{v['reference_bid_label']}` (`{_fmt_usd(v['reference_bid_usd'])}`) | `{_fmt_usd(v['fees_at_ref_bid']['total_fees_usd'])}` | аукцион `{_fmt_usd(v['fees_at_ref_bid']['auction_fees_usd'])}` + брокер `{_fmt_usd(v['fees_at_ref_bid']['broker_fee_usd'])}` |"
-        )
-        detail_lines.append(
-            f"| **Итого в Грузии до ремонта** | **`{_fmt_usd(v['landed_before_repair_usd'])}`** | `bid + fees + logistics + customs` |"
-        )
-    if v.get("effective_market_value_usd"):
-        detail_lines.append(
-            f"| Рынок Грузии (`effective_market_value`) | `{_fmt_usd(v['effective_market_value_usd'])}` | tier `{v.get('market_vin_tier') or 'direct'}` ({v.get('market_source') or 'myauto.ge'}) |"
-        )
-    elif v.get("myauto_reference_corridor_usd"):
-        lo_m, hi_m = v["myauto_reference_corridor_usd"]
-        detail_lines.append(f"| Ориентир `myauto.ge` (обзорный коридор MY) | `{_fmt_usd(lo_m)} – {_fmt_usd(hi_m)}` | Требуется целевая выборка аналогов и поправка на VIN |")
-
-    if v.get("scenarios"):
-        detail_lines.append("")
-        detail_lines.append("| Сценарий ремонта | Ремонт + буфер | All-in `C(b)` | Выгода к рынку | `b_max` (0% / 15% / 20%) |")
-        detail_lines.append("|---|---:|---:|---:|---|")
-        for sc_name in ("expected", "high"):
-            if sc_name not in v["scenarios"]:
-                continue
-            sc = v["scenarios"][sc_name]
-            bm = (v.get("b_max") or {}).get(sc_name) or {}
-            bm_s = " / ".join(_fmt_usd(bm.get(k)) for k in ("parity_0pct", "discount_15pct", "discount_20pct"))
-            eq_s = f"{_fmt_signed_usd(sc.get('equity_usd'))} ({sc.get('discount_pct')}%)" if sc.get("equity_usd") is not None else "—"
-            detail_lines.append(
-                f"| `{sc_name}` | `{_fmt_usd(sc['repair_usd'])}` + `{_fmt_usd(sc['buffer_usd'])}` | `{_fmt_usd(sc.get('total_cost_at_ref_bid_usd'))}` | {eq_s} | `{bm_s}` |"
-            )
-
-    detail_lines.append(CARD_SCORING_DETAIL_END)
-    detail_md = "\n".join(detail_lines)
-
-    # Open questions contributed by scoring
-    q_lines: list[str] = []
-    for g in r["gates"]:
-        if g["severity"] in ("blocking_check", "warning"):
-            q_lines.append(f"- `[scoring/{g['code']}]` {g['message']}")
-    if d["provisional"]:
-        q_lines.append(f"- `[scoring/D]` Неполные данные для `D`: отсутствует `{', '.join(d['missing'])}`.")
-    if q_lines:
-        q_md = f"{CARD_SCORING_QUESTIONS_START}\n" + "\n".join(q_lines) + f"\n{CARD_SCORING_QUESTIONS_END}"
-    else:
-        q_md = f"{CARD_SCORING_QUESTIONS_START}\n{CARD_SCORING_QUESTIONS_END}"
-
-    pr_block_lines = [
-        SCORING_COMMENT_START,
-        f"### Скоринг (`{scored_at}`)",
-        "",
-        f"- **Desirability (`D`):** {d_str} (`{item.get('year')} {item.get('canonical_trim') or 'unknown'} {item.get('canonical_engine') or ''}`, `{item.get('mileage_k')}k mi`)",
-        f"- **Restoration Risk (`R`):** {r_str} | гейтов: `{len(r['gates'])}`",
-        f"- **Value (`V`, Грузия):** {v_str}",
-    ]
-    if v.get("customs_2020_build_risk"):
-        pr_block_lines.append(
-            f"- **Внимание (MY2021 таможня Грузии):** проверить год выпуска на шильдике (`2020` добавит `{_fmt_usd(v['customs_2020_penalty_usd'])}` акциза в 2027 г.)."
-        )
-    pr_block_lines.append(SCORING_COMMENT_END)
-
-    return {
-        "summary_md": summary_md,
-        "detail_md": detail_md,
-        "questions_md": q_md,
-        "pr_comment_block": "\n".join(pr_block_lines),
-    }
-
-
-def _replace_or_insert_marker(
-    text: str,
-    start_m: str,
-    end_m: str,
-    block: str,
-    heading: str,
-    replace_unmarked_section: bool = False,
-) -> str:
-    pattern = re.compile(re.escape(start_m) + r".*?" + re.escape(end_m), re.S)
-    if pattern.search(text):
-        return pattern.sub(lambda _: block, text, count=1)
-
-    h_re = re.compile(rf"(^##\s+{re.escape(heading)}\s*$)", re.M)
-    m = h_re.search(text)
-    if m:
-        next_h = re.search(r"^##\s+", text[m.end():], re.M)
-        insert_pos = m.end() + next_h.start() if next_h else len(text)
-        if replace_unmarked_section:
-            prefix = text[:m.end()].rstrip()
-            suffix = text[insert_pos:].lstrip("\n")
-            if suffix:
-                return f"{prefix}\n\n{block}\n\n{suffix}"
-            return f"{prefix}\n\n{block}\n"
-        prefix = text[:insert_pos].rstrip()
-        suffix = text[insert_pos:].lstrip("\n")
-        if suffix:
-            return f"{prefix}\n\n{block}\n\n{suffix}"
-        return f"{prefix}\n\n{block}\n"
-
-    # Heading absent: insert `## <heading>` before `## Открытые вопросы` or append at end
-    oq = re.search(r"^##\s+Открытые вопросы\s*$", text, re.M)
-    if oq and heading != "Открытые вопросы":
-        prefix = text[:oq.start()].rstrip()
-        suffix = text[oq.start():]
-        return f"{prefix}\n\n## {heading}\n\n{block}\n\n{suffix}"
-    return text.rstrip() + f"\n\n## {heading}\n\n{block}\n"
-
-
-def apply_scoring_card_updates(card_text: str, rendered: dict[str, str]) -> str:
-    """Update scoring markers in a lot card without touching history markers or user prose."""
-    out = card_text.replace("\r\n", "\n")
-    out = _replace_or_insert_marker(out, CARD_SCORING_SUMMARY_START, CARD_SCORING_SUMMARY_END, rendered["summary_md"], "Резюме")
-    out = _replace_or_insert_marker(
-        out, CARD_SCORING_DETAIL_START, CARD_SCORING_DETAIL_END, rendered["detail_md"], "Скоринг", replace_unmarked_section=True
-    )
-    out = _replace_or_insert_marker(out, CARD_SCORING_QUESTIONS_START, CARD_SCORING_QUESTIONS_END, rendered["questions_md"], "Открытые вопросы")
-    if not out.endswith("\n"):
-        out += "\n"
-    return out
-
-
-def merge_pr_comment_body(existing_body: str | None, scoring_block: str) -> str:
-    """Non-destructively upsert the scoring block inside the single PR comment."""
-    if not existing_body or not existing_body.strip():
-        return scoring_block + "\n"
-    pattern = re.compile(re.escape(SCORING_COMMENT_START) + r".*?" + re.escape(SCORING_COMMENT_END), re.S)
-    if pattern.search(existing_body):
-        return pattern.sub(lambda _: scoring_block, existing_body, count=1).rstrip() + "\n"
-    return existing_body.rstrip() + "\n\n---\n\n" + scoring_block + "\n"
-
-
-def render_chat_summary(items: list[dict[str, Any]], scored_at: str) -> str:
-    by_search: dict[str, list[dict[str, Any]]] = defaultdict(list)
+def render_chat_summary(items: list[dict[str, Any]], scored_at: str, axes: list[str]) -> str:
+    by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for it in items:
-        by_search[it["search"]].append(it)
+        by_line[it["line"]].append(it)
 
     lines = [
-        f"### Сводка скоринга (`{scored_at}`)",
+        f"### Сводка оценки ({', '.join(a.upper() for a in axes)} — `{scored_at}`)",
         "",
-        f"Оценено активных лотов: **{len(items)}**.",
+        f"Обработано лотов: **{len(items)}**.",
     ]
 
-    for search_id in sorted(by_search.keys()):
-        group = by_search[search_id]
-        # Exact D first (descending), then provisional (descending by d_max), tie-break by lot_id
+    for line_id in sorted(by_line.keys()):
+        group = by_line[line_id]
         group.sort(
             key=lambda x: (
-                1 if x["desirability"]["provisional"] else 0,
-                -(x["desirability"]["d_raw"] if x["desirability"]["d_raw"] is not None else x["desirability"]["d_max"]),
+                0 if x.get("desire") and not x["desire"].get("provisional") else 1,
+                -(
+                    (x.get("desire") or {}).get("d_raw")
+                    if (x.get("desire") or {}).get("d_raw") is not None
+                    else ((x.get("desire") or {}).get("d_max") or 0.0)
+                ),
                 x["lot_id"],
             )
         )
         lines.extend([
             "",
-            f"#### `{search_id}` ({len(group)} лотов)",
+            f"#### `{line_id}` ({len(group)} лотов)",
             "",
-            "| Лот | PR | Авто | `mi` | `D` | Гейты / `R` | Ставка / Резерв / BN | Лог.+Тамож. (Грузия) | До ремонта |",
-            "|---|---|---|---:|---:|---|---|---|---|",
+            "| Лот | Статус / решение | Авто | `mi` | `D` | `R` | `V` (Грузия) |",
+            "|---|---|---|---:|---:|---|---|",
         ])
         for x in group:
-            d = x["desirability"]
-            r = x["restoration_risk"]
-            v = x["value_assessment"]
-            d_s = f"**{d['d_display']:.1f}**" if not d["provisional"] else f"~{d['d_min']:.1f}–{d['d_max']:.1f}"
-            pr_s = f"`{x['pr_state']}`" + (f" #{x['pr_number']}" if x.get("pr_number") else "")
+            d = x.get("desire")
+            r = x.get("repair")
+            v = x.get("value")
             car_s = f"{x.get('year') or '?'} {x.get('canonical_trim') or 'unknown'}"
-            if x.get("canonical_engine") and "engine" in d["weights"]:
+            if x.get("canonical_engine"):
                 car_s += f" {x['canonical_engine']}"
-            lp = v["live_prices"]
-            p_parts = []
-            if lp.get("current_bid_usd") is not None:
-                p_parts.append(f"Bid {_fmt_usd(lp['current_bid_usd'])}")
-            if lp.get("seller_reserve_usd") is not None:
-                p_parts.append(f"Res {_fmt_usd(lp['seller_reserve_usd'])}")
-            if lp.get("buy_now_usd") is not None:
-                p_parts.append(f"BN {_fmt_usd(lp['buy_now_usd'])}")
-            price_s = " / ".join(p_parts) if p_parts else "—"
-            log_cus = v["logistics"]["total_logistics_usd"] + v["customs"]["total_usd"]
-            lc_s = _fmt_usd(log_cus)
-            if v.get("customs_2020_penalty_usd"):
-                lc_s += f" (+{_fmt_usd(v['customs_2020_penalty_usd'])} если 2020!)"
-            landed_s = _fmt_usd(v.get("landed_before_repair_usd"))
-            gate_codes = [g["code"] for g in r["gates"] if g["severity"] in ("blocking_check", "warning")]
-            r_cell = f"`R={r['r_display']}`" if r["r_display"] is not None else (
-                f"`{','.join(gate_codes[:2])}`" if gate_codes else "чисто (виз. R TBD)"
-            )
+            mk_s = f"`{int(round(x['mileage_k']))}k`" if x.get("mileage_k") is not None else "—"
             lines.append(
-                f"| `{x['lot_id']}` | {pr_s} | {car_s} | `{int(round(x['mileage_k'])) if x.get('mileage_k') is not None else '?'}k` | {d_s} | {r_cell} | {price_s} | {lc_s} | {landed_s} |"
+                f"| `{x['lot_id']}` | `{x['auction_state']}` / `{x['decision']}` | {car_s} | {mk_s} | "
+                f"{reg._fmt_d_cell(d)} | {reg._fmt_r_cell(r)} | {reg._fmt_v_cell(v)} |"
             )
 
     return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
-# Subcommands: plan, build, calc-v, publish, audit
+# Subcommands: plan, desire, repair, value, build, calc-v, publish, audit
 # ---------------------------------------------------------------------------
 
 def _parse_lots_arg(raw: str | None) -> set[str] | None:
     if not raw:
         return None
-    toks = {t.strip().upper() for t in re.split(r"[,\s]+", raw.strip()) if t.strip()}
-    # Keep lot_ids exact (lowercase/digits with dash) as well as uppercase VINs
-    out = set(toks)
+    out: set[str] = set()
     for t in re.split(r"[,\s]+", raw.strip()):
         if t.strip():
             out.add(t.strip())
+            out.add(t.strip().upper())
     return out or None
+
+
+def _parse_axes(axis_arg: str | None) -> list[str]:
+    a = (axis_arg or "all").strip().lower()
+    if a == "all":
+        return ["desire", "repair", "value"]
+    if a in ("desire", "repair", "value"):
+        return [a]
+    raise ValueError(f"Unknown axis: {axis_arg!r}")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     scoring_cfg = load_scoring_config(repo_root)
-    scoring_state = load_json_state(repo_root / "state" / "lot_scoring.json", empty_lot_scoring())
-    stored_lots = scoring_state.get("lots") or {}
     va_cfg = scoring_cfg.get("value_assessment") or {}
     decl_yr = int(va_cfg.get("default_declaration_year", 2027))
     cliff = int((va_cfg.get("customs_georgia") or {}).get("excise_age_cliff", 6))
+    axes = _parse_axes(args.axis)
 
+    decision_filter = (
+        {t.strip().lower() for t in re.split(r"[,\s]+", args.decision.strip()) if t.strip()}
+        if args.decision
+        else None
+    )
     lots = _enrich_discovered_lots(
         repo_root,
         scoring_cfg,
-        offline=args.offline,
-        include_sold=args.include_sold,
+        include_final=args.include_sold,
         search_filter=args.search,
         lots_filter=_parse_lots_arg(args.lots),
-        only_merged=args.only_merged,
-        only_open=args.only_open,
+        decision_filter=decision_filter,
     )
 
     plan_items: list[dict[str, Any]] = []
     for lot in lots:
-        lid = lot["lot_id"]
-        prev = stored_lots.get(lid) or {}
-        prev_obs = prev.get("manual_obs") or {}
-        missing_inputs: list[str] = []
-        if not lot.get("canonical_trim"):
-            missing_inputs.append("confirm_trim_from_vin_or_sticker")
-        if lot.get("year") and (decl_yr - int(lot["year"])) >= cliff and not prev_obs.get("manufacture_year"):
-            missing_inputs.append("my2021_door_jamb_manufacture_year")
-        if not ((prev_obs.get("restoration_risk") or {}).get("dashboard") or {}).get("ignition_state"):
-            missing_inputs.append("dashboard_photo_warnings")
-        if not ((prev_obs.get("restoration_risk") or {}).get("body_map")):
-            missing_inputs.append("body_damage_map")
-        vi = prev_obs.get("value_inputs") or {}
-        if vi.get("repair_expected_usd") is None:
-            missing_inputs.append("repair_estimate")
-        if vi.get("effective_market_value_usd") is None and vi.get("market_asking_median_usd") is None:
-            missing_inputs.append("myauto_ge_comparables")
+        missing: list[str] = []
+        if "desire" in axes:
+            if not lot.get("canonical_trim"):
+                missing.append("desire:confirm_trim_from_vin_or_sticker")
+        if "repair" in axes:
+            rep = lot.get("existing_repair") or {}
+            if not (rep.get("dashboard") or {}).get("evaluated"):
+                missing.append("repair:dashboard_photo_warnings")
+            if not (rep.get("body_map") or {}).get("evaluated"):
+                missing.append("repair:body_damage_map")
+            if lot.get("year") and (decl_yr - int(lot["year"])) >= cliff and not lot.get("manufacture_year"):
+                missing.append("repair:my2021_door_jamb_manufacture_year")
+        if "value" in axes:
+            val = lot.get("existing_value") or {}
+            if not (val.get("scenarios") or {}).get("expected"):
+                missing.append("value:repair_estimate")
+            if val.get("effective_market_value_usd") is None:
+                missing.append("value:myauto_ge_comparables")
+            if lot.get("year") and (decl_yr - int(lot["year"])) >= cliff and not lot.get("manufacture_year"):
+                missing.append("value:my2021_door_jamb_manufacture_year")
+
         plan_items.append({
-            "lot_id": lid,
-            "vin": lot.get("vin"),
-            "search": lot.get("search"),
-            "pr_state": lot.get("pr_state"),
-            "pr_number": lot.get("pr_number"),
+            "lot_id": lot["lot_id"],
+            "vin": lot["vin"],
+            "line": lot["line"],
+            "auction_state": lot["auction_state"],
+            "decision": lot["decision"],
             "year": lot.get("year"),
             "trim": lot.get("canonical_trim"),
             "engine": lot.get("canonical_engine"),
             "mileage_k": lot.get("mileage_k"),
             "url": lot.get("url"),
-            "has_previous_scoring": bool(prev),
-            "missing_inputs": missing_inputs,
+            "has_desire": bool(lot.get("existing_desire")),
+            "has_repair": bool((lot.get("existing_repair") or {}).get("evaluated")),
+            "has_value": bool((lot.get("existing_value") or {}).get("status") == "full"),
+            "missing_inputs": missing,
         })
 
     out = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": utc_now_iso(),
+        "axes": axes,
         "selected_count": len(plan_items),
         "lots": plan_items,
     }
@@ -1551,21 +1334,89 @@ def _deep_merge_obs(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str,
     return out
 
 
-def cmd_build(args: argparse.Namespace) -> int:
+def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[str, Any]:
+    """Write ONLY the computed axis block(s) into registry/lots/ and permanent passport facts into registry/vehicles/."""
+    axes = list(report.get("axes") or ["desire", "repair", "value"])
+    scored_at = str(report.get("scored_at") or utc_now_iso())
+    vehicles = reg.load_all_vehicles(repo_root)
+    lots = reg.load_all_lots(repo_root)
+    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lobj in lots.values():
+        lots_by_vin[str(lobj["vin"]).upper()].append(lobj)
+
+    updated_lots: list[str] = []
+    updated_vehicles: list[str] = []
+    skipped: list[dict[str, Any]] = []
+
+    for item in (report.get("lots") or []):
+        lid = item.get("lot_id")
+        if lid not in lots:
+            skipped.append({"lot_id": lid, "reason": "lot_not_in_registry"})
+            continue
+        lot = lots[lid]
+        vin = str(lot["vin"]).upper()
+        vobj = vehicles.get(vin)
+
+        # Permanent vehicle passport updates (from door jamb sticker / Window Sticker)
+        p_upd = item.get("vehicle_passport_updates") or {}
+        if vobj is not None and p_upd:
+            veh = vobj.setdefault("vehicle", {})
+            veh_changed = False
+            for pk in ("manufacture_year", "manufacture_date_raw", "window_sticker_source"):
+                if p_upd.get(pk) is not None and veh.get(pk) != p_upd[pk]:
+                    veh[pk] = p_upd[pk]
+                    veh_changed = True
+            if p_upd.get("confirmed_packages"):
+                merged_pkgs = sorted(set(veh.get("confirmed_packages") or []) | set(p_upd["confirmed_packages"]))
+                if merged_pkgs != (veh.get("confirmed_packages") or []):
+                    veh["confirmed_packages"] = merged_pkgs
+                    veh_changed = True
+            if veh_changed:
+                updated_vehicles.append(vin)
+
+        # Granularly update ONLY the axis/axes included in this run (NEVER overwrite other axes!)
+        if "desire" in axes and item.get("desire") is not None:
+            d_blk = dict(item["desire"])
+            d_blk["computed_at"] = scored_at
+            lot["desire"] = d_blk
+        if "repair" in axes and item.get("repair") is not None:
+            r_blk = dict(item["repair"])
+            r_blk["evaluated_at"] = scored_at
+            lot["repair"] = r_blk
+        if "value" in axes and item.get("value") is not None:
+            v_blk = dict(item["value"])
+            v_blk["evaluated_at"] = scored_at
+            lot["value"] = v_blk
+            if item.get("v_limit_usd") is not None:
+                lot["v_limit_usd"] = int(round(float(item["v_limit_usd"])))
+
+        reg.save_lot_card(repo_root, lot, vobj, sibling_lots=lots_by_vin.get(vin, []))
+        updated_lots.append(lid)
+
+    # Sync vehicle backlinks & regenerate BOARD.md
+    affected_vins = {lots[lid]["vin"] for lid in updated_lots} | set(updated_vehicles)
+    for vin in affected_vins:
+        if vin in vehicles:
+            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []))
+
+    reg.write_board(repo_root, generated_at=scored_at, sync_vehicles=False)
+    return {
+        "updated_lots": sorted(updated_lots),
+        "updated_vehicles": sorted(set(updated_vehicles)),
+        "skipped": skipped,
+    }
+
+
+def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
     repo_root = Path(args.repo_root).resolve()
     scoring_cfg = load_scoring_config(repo_root)
     common_rules = load_yaml_file(repo_root / "rules" / "common.yaml")
     profiles = scoring_cfg.get("profiles") or {}
     va_cfg = scoring_cfg.get("value_assessment") or {}
 
-    state_path = repo_root / "state" / "lot_scoring.json"
-    scoring_state = load_json_state(state_path, empty_lot_scoring())
-    stored_lots = scoring_state.setdefault("lots", {})
-
-    # Load optional manual/visual observations
     obs_by_lot: dict[str, dict[str, Any]] = {}
-    gel_override = _parse_float_or_none(args.gel_rate)
-    for obs_path in (args.obs or []):
+    gel_override = _parse_float_or_none(getattr(args, "gel_rate", None))
+    for obs_path in (getattr(args, "obs", None) or []):
         payload = json.loads(Path(obs_path).read_text(encoding="utf-8"))
         if gel_override is None and payload.get("gel_per_usd") is not None:
             gel_override = float(payload["gel_per_usd"])
@@ -1574,19 +1425,23 @@ def cmd_build(args: argparse.Namespace) -> int:
             if LOT_ID_RE.match(lid):
                 obs_by_lot[lid] = _deep_merge_obs(obs_by_lot.get(lid, {}), entry)
 
+    decision_filter = (
+        {t.strip().lower() for t in re.split(r"[,\s]+", args.decision.strip()) if t.strip()}
+        if getattr(args, "decision", None)
+        else None
+    )
     lots = _enrich_discovered_lots(
         repo_root,
         scoring_cfg,
-        offline=args.offline,
-        include_sold=args.include_sold,
-        search_filter=args.search,
-        lots_filter=_parse_lots_arg(args.lots),
-        only_merged=args.only_merged,
-        only_open=args.only_open,
+        include_final=bool(getattr(args, "include_sold", False)),
+        search_filter=getattr(args, "search", None),
+        lots_filter=_parse_lots_arg(getattr(args, "lots", None)),
+        decision_filter=decision_filter,
     )
 
     scored_at = utc_now_iso()
-    decl_yr = int(args.declaration_year) if args.declaration_year else int(va_cfg.get("default_declaration_year", 2027))
+    decl_yr_arg = getattr(args, "declaration_year", None)
+    decl_yr = int(decl_yr_arg) if decl_yr_arg else int(va_cfg.get("default_declaration_year", 2027))
     cliff = int((va_cfg.get("customs_georgia") or {}).get("excise_age_cliff", 6))
 
     results: list[dict[str, Any]] = []
@@ -1594,114 +1449,158 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     for lot in lots:
         lid = lot["lot_id"]
-        search_id = lot.get("search")
-        profile = profiles.get(search_id)
+        line = lot["line"]
+        profile = profiles.get(line)
         if not profile:
             skipped_no_profile.append(lid)
             continue
 
-        prev_manual = (stored_lots.get(lid) or {}).get("manual_obs") or {}
-        merged_obs = _deep_merge_obs(prev_manual, obs_by_lot.get(lid, {}))
+        obs = obs_by_lot.get(lid, {})
+        eff_mfg_year = _parse_int_or_none(obs.get("manufacture_year")) or lot.get("manufacture_year")
+        eff_pkgs = sorted(set(lot.get("confirmed_packages") or []) | set(obs.get("confirmed_packages") or []))
+        passport_updates: dict[str, Any] = {}
+        if obs.get("manufacture_year") is not None:
+            passport_updates["manufacture_year"] = int(obs["manufacture_year"])
+        if obs.get("manufacture_date_raw"):
+            passport_updates["manufacture_date_raw"] = str(obs["manufacture_date_raw"])
+        if obs.get("confirmed_packages"):
+            passport_updates["confirmed_packages"] = list(obs["confirmed_packages"])
+        if obs.get("window_sticker_source"):
+            passport_updates["window_sticker_source"] = str(obs["window_sticker_source"])
 
-        d_res = compute_desirability(
-            profile=profile,
-            year=lot.get("year"),
-            trim=lot.get("canonical_trim"),
-            engine=lot.get("canonical_engine"),
-            mileage_k=lot.get("mileage_k"),
-            confirmed_packages=merged_obs.get("confirmed_packages"),
-        )
+        d_res = None
+        if "desire" in axes:
+            d_res = compute_desirability(
+                profile=profile,
+                year=lot.get("year"),
+                trim=lot.get("canonical_trim"),
+                engine=lot.get("canonical_engine"),
+                mileage_k=lot.get("mileage_k"),
+                confirmed_packages=eff_pkgs,
+            )
 
-        gates = extract_non_tech_gates(
-            lot_meta=lot,
-            fact=lot.get("fact") or {},
-            common_rules=common_rules,
-            profile=profile,
-            obs=merged_obs,
-            declaration_year=decl_yr,
-            excise_age_cliff=cliff,
-        )
+        r_res = None
+        if "repair" in axes:
+            prev_rr = lot.get("existing_repair") or {}
+            prev_rr_inputs: dict[str, Any] = {}
+            if (prev_rr.get("dashboard") or {}).get("evaluated"):
+                prev_rr_inputs["dashboard"] = {
+                    k: prev_rr["dashboard"].get(k)
+                    for k in ("ignition_state", "warnings", "odometer_photo_mi", "notes")
+                    if prev_rr["dashboard"].get(k) is not None
+                }
+            if (prev_rr.get("body_map") or {}).get("elements"):
+                prev_rr_inputs["body_map"] = dict(prev_rr["body_map"]["elements"])
+            if prev_rr.get("scores"):
+                prev_rr_inputs["scores"] = prev_rr["scores"]
+            merged_rr = _deep_merge_obs(prev_rr_inputs, obs.get("restoration_risk") or {})
+            gates = extract_non_tech_gates(
+                lot_meta=lot,
+                fact=lot.get("fact") or {},
+                common_rules=common_rules,
+                profile=profile,
+                obs={"manufacture_year": eff_mfg_year},
+                declaration_year=decl_yr,
+                excise_age_cliff=cliff,
+            )
+            r_res = compute_restoration_risk(scoring_cfg=scoring_cfg, obs_rr=merged_rr, gates=gates)
 
-        r_res = compute_restoration_risk(
-            scoring_cfg=scoring_cfg,
-            obs_rr=merged_obs.get("restoration_risk"),
-            gates=gates,
-        )
+        v_res = None
+        v_limit_out = None
+        if "value" in axes:
+            prev_v = lot.get("existing_value") or {}
+            prev_vi: dict[str, Any] = {}
+            if prev_v.get("market_asking_median_usd") is not None:
+                prev_vi["market_asking_median_usd"] = prev_v["market_asking_median_usd"]
+            if prev_v.get("market_vin_tier"):
+                prev_vi["market_vin_tier"] = prev_v["market_vin_tier"]
+            if prev_v.get("effective_market_value_usd") is not None and prev_v.get("market_asking_median_usd") is None:
+                prev_vi["effective_market_value_usd"] = prev_v["effective_market_value_usd"]
+            if prev_v.get("market_source"):
+                prev_vi["market_source"] = prev_v["market_source"]
+            if (prev_v.get("scenarios") or {}).get("expected"):
+                prev_vi["repair_expected_usd"] = prev_v["scenarios"]["expected"].get("repair_usd")
+                prev_vi["buffer_usd"] = prev_v["scenarios"]["expected"].get("buffer_usd")
+            if (prev_v.get("scenarios") or {}).get("high"):
+                prev_vi["repair_high_usd"] = prev_v["scenarios"]["high"].get("repair_usd")
+            if lot.get("v_limit_usd") is not None:
+                prev_vi["v_limit_usd"] = lot["v_limit_usd"]
+            merged_vi = _deep_merge_obs(prev_vi, obs.get("value_inputs") or {})
+            v_limit_out = (obs.get("value_inputs") or {}).get("v_limit_usd")
 
-        raw_sd = str(lot.get("sale_doc") or "")
-        doc_cls = mon.classify_sale_doc(re.sub(r"\s*\([^)]+\)\s*$", "", raw_sd).strip(), common_rules) if raw_sd else "salvage"
-        v_res = compute_value_assessment(
-            va_cfg=va_cfg,
-            profile=profile,
-            auction=str(lot.get("auction") or "Copart"),
-            location=lot.get("location"),
-            model_year=lot.get("year"),
-            is_clean_title=(doc_cls == "clean"),
-            history_prices=lot.get("live_prices"),
-            value_inputs=merged_obs.get("value_inputs"),
-            manufacture_year=_parse_int_or_none(merged_obs.get("manufacture_year")),
-            declaration_year=decl_yr,
-            gel_per_usd=gel_override,
-        )
+            raw_sd = str(lot.get("sale_doc") or "")
+            doc_cls = mon.classify_sale_doc(re.sub(r"\s*\([^)]+\)\s*$", "", raw_sd).strip(), common_rules) if raw_sd else "salvage"
+            v_res = compute_value_assessment(
+                va_cfg=va_cfg,
+                profile=profile,
+                auction=str(lot.get("auction") or "Copart"),
+                location=lot.get("location"),
+                model_year=lot.get("year"),
+                is_clean_title=(doc_cls == "clean"),
+                history_prices=lot.get("live_prices"),
+                value_inputs=merged_vi,
+                manufacture_year=eff_mfg_year,
+                declaration_year=decl_yr,
+                gel_per_usd=gel_override,
+            )
 
-        item = {
+        results.append({
             "lot_id": lid,
-            "vin": lot.get("vin"),
-            "search": search_id,
-            "auction": lot.get("auction"),
-            "pr_state": lot.get("pr_state"),
-            "pr_number": lot.get("pr_number"),
-            "branch": lot.get("branch"),
-            "card_path": lot.get("card_path"),
-            "url": lot.get("url"),
+            "vin": lot["vin"],
+            "line": line,
+            "auction": lot["auction"],
+            "auction_state": lot["auction_state"],
+            "decision": lot["decision"],
             "year": lot.get("year"),
             "canonical_trim": lot.get("canonical_trim"),
             "canonical_engine": lot.get("canonical_engine"),
-            "trim_engine_source": lot.get("trim_engine_source"),
             "mileage_k": lot.get("mileage_k"),
-            "location": lot.get("location"),
-            "desirability": d_res,
-            "restoration_risk": r_res,
-            "value_assessment": v_res,
-            "manual_obs": merged_obs,
-        }
-        item["rendered"] = render_card_sections(item, scored_at)
-        results.append(item)
+            "desire": d_res if d_res is not None else lot.get("existing_desire"),
+            "repair": r_res if r_res is not None else lot.get("existing_repair"),
+            "value": v_res if v_res is not None else lot.get("existing_value"),
+            "vehicle_passport_updates": passport_updates,
+            "v_limit_usd": v_limit_out,
+        })
 
-        stored_lots[lid] = {
-            "lot_id": lid,
-            "vin": lot.get("vin"),
-            "search": search_id,
-            "scored_at": scored_at,
-            "desirability": d_res,
-            "restoration_risk": r_res,
-            "value_assessment": v_res,
-            "manual_obs": merged_obs,
-        }
-
-    scoring_state["updated_at"] = scored_at
-    if args.write_state:
-        save_json_state(state_path, scoring_state)
-
-    chat_md = render_chat_summary(results, scored_at)
-    report = {
-        "schema_version": 1,
+    chat_md = render_chat_summary(results, scored_at, axes)
+    report: dict[str, Any] = {
+        "schema_version": 2,
+        "axes": axes,
         "scored_at": scored_at,
-        "state_written": bool(args.write_state),
         "lots_count": len(results),
         "skipped_no_profile": skipped_no_profile,
         "lots": results,
         "chat_summary_md": chat_md,
     }
+
+    if getattr(args, "write", False):
+        report["registry_write"] = _apply_report_to_registry(repo_root, report)
+
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-    if args.out:
+    if getattr(args, "out", None):
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8", newline="\n")
-    if args.summary_only:
+    if getattr(args, "summary_only", False):
         print(chat_md, end="")
-    elif not args.out:
+    elif not getattr(args, "out", None):
         print(text, end="")
     return EXIT_OK
+
+
+def cmd_desire(args: argparse.Namespace) -> int:
+    return _run_axis_build(args, ["desire"])
+
+
+def cmd_repair(args: argparse.Namespace) -> int:
+    return _run_axis_build(args, ["repair"])
+
+
+def cmd_value(args: argparse.Namespace) -> int:
+    return _run_axis_build(args, ["value"])
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    return _run_axis_build(args, _parse_axes(args.axis))
 
 
 def cmd_calc_v(args: argparse.Namespace) -> int:
@@ -1745,157 +1644,45 @@ def cmd_calc_v(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _upsert_scoring_pr_comment(repo_root: Path, pr_number: int | None, scoring_block: str) -> dict[str, Any]:
-    gh_bin = hist._find_gh()
-    if not pr_number or not gh_bin:
-        return {"skipped": True, "reason": "no_pr_number_or_gh_missing"}
-    list_proc = subprocess.run(
-        [gh_bin, "api", f"repos/{{owner}}/{{repo}}/issues/{pr_number}/comments", "--paginate"],
-        cwd=str(repo_root),
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-    )
-    existing_id = None
-    existing_body = None
-    if list_proc.returncode == 0 and list_proc.stdout.strip().startswith("["):
-        for cm in json.loads(list_proc.stdout):
-            body = cm.get("body") or ""
-            if SCORING_COMMENT_START in body or hist.HISTORY_COMMENT_MARKER in body:
-                existing_id = cm.get("id")
-                existing_body = body
-                break
-
-    new_body = merge_pr_comment_body(existing_body, scoring_block)
-    if existing_id:
-        subprocess.run(
-            [gh_bin, "api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{existing_id}", "-f", f"body={new_body}"],
-            cwd=str(repo_root),
-            check=True,
-            capture_output=True,
-        )
-        action = f"edited_comment:{existing_id}"
-    else:
-        subprocess.run(
-            [gh_bin, "pr", "comment", str(pr_number), "--body", new_body],
-            cwd=str(repo_root),
-            check=True,
-            capture_output=True,
-        )
-        action = "created_comment"
-
-    subprocess.run(
-        [gh_bin, "pr", "edit", str(pr_number), "--add-label", "scored"],
-        cwd=str(repo_root),
-        capture_output=True,
-    )
-    return {"skipped": False, "comment_action": action, "labels_added": ["scored"]}
-
-
 def cmd_publish(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     report = json.loads(Path(args.report).read_text(encoding="utf-8"))
-    lots = report.get("lots") or []
-    dry_run = bool(args.dry_run)
+    axes = list(report.get("axes") or ["desire", "repair", "value"])
+    lots_items = report.get("lots") or []
 
-    merged_updates: list[dict[str, Any]] = []
-    open_updates: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-
-    for item in lots:
-        lid = item.get("lot_id")
-        card_rel = item.get("card_path")
-        if not lid or not card_rel:
-            skipped.append({"lot_id": lid, "reason": "missing_lot_id_or_card_path"})
-            continue
-        if (repo_root / card_rel).exists():
-            merged_updates.append({
-                "lot_id": lid,
-                "route": "main",
-                "card_path": card_rel,
-                "pr_number": item.get("pr_number"),
-                "item": item,
-            })
-        elif item.get("branch"):
-            open_updates.append({
-                "lot_id": lid,
-                "route": "lot_branch",
-                "branch": item["branch"],
-                "card_path": card_rel,
-                "pr_number": item.get("pr_number"),
-                "item": item,
-            })
-        else:
-            skipped.append({"lot_id": lid, "reason": "no_card_in_main_and_no_open_branch"})
-
-    if dry_run:
-        preview = {
+    if args.dry_run:
+        print(json.dumps({
             "dry_run": True,
+            "axes": axes,
             "scored_at": report.get("scored_at"),
-            "main_commit_files": [
-                "state/lot_scoring.json",
-                *[u["card_path"] for u in merged_updates],
-            ],
-            "merged_updates": [{k: val for k, val in u.items() if k != "item"} for u in merged_updates],
-            "open_updates": [{k: val for k, val in u.items() if k != "item"} for u in open_updates],
-            "skipped": skipped,
-        }
-        print(json.dumps(preview, ensure_ascii=False, indent=2))
+            "lots_to_update": [it.get("lot_id") for it in lots_items],
+        }, ensure_ascii=False, indent=2))
         return EXIT_OK
 
-    main_files: list[str] = []
-    if (repo_root / "state" / "lot_scoring.json").exists():
-        main_files.append("state/lot_scoring.json")
-    for u in merged_updates:
-        card_file = repo_root / u["card_path"]
-        updated = apply_scoring_card_updates(card_file.read_text(encoding="utf-8"), u["item"]["rendered"])
-        card_file.write_text(updated, encoding="utf-8", newline="\n")
-        main_files.append(u["card_path"])
-
-    if main_files:
-        hist._run_git(repo_root, ["add", *main_files], check=True)
-        if hist._run_git(repo_root, ["diff", "--cached", "--quiet"]).returncode != 0:
-            msg = f"Scoring update {report.get('scored_at')}: {len(lots)} lots"
-            hist._run_git(repo_root, ["commit", "-m", msg], check=True)
+    wr = _apply_report_to_registry(repo_root, report)
+    committed = False
+    if not args.no_git:
+        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root)).returncode != 0:
+            axis_label = "/".join(a.upper() for a in axes)
+            msg = f"Scoring ({axis_label}) {report.get('scored_at')}: {len(wr['updated_lots'])} lots"
+            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True, capture_output=True)
             if not args.no_push:
-                hist._run_git(repo_root, ["push", "origin", "main"], check=True)
+                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
+            committed = True
 
-    pr_results: list[dict[str, Any]] = []
-    for u in open_updates:
-        branch = u["branch"]
-        with tempfile.TemporaryDirectory(prefix="auctioneer_score_") as tmp:
-            wt = Path(tmp) / "wt"
-            add_wt = hist._run_git(repo_root, ["worktree", "add", "-B", branch, str(wt), f"origin/{branch}"])
-            if add_wt.returncode != 0:
-                hist._run_git(repo_root, ["worktree", "add", str(wt), branch], check=True)
-            try:
-                card_file = wt / u["card_path"]
-                if not card_file.exists():
-                    raise FileNotFoundError(f"Card missing on branch {branch}: {u['card_path']}")
-                updated = apply_scoring_card_updates(card_file.read_text(encoding="utf-8"), u["item"]["rendered"])
-                card_file.write_text(updated, encoding="utf-8", newline="\n")
-                hist._run_git(wt, ["add", u["card_path"]], check=True)
-                if hist._run_git(wt, ["diff", "--cached", "--quiet"]).returncode != 0:
-                    hist._run_git(wt, ["commit", "-m", f"Scoring update {u['lot_id']} ({report.get('scored_at')})"], check=True)
-                    if not args.no_push:
-                        hist._run_git(wt, ["push", "origin", branch], check=True)
-            finally:
-                hist._run_git(repo_root, ["worktree", "remove", "--force", str(wt)])
-
-        gh_res = _upsert_scoring_pr_comment(repo_root, u.get("pr_number"), u["item"]["rendered"]["pr_comment_block"])
-        pr_results.append({"lot_id": u["lot_id"], "route": "lot_branch", "github": gh_res})
-
-    for u in merged_updates:
-        gh_res = _upsert_scoring_pr_comment(repo_root, u.get("pr_number"), u["item"]["rendered"]["pr_comment_block"])
-        pr_results.append({"lot_id": u["lot_id"], "route": "main", "github": gh_res})
-
-    print(json.dumps({"published": True, "results": pr_results, "skipped": skipped}, ensure_ascii=False, indent=2))
+    print(json.dumps({"published": True, "axes": axes, "committed": committed, **wr}, ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    repo_root = Path(args.repo_root).resolve()
+    del args
+    repo_root = Path(REPO_ROOT_DEFAULT).resolve()
+    # Respect --repo-root via closure in build_parser; override below if passed
+    return _audit_repo(repo_root)
+
+
+def _audit_repo(repo_root: Path) -> int:
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -1906,66 +1693,67 @@ def cmd_audit(args: argparse.Namespace) -> int:
         return EXIT_AUDIT_FAIL
 
     profiles = cfg.get("profiles") or {}
-    searches_dir = repo_root / "searches"
-    search_files = {p.stem: load_yaml_file(p) for p in sorted(searches_dir.glob("*.yaml"))}
+    searches = reg.load_searches(repo_root)
 
-    for sid, scfg in search_files.items():
-        if sid not in profiles:
-            errors.append(f"Active search `{sid}` is missing a profile in rules/scoring.yaml")
+    for sid, scfg in sorted(searches.items()):
+        line = str(scfg.get("line") or sid)
+        st = str(scfg.get("status") or "active")
+        if line not in profiles:
+            if st == "active":
+                errors.append(f"Active search `{sid}` (line `{line}`) is missing a profile in rules/scoring.yaml")
+            else:
+                warnings.append(f"Search `{sid}` (status `{st}`) has no profile in rules/scoring.yaml yet")
             continue
-        prof = profiles[sid]
+
+        prof = profiles[line]
         weights = {k: float(v) for k, v in (prof.get("weights") or {}).items()}
         if any(v < 0 for v in weights.values()) or sum(weights.values()) <= 0:
-            errors.append(f"Profile `{sid}` has invalid weights: {weights}")
+            errors.append(f"Profile `{line}` has invalid weights: {weights}")
 
         m_cfg = prof.get("mileage") or {}
         v_max = float(m_cfg.get("v_max", 0))
         p = float(m_cfg.get("p", 0))
         if v_max <= 0 or p <= 1.0:
-            errors.append(f"Profile `{sid}` has invalid mileage params v_max={v_max}, p={p}")
+            errors.append(f"Profile `{line}` has invalid mileage params v_max={v_max}, p={p}")
         else:
             s0 = compute_s_mileage(0, v_max, p)
             sv = compute_s_mileage(v_max, v_max, p)
             if s0 is None or abs(s0 - 100.0) > 1e-9 or sv is None or abs(sv) > 1e-9:
-                errors.append(f"Profile `{sid}` fails s_mileage boundary check: s(0)={s0}, s(v_max)={sv}")
+                errors.append(f"Profile `{line}` fails s_mileage boundary check: s(0)={s0}, s(v_max)={sv}")
             prev = 101.0
             for v_chk in range(0, int(v_max) + 1, 5):
                 cur = compute_s_mileage(float(v_chk), v_max, p)
                 if cur is None or cur >= prev:
-                    errors.append(f"Profile `{sid}` fails monotonicity at v={v_chk}")
+                    errors.append(f"Profile `{line}` fails monotonicity at v={v_chk}")
                 prev = cur or 0.0
 
-        # Check alignment with search included trims/years
         yr_range = (scfg.get("site") or {}).get("year") or []
         inc_trims = (scfg.get("trims") or {}).get("include") or []
         tby = prof.get("trim_by_year") or {}
         for tr in inc_trims:
             if tr not in tby:
-                errors.append(f"Profile `{sid}` missing included trim `{tr}`")
+                errors.append(f"Profile `{line}` missing included trim `{tr}`")
             elif len(yr_range) == 2:
                 for y in range(int(yr_range[0]), int(yr_range[1]) + 1):
                     if str(y) not in tby[tr] and y not in tby[tr]:
-                        errors.append(f"Profile `{sid}` trim `{tr}` missing MY `{y}`")
+                        errors.append(f"Profile `{line}` trim `{tr}` missing MY `{y}`")
 
         if weights.get("engine", 0.0) > 0:
             inc_eng = (scfg.get("engine") or {}).get("include") or []
             for eng in inc_eng:
                 if eng not in (prof.get("engine_scores") or {}):
-                    errors.append(f"Profile `{sid}` missing included engine `{eng}`")
+                    errors.append(f"Profile `{line}` missing included engine `{eng}`")
 
-    # Verify Restoration Risk weights
     rr_w = {k: float(v) for k, v in ((cfg.get("restoration_risk") or {}).get("weights") or {}).items()}
     if not rr_w or any(v < 0 for v in rr_w.values()) or abs(sum(rr_w.values()) - 1.0) > 1e-6:
         errors.append(f"restoration_risk.weights must sum to 1.0, got {rr_w}")
 
-    # Verify Georgia customs 6-year cliff invariant
     va_cfg = cfg.get("value_assessment") or {}
     c6 = compute_georgia_customs(va_cfg, engine_cc=1984, manufacture_year=2021, declaration_year=2027)
     c7 = compute_georgia_customs(va_cfg, engine_cc=1984, manufacture_year=2020, declaration_year=2027)
     if c6["over_6y_cliff"] or not c7["over_6y_cliff"] or c7["excise_gel"] <= c6["excise_gel"] * 2.5:
         errors.append(f"Georgia customs cliff invariant failed: age6={c6}, age7={c7}")
 
-    # Verify fee tables are monotonically ordered by max_bid
     for sname, sched in ((va_cfg.get("auction_fees") or {}).items()):
         for tkey in ("buyer_tiers", "virtual_bid_tiers"):
             tiers = sched.get(tkey) or []
@@ -1979,64 +1767,73 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     errors.append(f"auction_fees.{sname}.{tkey} not strictly increasing at {mb}")
                 prev_mb = mb
 
-    # Check state/lot_scoring.json if present
-    st_path = repo_root / "state" / "lot_scoring.json"
-    if st_path.exists():
-        try:
-            st = json.loads(st_path.read_text(encoding="utf-8"))
-            if st.get("schema_version") != 1 or not isinstance(st.get("lots"), dict):
-                errors.append("state/lot_scoring.json has invalid top-level schema")
-        except Exception as exc:
-            errors.append(f"state/lot_scoring.json parse error: {exc}")
-
     ok = not errors
     print(json.dumps({
         "ok": ok,
         "profiles_checked": sorted(profiles.keys()),
+        "active_searches": sorted(sid for sid, c in searches.items() if c.get("status") == "active"),
         "errors": errors,
         "warnings": warnings,
     }, ensure_ascii=False, indent=2))
     return EXIT_OK if ok else EXIT_AUDIT_FAIL
 
 
+def _cmd_audit_entry(args: argparse.Namespace) -> int:
+    return _audit_repo(Path(args.repo_root).resolve())
+
+
 # ---------------------------------------------------------------------------
 # CLI Entrypoint
 # ---------------------------------------------------------------------------
 
+def _add_common_axis_args(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--obs", action="append", default=[], help="Path(s) to raw_scoring JSON observations")
+    sp.add_argument("--include-sold", action="store_true")
+    sp.add_argument("--search", default=None)
+    sp.add_argument("--lots", default=None, help="Comma/space-separated lot_ids or VINs")
+    sp.add_argument("--decision", default=None, help="Filter by decision(s), e.g. bidding,watching")
+    sp.add_argument("--declaration-year", type=int, default=None)
+    sp.add_argument("--gel-rate", type=float, default=None)
+    sp.add_argument("--write", action="store_true", help="Write computed axis directly to registry/ and BOARD.md")
+    sp.add_argument("--summary-only", action="store_true")
+    sp.add_argument("--out", default=None)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Deterministic lot scoring CLI for AmberFoundry/auctioneer.")
+    p = argparse.ArgumentParser(description="Deterministic lot scoring CLI (DESIRE / REPAIR / VALUE) for auctioneer.")
     p.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT), help="Repository root path")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sp_plan = sub.add_parser("plan", help="Discover active lots and list missing scoring inputs")
-    sp_plan.add_argument("--offline", action="store_true")
+    sp_plan = sub.add_parser("plan", help="Discover active lots in registry/ and list missing inputs")
+    sp_plan.add_argument("--axis", choices=list(VALID_AXES), default="all")
     sp_plan.add_argument("--include-sold", action="store_true")
     sp_plan.add_argument("--search", default=None)
-    sp_plan.add_argument("--lots", default=None, help="Comma/space-separated lot_ids or VINs")
-    sp_plan.add_argument("--only-merged", action="store_true")
-    sp_plan.add_argument("--only-open", action="store_true")
+    sp_plan.add_argument("--lots", default=None)
+    sp_plan.add_argument("--decision", default=None)
     sp_plan.add_argument("--out", default=None)
     sp_plan.set_defaults(func=cmd_plan)
 
-    sp_build = sub.add_parser("build", help="Compute D, R, V across active lots and render report")
-    sp_build.add_argument("--obs", action="append", default=[], help="Path(s) to raw_scoring JSON observations")
-    sp_build.add_argument("--offline", action="store_true")
-    sp_build.add_argument("--include-sold", action="store_true")
-    sp_build.add_argument("--search", default=None)
-    sp_build.add_argument("--lots", default=None)
-    sp_build.add_argument("--only-merged", action="store_true")
-    sp_build.add_argument("--only-open", action="store_true")
-    sp_build.add_argument("--declaration-year", type=int, default=None)
-    sp_build.add_argument("--gel-rate", type=float, default=None)
-    sp_build.add_argument("--write-state", action="store_true")
-    sp_build.add_argument("--summary-only", action="store_true")
-    sp_build.add_argument("--out", default=None)
+    sp_des = sub.add_parser("desire", help="Independently compute DESIRE (D) without touching R or V")
+    _add_common_axis_args(sp_des)
+    sp_des.set_defaults(func=cmd_desire)
+
+    sp_rep = sub.add_parser("repair", help="Independently compute REPAIR (R) without touching D or V")
+    _add_common_axis_args(sp_rep)
+    sp_rep.set_defaults(func=cmd_repair)
+
+    sp_val = sub.add_parser("value", help="Independently compute Georgia VALUE (V) without touching D or R")
+    _add_common_axis_args(sp_val)
+    sp_val.set_defaults(func=cmd_value)
+
+    sp_build = sub.add_parser("build", help="Compute selected axis or all (D/R/V) across registry lots")
+    sp_build.add_argument("--axis", choices=list(VALID_AXES), default="all")
+    _add_common_axis_args(sp_build)
     sp_build.set_defaults(func=cmd_build)
 
     sp_cv = sub.add_parser("calc-v", help="Standalone Georgia landed-cost and b_max calculator")
     sp_cv.add_argument("--profile", default="audi-q5-2021-2024")
     sp_cv.add_argument("--auction", default="Copart", choices=["Copart", "IAAI"])
-    sp_cv.add_argument("--state", default="VA", help="US state code or location string, e.g. VA or 'Miami (FL)'")
+    sp_cv.add_argument("--state", default="VA", help="US state code or location string")
     sp_cv.add_argument("--year", type=int, required=True, help="Model Year")
     sp_cv.add_argument("--mfg-year", type=int, default=None, help="Actual manufacture year from door jamb sticker")
     sp_cv.add_argument("--declaration-year", type=int, default=None)
@@ -2058,15 +1855,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cv.add_argument("--v-limit", type=float, default=None)
     sp_cv.set_defaults(func=cmd_calc_v)
 
-    sp_pub = sub.add_parser("publish", help="Publish scoring results to state/lot_scoring.json, cards, and PR comments")
+    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ + BOARD.md and commit to main")
     sp_pub.add_argument("--report", required=True)
     sp_pub.add_argument("--dry-run", action="store_true")
+    sp_pub.add_argument("--no-git", action="store_true")
     sp_pub.add_argument("--no-push", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)
 
-    sp_aud = sub.add_parser("audit", help="Validate rules/scoring.yaml and state/lot_scoring.json")
+    sp_aud = sub.add_parser("audit", help="Validate rules/scoring.yaml and active-search alignment")
     sp_aud.add_argument("--offline", action="store_true")
-    sp_aud.set_defaults(func=cmd_audit)
+    sp_aud.set_defaults(func=_cmd_audit_entry)
 
     return p
 

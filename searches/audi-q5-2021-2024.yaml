@@ -3,6 +3,8 @@
 # Правила модели: rules/audi-q5-2021-2024.yaml (пояснения: rules/audi-q5-2021-2024.md)
 
 id: audi-q5-2021-2024
+line: audi-q5-2021-2024
+status: active
 model_rules: rules/audi-q5-2021-2024.yaml
 
 # Фильтры сайта (bid.cars). Привод не фильтруем: у всех Q5 этих лет quattro

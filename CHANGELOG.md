@@ -5,19 +5,28 @@
 ## Границы журнала
 
 **Что добавлять:**
-- изменения методик и регламентов (`AGENTS.md`, `MONITORING.md`, `HISTORY.md`, `SCORING.md`);
+- изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
 - добавление/изменение поисков и правил отбора (`searches/`, `rules/`);
 - изменения инструментов автоматизации, экстракторов, шаблонов, JSON-схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
 
 **Чего НЕ добавлять никогда:**
 - плановые снапшоты выдачи (`snapshots/`);
-- обновления кэша фактов лотов (`state/lot_facts.json`);
-- карточки лотов (`registry/`), открытия/комментарии/мержи/закрытия PR по лотам;
+- обновления `registry/`, `BOARD.md`, `state/excluded_lots.json` и `state/source_metrics.json`;
+- решения владельца по лотам;
 - косметические правки и опечатки, не меняющие правила или поведение инструментов.
 
-Запись добавляется в `CHANGELOG.md` прямо в `main` (вместе с изменением, без PR — см. [AGENTS.md](AGENTS.md)).
+Запись добавляется в `CHANGELOG.md` прямо в `main` (см. [AGENTS.md](AGENTS.md)).
 
 ---
+
+## 2026-12-24 (UTC)
+
+- **Переход от «1 лот = 1 PR» к SSOT-реестру `registry/vehicles/` + `registry/lots/` и `BOARD.md`, жизненный цикл поисков и разделение осей `D`/`R`/`V`:**
+  - **Управление поисками (гипотезами):** добавлен регламент [`SEARCH.md`](SEARCH.md) и поле `status` (`draft | active | suspended | retired`) + `line` в `searches/*.yaml`; изменение критериев и приостановка поиска работают динамически поверх реестра без удаления карточек и без поломки аудита исторических снапшотов.
+  - **Чистая 3NF-модель SSOT в `main`:** упразднены ветки `lot/*`, PR на лоты, `git worktree` и дублирующие `state/lot_facts.json`, `state/lot_history.json`, `state/lot_scoring.json`. Единый источник правды — статичные паспорта автомобилей `registry/vehicles/<line>/<VIN>.md` (без статусов решения) и самостоятельные карточки лотов `registry/lots/<line>/<lot_id>.md` (связь по `vin`), а [`BOARD.md`](BOARD.md) генерируется автоматически. В `state/` остались только `state/source_metrics.json` и кэш отсеянных лотов `state/excluded_lots.json`.
+  - **Модель статусов лота:** разделены `decision` владельца (`new | watching | bidding | rejected` с картой переходов) и `auction_state` (публичные `upcoming | live | pending_result | not_sold | sold | disappeared` + защищённые от затирания участнические `counteroffer | refused | won` при `decision: bidding`).
+  - **Документация и независимые оси оценки:** `MONITORING.md` переименован в [`MONITOR.md`](MONITOR.md); `SCORING.md` разделён на три независимых документа [`DESIRE.md`](DESIRE.md), [`REPAIR.md`](REPAIR.md) и [`VALUE.md`](VALUE.md); обновлены [`AGENTS.md`](AGENTS.md), [`HISTORY.md`](HISTORY.md), [`README.md`](README.md) и шаблоны `templates/`.
+  - **CLI и тесты:** добавлен сериализатор `dump_yaml` в [`tools/mini_yaml.py`](tools/mini_yaml.py) и ядро реестра [`tools/registry.py`](tools/registry.py) (`list-searches`, `board`, `decide`, `reconcile`, `audit`); переведены [`tools/monitor.py`](tools/monitor.py), [`tools/history.py`](tools/history.py) и [`tools/scoring.py`](tools/scoring.py) (с независимыми командами `desire`, `repair`, `value` / `--axis`) на работу с `registry/` в `main`; мигрированы все 113 автомобилей и 113 лотов из веток `origin/lot/*`; обновлены и расширены автотесты (`tests/test_registry.py`, `test_monitor.py`, `test_history.py`, `test_scoring.py`).
 
 ## 2026-12-23 (UTC)
 

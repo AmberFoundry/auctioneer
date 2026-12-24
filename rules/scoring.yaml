@@ -1,5 +1,5 @@
-# Машиночитаемая конфигурация скоринга (source of truth для tools/scoring.py).
-# Методика, обоснования и контрольные примеры: SCORING.md
+# Машиночитаемая конфигурация скоринга (общая инфраструктура для tools/scoring.py).
+# Независимые методики осей: DESIRE.md (D), REPAIR.md (R), VALUE.md (V)
 
 schema_version: 1
 
