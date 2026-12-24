@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T23:26:00Z",
+  "updated_at": "2026-12-24T22:35:40Z",
   "sources": {
     "bid_rider": {
-      "data_found": 68,
+      "data_found": 203,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 94,
-      "matches_resolved": 94,
+      "field_observations": 178,
+      "matches_resolved": 163,
       "outliers": 0,
       "conflicts": 10,
       "guard_triggers": 0
@@ -27,40 +27,40 @@
       "guard_triggers": 0
     },
     "bidcars": {
-      "data_found": 7,
+      "data_found": 19,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 17,
       "other_unavailable": 0,
-      "field_observations": 23,
-      "matches_resolved": 23,
+      "field_observations": 32,
+      "matches_resolved": 32,
       "outliers": 0,
-      "conflicts": 0,
+      "conflicts": 7,
       "guard_triggers": 0
     },
     "finalbid": {
-      "data_found": 68,
+      "data_found": 203,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 208,
-      "matches_resolved": 208,
+      "field_observations": 559,
+      "matches_resolved": 559,
       "outliers": 0,
-      "conflicts": 11,
+      "conflicts": 26,
       "guard_triggers": 0
     },
     "vinscan": {
-      "data_found": 69,
+      "data_found": 204,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 150,
-      "matches_resolved": 150,
+      "field_observations": 498,
+      "matches_resolved": 498,
       "outliers": 0,
-      "conflicts": 11,
-      "guard_triggers": 20
+      "conflicts": 26,
+      "guard_triggers": 47
     },
     "lesniewski": {
       "data_found": 0,
@@ -87,15 +87,15 @@
       "guard_triggers": 0
     },
     "iaai": {
-      "data_found": 28,
+      "data_found": 70,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 40,
-      "matches_resolved": 40,
+      "field_observations": 91,
+      "matches_resolved": 91,
       "outliers": 0,
-      "conflicts": 0,
+      "conflicts": 5,
       "guard_triggers": 0
     }
   }
