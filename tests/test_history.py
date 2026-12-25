@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -272,6 +273,12 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
         td = Path(tempfile.mkdtemp(prefix="auctioneer_hist_test_"))
         shutil.copytree(REPO_ROOT / "rules", td / "rules")
         shutil.copytree(REPO_ROOT / "searches", td / "searches")
+        for sf in (td / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
         (td / "state").mkdir()
 
         import registry as reg  # noqa: WPS433
@@ -385,6 +392,31 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             plan3_path = td / "plan3.json"
             self.assertEqual(history.main(["--repo-root", str(td), "plan", "--lots", "0-41966163", "--out", str(plan3_path)]), 0)
             self.assertEqual(json.loads(plan3_path.read_text(encoding="utf-8"))["selected_count"], 1)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_plan_skips_new_lots_of_suspended_search_but_keeps_watching(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        try:
+            q3_sf = td / "searches" / "audi-q3-2021-2024.yaml"
+            q3_sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: suspended", q3_sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
+            plan_path = td / "plan_susp.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan_path)]), 0)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual([x["lot_id"] for x in plan["selected_lots"]], ["1-75017176"])
+
+            # Promoting the Q3 lot to watching makes it tracked even while search is suspended
+            self.assertEqual(reg.main(["--repo-root", str(td), "decide", "--lot", "0-41966163", "--decision", "watching"]), 0)
+            plan2_path = td / "plan_susp_watch.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan2_path)]), 0)
+            plan2 = json.loads(plan2_path.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(x["lot_id"] for x in plan2["selected_lots"]), ["0-41966163", "1-75017176"])
         finally:
             shutil.rmtree(td, ignore_errors=True)
 

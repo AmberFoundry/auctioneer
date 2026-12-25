@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-24T23:08:00Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-25T06:10:27Z`.
 > Всего автомобилей (VIN): **130** | Лотов: **130** | В торгах (`bidding`): **0** | В наблюдении (`watching`): **1** | Выиграно (`won`): **0** | Отклонено (`rejected`): **0** | Продано (`sold`): **46**.
 
 ---
@@ -9,7 +9,7 @@
 
 | Поиск | Статус | Линейка | `bidding` | `watching` | Новых (`new`) | Примечание |
 |---|---|---|---:|---:|---:|---|
-| [`audi-q3-2021-2024`](searches/audi-q3-2021-2024.yaml) | `active` | `audi-q3-2021-2024` | 0 | 0 | 27 | — |
+| [`audi-q3-2021-2024`](searches/audi-q3-2021-2024.yaml) | `suspended` | `audi-q3-2021-2024` | 0 | 0 | 0 | Совет посредника: 1. Сложно продать на рынке Грузии, невысокая ликвидность. 2. Компромисс: при более низкой цене восстановления понесём убытки при продаже — продать «в ноль» не выйдет, придётся продать с дисконтом; по словам посредника, Tiguan/Q5 сильно выигрывают при продаже. |
 | [`audi-q5-2021-2024`](searches/audi-q5-2021-2024.yaml) | `active` | `audi-q5-2021-2024` | 0 | 1 | 37 | — |
 | [`vw-tiguan-2022-2024`](searches/vw-tiguan-2022-2024.yaml) | `active` | `vw-tiguan-2022-2024` | 0 | 0 | 19 | — |
 
@@ -24,38 +24,6 @@ _Активных лотов в торгах нет._
 | [`0-46141803`](registry/lots/audi-q5-2021-2024/0-46141803.md) | [`166632`](registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md) | 2023 Q5 Premium Plus 45 TFSI | 33k | **95.2** | `R=12.5` | all-in $25,428 (+9.8%) / b15 $14,650 | `upcoming` | Bid $0 / Res $16,125 / BN $16,125 | `2026-12-29T17:30:00Z` | — |
 
 ## 4. Новые (`decision: new`, активные поиски)
-
-### `audi-q3-2021-2024` (27 лотов)
-
-| Лот | VIN | Авто | `mi` | `D` | Статус | Ставка / Резерв / BN | Торги (GMT) | Сигналы |
-|---|---|---|---:|---:|---|---|---|---|
-| [`0-46604608`](registry/lots/audi-q3-2021-2024/0-46604608.md) | [`201486`](registry/vehicles/audi-q3-2021-2024/WA1EECF39R1201486.md) | 2024 Premium Plus 45 TFSI | 7k | **100.0** | `upcoming` | Bid $0 / Res $12,750 / BN $12,750 | `2026-12-29T15:30:00Z` | — |
-| [`0-46616640`](registry/lots/audi-q3-2021-2024/0-46616640.md) | [`074535`](registry/vehicles/audi-q3-2021-2024/WA1EECF36R1074535.md) | 2024 Premium Plus 45 TFSI | 18k | **99.5** | `pending_result` | Bid $11,600 | `2026-12-24 17:30` | — |
-| [`1-78413626`](registry/lots/audi-q3-2021-2024/1-78413626.md) | [`104744`](registry/vehicles/audi-q3-2021-2024/WA1EECF36P1104744.md) | 2023 Premium Plus 45 TFSI | 27k | **97.9** | `upcoming` | Bid $0 / Res $10,800 | `2026-12-28 15:00` | — |
-| [`0-46697474`](registry/lots/audi-q3-2021-2024/0-46697474.md) | [`089439`](registry/vehicles/audi-q3-2021-2024/WA1EECF31P1089439.md) | 2023 Premium Plus 45 TFSI | 34k | **96.3** | `upcoming` | Bid $5,900 / Res $9,000 | `2026-12-29T14:30:00Z` | srs:--- |
-| [`1-80665426`](registry/lots/audi-q3-2021-2024/1-80665426.md) | [`038597`](registry/vehicles/audi-q3-2021-2024/WA1EECF36P1038597.md) | 2023 Premium Plus 45 TFSI | 34k | **96.3** | `upcoming` | Bid $0 | `2026-12-28 18:00` | — |
-| [`0-46666609`](registry/lots/audi-q3-2021-2024/0-46666609.md) | [`123960`](registry/vehicles/audi-q3-2021-2024/WA1EECF31N1123960.md) | 2022 Premium Plus 45 TFSI | 35k | **95.1** | `upcoming` | Bid $0 | `2026-12-30T14:30:00Z` | — |
-| [`0-45844469`](registry/lots/audi-q3-2021-2024/0-45844469.md) | [`012985`](registry/vehicles/audi-q3-2021-2024/WA1EECF31M1012985.md) | 2021 Premium Plus 45 TFSI | 37k | **93.1** | `upcoming` | Bid $25 / Res $8,200 / BN $8,200 | `2026-12-29T14:30:00Z` | check_2020_mfg |
-| [`0-46620641`](registry/lots/audi-q3-2021-2024/0-46620641.md) | [`028552`](registry/vehicles/audi-q3-2021-2024/WA1EECF34N1028552.md) | 2022 Premium Plus 45 TFSI | 41k | **92.9** | `pending_result` | Bid $7,600 | `2026-12-24T14:30:00Z` | — |
-| [`0-46718613`](registry/lots/audi-q3-2021-2024/0-46718613.md) | [`203174`](registry/vehicles/audi-q3-2021-2024/WA1DECF36R1203174.md) | 2024 Premium 45 TFSI | 12k | **90.9** | `upcoming` | Bid $0 / Res $12,200 / BN $12,200 | `2026-12-30T16:30:00Z` | — |
-| [`1-65464556`](registry/lots/audi-q3-2021-2024/1-65464556.md) | [`139951`](registry/vehicles/audi-q3-2021-2024/WA1DECF31R1139951.md) | 2024 Premium 45 TFSI | 13k | **90.8** | `upcoming` | Bid $0 / BN $11,800 | `2026-12-29 18:00` | — |
-| [`0-46180456`](registry/lots/audi-q3-2021-2024/0-46180456.md) | [`063932`](registry/vehicles/audi-q3-2021-2024/WA1DECF30R1063932.md) | 2024 Premium 45 TFSI | 21k | **90.2** | `upcoming` | Bid $0 / Res $13,600 | `2026-12-30T17:30:00Z` | — |
-| [`0-46030941`](registry/lots/audi-q3-2021-2024/0-46030941.md) | [`035380`](registry/vehicles/audi-q3-2021-2024/WA1EECF33N1035380.md) | 2022 Premium Plus 45 TFSI | 47k | **90.0** | `upcoming` | Bid $0 / Res $10,175 / BN $10,175 | `2026-12-28T15:30:00Z` | — |
-| [`0-46366720`](registry/lots/audi-q3-2021-2024/0-46366720.md) | [`147142`](registry/vehicles/audi-q3-2021-2024/WA1EECF3XN1147142.md) | 2022 Premium Plus 45 TFSI | 47k | **90.0** | `upcoming` | Bid $25 | `2026-12-28T14:30:00Z` | — |
-| [`1-75923346`](registry/lots/audi-q3-2021-2024/1-75923346.md) | [`057420`](registry/vehicles/audi-q3-2021-2024/WA1EECF30N1057420.md) | 2022 Premium Plus 45 TFSI | 49k | **88.9** | `pending_result` | Bid $2,050 / Res $9,001 | `2026-12-24 18:00` | — |
-| [`1-72261966`](registry/lots/audi-q3-2021-2024/1-72261966.md) | [`075749`](registry/vehicles/audi-q3-2021-2024/WA1DECF33R1075749.md) | 2024 Premium 45 TFSI | 34k | **87.7** | `upcoming` | Bid $0 / BN $11,500 | `2026-12-30 15:00` | — |
-| [`0-46593745`](registry/lots/audi-q3-2021-2024/0-46593745.md) | [`090570`](registry/vehicles/audi-q3-2021-2024/WA1EECF38N1090570.md) | 2022 Premium Plus 45 TFSI | 51k | **87.6** | `upcoming` | Bid $0 / Res $4,800 | `2026-12-28T15:30:00Z` | — |
-| [`1-80930476`](registry/lots/audi-q3-2021-2024/1-80930476.md) | [`140804`](registry/vehicles/audi-q3-2021-2024/WA1BUCF30M1140804.md) | 2021 Premium Plus 40 TFSI | 33k | **87.3** | `upcoming` | Bid $0 / Res $12,512 | `2026-12-28 15:00` | no_export; check_2020_mfg |
-| [`0-46627527`](registry/lots/audi-q3-2021-2024/0-46627527.md) | [`031871`](registry/vehicles/audi-q3-2021-2024/WA1EECF32N1031871.md) | 2022 Premium Plus 45 TFSI | 55k | **84.8** | `pending_result` | Bid $8,300 | `2026-12-24T15:30:00Z` | — |
-| [`1-54490396`](registry/lots/audi-q3-2021-2024/1-54490396.md) | [`043267`](registry/vehicles/audi-q3-2021-2024/WA1EECF33N1043267.md) | 2022 Premium Plus 45 TFSI | 59k | **81.6** | `pending_result` | Bid $2,450 / Res $7,600 | `2026-12-23 18:00` | — |
-| [`0-46643285`](registry/lots/audi-q3-2021-2024/0-46643285.md) | [`032721`](registry/vehicles/audi-q3-2021-2024/WA1DECF35N1032721.md) | 2022 Premium 45 TFSI | 21k | **81.2** | `upcoming` | Bid $25 / Res $9,400 | `2026-12-29T15:30:00Z` | — |
-| [`0-46197309`](registry/lots/audi-q3-2021-2024/0-46197309.md) | [`081650`](registry/vehicles/audi-q3-2021-2024/WA1DECF33R1081650.md) | 2024 Premium 45 TFSI | 53k | **78.6** | `upcoming` | Bid $0 / Res $7,800 | `2026-12-31T15:30:00Z` | srs:--- |
-| [`1-76259076`](registry/lots/audi-q3-2021-2024/1-76259076.md) | [`140355`](registry/vehicles/audi-q3-2021-2024/WA1DECF35P1140355.md) | 2023 Premium 45 TFSI | 47k | **77.9** | `upcoming` | Bid $0 / BN $10,999 | `2026-12-29 18:00` | — |
-| [`0-46771796`](registry/lots/audi-q3-2021-2024/0-46771796.md) | [`021918`](registry/vehicles/audi-q3-2021-2024/WA1DECF34M1021918.md) | 2021 Premium 45 TFSI | 14k | **77.3** | `pending_result` | Bid $9,300 | `2026-12-24T14:30:00Z` | check_2020_mfg |
-| [`0-46395195`](registry/lots/audi-q3-2021-2024/0-46395195.md) | [`026629`](registry/vehicles/audi-q3-2021-2024/WA1DECF35P1026629.md) | 2023 Premium 45 TFSI | 51k | **75.5** | `upcoming` | Bid $0 / Res $7,850 / BN $7,850 | `2026-12-30T14:30:00Z` | — |
-| [`0-46605503`](registry/lots/audi-q3-2021-2024/0-46605503.md) | [`005033`](registry/vehicles/audi-q3-2021-2024/WA1AUCF36N1005033.md) | 2022 Premium 40 TFSI | 44k | **67.9** | `upcoming` | Bid $0 | `2026-12-28T14:30:00Z` | — |
-| [`0-41966163`](registry/lots/audi-q3-2021-2024/0-41966163.md) | [`127887`](registry/vehicles/audi-q3-2021-2024/WA1DECF31M1127887.md) | 2021 Premium 45 TFSI | 52k | **65.8** | `upcoming` | Bid $25 / Res $9,275 / BN $9,275 | `2026-12-31T14:30:00Z` | check_2020_mfg |
-| [`0-46543770`](registry/lots/audi-q3-2021-2024/0-46543770.md) | [`021745`](registry/vehicles/audi-q3-2021-2024/WA1DECF3XM1021745.md) | 2021 Premium 45 TFSI | 71k | **47.8** | `upcoming` | Bid $0 / Res $6,800 | `2026-12-30T14:30:00Z` | check_2020_mfg; srs:--- |
 
 ### `audi-q5-2021-2024` (37 лотов)
 
@@ -123,6 +91,7 @@ _Активных лотов в торгах нет._
 | [`0-46263868`](registry/lots/vw-tiguan-2022-2024/0-46263868.md) | [`153980`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX1NM153980.md) | 2022 SE R-Line Black 2.0 TSI | 68k | **58.2** | `pending_result` | Bid $5,600 | `2026-12-24T14:30:00Z` | — |
 | [`1-65569566`](registry/lots/vw-tiguan-2022-2024/1-65569566.md) | [`019897`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX2NM019897.md) | 2022 SE R-Line Black 2.0 TSI | 74k | **48.5** | `upcoming` | Bid $0 | `2026-12-28 18:00` | srs:--- |
 
+_Скрыто из «Новых»: исчезли из выдачи до разбора — `0`, вне текущих критериев / приостановленных поисков — `27`._
 
 ## 6. Завершённые и архив
 

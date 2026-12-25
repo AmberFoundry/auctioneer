@@ -19,6 +19,11 @@
 
 ---
 
+## 2026-12-25 (UTC)
+
+- **Приостановка поиска `audi-q3-2021-2024` (`status: suspended`):** в [`searches/audi-q3-2021-2024.yaml`](searches/audi-q3-2021-2024.yaml) поиск переведён в `suspended` по решению владельца (совет посредника: невысокая ликвидность Q3 на рынке Грузии и риск продажи с дисконтом против более ликвидных Tiguan/Q5); пересобран [`BOARD.md`](BOARD.md), карточки, правила и снапшоты Q3 сохранены в архиве.
+- **Герметичность фикстур автотестов (`tests/`):** временные копии `searches/*.yaml` в [`tests/test_history.py`](tests/test_history.py), [`tests/test_monitor.py`](tests/test_monitor.py), [`tests/test_registry.py`](tests/test_registry.py) и [`tests/test_scoring.py`](tests/test_scoring.py) теперь принудительно нормализуются к `status: active`, чтобы приостановка реальных поисков не ломала юнит-тесты; добавлен тест `test_plan_skips_new_lots_of_suspended_search_but_keeps_watching`.
+
 ## 2026-12-24 (UTC)
 
 - **Переход от «1 лот = 1 PR» к SSOT-реестру `registry/vehicles/` + `registry/lots/` и `BOARD.md`, жизненный цикл поисков и разделение осей `D`/`R`/`V`:**

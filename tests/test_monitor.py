@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -143,6 +144,12 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-test-"))
         for sub in ("rules", "searches", "templates"):
             shutil.copytree(REPO_ROOT / sub, self.tmp / sub)
+        for sf in (self.tmp / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
         (self.tmp / "snapshots" / "audi-q5-2021-2024").mkdir(parents=True)
         prev_csv = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
         prev_csv.write_text(

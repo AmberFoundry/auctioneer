@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -64,6 +65,12 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-reg-test-"))
         shutil.copytree(REPO_ROOT / "rules", self.tmp / "rules")
         shutil.copytree(REPO_ROOT / "searches", self.tmp / "searches")
+        for sf in (self.tmp / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
 
         # Seed one vehicle + two lots (testing relist, decision transitions, participant states, criteria narrowing)
         self.v_q5 = {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -247,6 +248,12 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             root.mkdir()
             shutil.copytree(REPO_ROOT / "rules", root / "rules")
             shutil.copytree(REPO_ROOT / "searches", root / "searches")
+            for sf in (root / "searches").glob("*.yaml"):
+                sf.write_text(
+                    re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                    newline="\n",
+                )
 
             v = {
                 "schema_version": 2, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
