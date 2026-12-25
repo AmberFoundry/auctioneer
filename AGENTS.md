@@ -22,11 +22,11 @@
 
 ## Границы полномочий: `decision` vs `auction_state`
 
-- **`decision`** (`new | watching | bidding | rejected`) — решение владельца по лоту. **Меняет только владелец** (или агент по прямому указанию владельца через `tools/registry.py decide`). Агенты мониторинга, истории и скоринга **никогда не перезаписывают `decision`** самовольно.
+- **`decision`** (`new | watching | bidding | rejected`) — решение владельца по лоту. **Меняет только владелец** (или агент по прямому указанию владельца через `tools/registry.py decide`; карта переходов и команды-рецепты — в [LOTS.md](LOTS.md)). Агенты мониторинга, истории и скоринга **никогда не перезаписывают `decision`** самовольно.
 - **`auction_state`** разделён на два уровня:
   - *публичные* (`upcoming | live | pending_result | not_sold | sold | disappeared`) — обновляются агентами и CLI по фактам площадок;
   - *участнические* (`counteroffer | refused | won`, только при `decision: bidding`) — фиксируются **только со слов владельца**. Агенты `HISTORY` / `MONITOR` **никогда не затирают** `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold` / `pending_result` / `not_sold`) в рамках того же раунда.
-- Не трогай `rules/`, `searches/`, `AGENTS.md`, `SEARCH.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md` без прямого указания владельца.
+- Не трогай `rules/`, `searches/`, `AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md` без прямого указания владельца.
 
 ## Как коммитить в `main`
 
@@ -39,7 +39,7 @@
 
 При любом значимом системном изменении в `main` добавляй короткую запись в [CHANGELOG.md](CHANGELOG.md) (в том же коммите, дата в UTC, новые записи сверху).
 
-- **Добавлять:** изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`), поисков и правил (`searches/`, `rules/`), инструментов, шаблонов, схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
+- **Добавлять:** изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`), поисков и правил (`searches/`, `rules/`), инструментов, шаблонов, схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
 - **НЕ добавлять никогда:** плановые снапшоты (`snapshots/`), обновления `registry/`, `BOARD.md`, `state/excluded_lots.json` и `state/source_metrics.json`, решения владельца по лотам, мелкие опечатки без изменения правил или поведения.
 
 ## Коротко

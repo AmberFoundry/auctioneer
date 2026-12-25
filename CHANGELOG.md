@@ -5,7 +5,7 @@
 ## Границы журнала
 
 **Что добавлять:**
-- изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
+- изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
 - добавление/изменение поисков и правил отбора (`searches/`, `rules/`);
 - изменения инструментов автоматизации, экстракторов, шаблонов, JSON-схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
 
@@ -21,6 +21,7 @@
 
 ## 2026-12-25 (UTC)
 
+- **Регламент перевода лотов между состояниями ([`LOTS.md`](LOTS.md)):** добавлена отдельная инструкция для агентов по жизненному циклу лота (`decision`, `auction_state`, карта переходов `ALLOWED_DECISION_TRANSITIONS`, инвариант участнических статусов `counteroffer`/`refused`/`won` при `decision: bidding`, справочник флагов `tools/registry.py decide` и команды-рецепты); добавлены ссылки в [`AGENTS.md`](AGENTS.md) и [`README.md`](README.md).
 - **Приостановка поиска `audi-q3-2021-2024` (`status: suspended`):** в [`searches/audi-q3-2021-2024.yaml`](searches/audi-q3-2021-2024.yaml) поиск переведён в `suspended` по решению владельца (совет посредника: невысокая ликвидность Q3 на рынке Грузии и риск продажи с дисконтом против более ликвидных Tiguan/Q5); пересобран [`BOARD.md`](BOARD.md), карточки, правила и снапшоты Q3 сохранены в архиве.
 - **Герметичность фикстур автотестов (`tests/`):** временные копии `searches/*.yaml` в [`tests/test_history.py`](tests/test_history.py), [`tests/test_monitor.py`](tests/test_monitor.py), [`tests/test_registry.py`](tests/test_registry.py) и [`tests/test_scoring.py`](tests/test_scoring.py) теперь принудительно нормализуются к `status: active`, чтобы приостановка реальных поисков не ломала юнит-тесты; добавлен тест `test_plan_skips_new_lots_of_suspended_search_but_keeps_watching`.
 
