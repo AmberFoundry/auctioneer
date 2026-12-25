@@ -47,6 +47,18 @@ const noData = (v) => v == null || v === '---' ? 'нет данных' : v;
 const card = (title, ...kids) => h('section', {class: 'card'}, h('h2', null, title), ...kids);
 const pill = (kind, names, v, title) => h('span', {class: `pill ${kind}-${v}`, title}, names[v] || v);
 const facts = (rows) => h('dl', null, rows.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
+// Заголовок таблицы: подпись в первой колонке, номер во второй; номер вместе с иконкой копируется по нажатию
+function copyHead(label, value) {
+  const num = h('span', null, value), icon = h('i', {class: 'copy-icon', 'aria-hidden': 'true'}), said = h('span', {class: 'sr', role: 'status'});
+  let timer;
+  const copy = async () => {
+    clearTimeout(timer);
+    try { await navigator.clipboard.writeText(value); icon.classList.add('done'); said.textContent = 'Скопировано'; }
+    catch { getSelection().selectAllChildren(num); said.textContent = 'Не удалось скопировать, номер выделен'; } // останется скопировать вручную
+    timer = setTimeout(() => { icon.classList.remove('done'); said.textContent = ''; }, 1500);
+  };
+  return h('div', {class: 'copy-head'}, h('h2', null, label), h('div', null, h('button', {type: 'button', class: 'copy', title: 'Скопировать', 'aria-label': `Скопировать ${label} ${value}`, onclick: copy}, num, icon), said));
+}
 const list = (items) => h('ul', null, items.map((x) => h('li', null, x)));
 const asText = (x) => typeof x === 'string' ? text(x) : JSON.stringify(x);
 const table = (head, rows) => h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, head.map(([t, c]) => h('th', {class: c}, t)))), h('tbody', null, rows)));
@@ -122,9 +134,9 @@ function render(data) {
     h('section', {class: 'kpis', 'aria-label': 'Цены и оценки'}, price('торги, GMT', when(auctionAt(lot))), price('ставка', usd(e.current_bid_usd)), price('резерв продавца', usd(e.seller_reserve_usd)), price('Buy Now', usd(e.buy_now_usd)), price('D, больше лучше', range(lot.desire, 'd')), price('R, меньше лучше', range(lot.repair, 'r'))),
     decisionCard(data, lot, render),
     h('div', {class: 'two'},
-      card(`Лот ${lot.lot_id}`, facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],
+      h('section', {class: 'card'}, copyHead('Лот', lot.lot_id), facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],
         ['Последний известный резерв', last?.amount_usd != null ? `${usd(last.amount_usd)}, ${day(last.observed_at)}` : '—'], ['Тип продажи', text(e.sale_type)], ['Продавец', `${text(L.seller)}${L.seller_status ? ` (${SELLER[L.seller_status] || L.seller_status})` : ''}`], ['Документ', text(L.sale_doc)], ['Экспорт', L.export_ok == null ? '—' : L.export_ok ? 'разрешён' : 'запрещён'], ['Место', text(L.location)], ['В выдаче', `${when(lot.first_seen_at)} – ${when(lot.last_seen_at)}`]])),
-      card('Автомобиль', facts([['VIN', lot.vin], ['Модельный год', text(car.year)], ['Год выпуска', car.manufacture_year ?? 'не подтверждён'], ['Комплектация', trimName(car)], ['Двигатель', text(car.engine)], ['Кузов и привод', `${text(car.body)}, ${text(car.drive)}`], ['Подтверждённые пакеты', (car.confirmed_packages || []).join(', ') || '—'], ['Заводская наклейка', text(car.window_sticker_source)]]))),
+      h('section', {class: 'card'}, copyHead('VIN', lot.vin), facts([['Модельный год', text(car.year)], ['Год выпуска', car.manufacture_year ?? 'не подтверждён'], ['Комплектация', trimName(car)], ['Двигатель', text(car.engine)], ['Кузов и привод', `${text(car.body)}, ${text(car.drive)}`], ['Подтверждённые пакеты', (car.confirmed_packages || []).join(', ') || '—'], ['Заводская наклейка', text(car.window_sticker_source)]]))),
     historyCard(lot, car), desireCard(lot), repairCard(lot), valueCard(lot),
     lot.open_questions?.length > 0 && card('Открытые вопросы', list(lot.open_questions.map(asText))),
     lot.notes && card('Заметки', h('p', {class: 'note'}, lot.notes)),

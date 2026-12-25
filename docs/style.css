@@ -92,7 +92,18 @@ details p{margin-top:8px}
 .note{font-size:13px;margin-top:10px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
 dl{margin-top:12px;font-size:13px}
-dl div{display:grid;grid-template-columns:minmax(110px,38%) 1fr;gap:12px;padding:7px 0;border-top:1px solid var(--line)}
+dl div,.copy-head{display:grid;grid-template-columns:minmax(110px,38%) minmax(0,1fr);gap:12px}
+dl div{padding:7px 0;border-top:1px solid var(--line)}
+.copy-head{align-items:baseline}
+.copy{display:inline-flex;align-items:center;gap:8px;border:0;border-radius:4px;padding:0;background:none;font-size:17px;font-weight:600;line-height:1.3;text-align:left;user-select:text}
+.copy-icon{flex:none;width:16px;height:16px;background:var(--muted);mask:url(icons/copy.svg) center/contain no-repeat;-webkit-mask:url(icons/copy.svg) center/contain no-repeat}
+.copy>span{min-width:0;overflow-wrap:anywhere}
+/* VIN целиком помещается и в узкой таблице */
+.two>.card{container-type:inline-size}
+@container (max-width:345px){.copy,.copy-head h2{font-size:15px}}
+.copy:hover .copy-icon{background:var(--fg)}
+.copy .copy-icon.done{background:var(--ok);mask-image:url(icons/check.svg);-webkit-mask-image:url(icons/check.svg)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 dt{color:var(--muted)}
 dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .bars{display:grid;grid-template-columns:auto 1fr auto auto;gap:9px 12px;align-items:center;margin-top:14px;font-size:13px}
