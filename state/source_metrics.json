@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-24T22:52:00Z",
+  "updated_at": "2026-12-24T23:08:00Z",
   "sources": {
     "bid_rider": {
-      "data_found": 237,
+      "data_found": 270,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 229,
-      "matches_resolved": 214,
+      "field_observations": 274,
+      "matches_resolved": 259,
       "outliers": 0,
-      "conflicts": 11,
+      "conflicts": 13,
       "guard_triggers": 0
     },
     "copart": {
@@ -39,28 +39,28 @@
       "guard_triggers": 0
     },
     "finalbid": {
-      "data_found": 237,
-      "no_records": 0,
+      "data_found": 269,
+      "no_records": 1,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 670,
-      "matches_resolved": 670,
+      "field_observations": 787,
+      "matches_resolved": 787,
       "outliers": 0,
-      "conflicts": 31,
+      "conflicts": 33,
       "guard_triggers": 0
     },
     "vinscan": {
-      "data_found": 238,
-      "no_records": 0,
+      "data_found": 270,
+      "no_records": 1,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 583,
-      "matches_resolved": 583,
+      "field_observations": 661,
+      "matches_resolved": 661,
       "outliers": 0,
-      "conflicts": 31,
-      "guard_triggers": 55
+      "conflicts": 33,
+      "guard_triggers": 66
     },
     "lesniewski": {
       "data_found": 0,
@@ -87,13 +87,13 @@
       "guard_triggers": 0
     },
     "iaai": {
-      "data_found": 90,
+      "data_found": 108,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 115,
-      "matches_resolved": 115,
+      "field_observations": 139,
+      "matches_resolved": 139,
       "outliers": 0,
       "conflicts": 5,
       "guard_triggers": 0
