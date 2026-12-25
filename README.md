@@ -17,6 +17,7 @@
 | [VALUE.md](VALUE.md) | Ось `V` (Value Assessment): экономика ввоза в Грузию, растаможка, рынок `myauto.ge`, `b_max` |
 | [CHANGELOG.md](CHANGELOG.md) | Журнал системных изменений |
 | [docs/CONTRACT.md](docs/CONTRACT.md) | Технический контракт GitHub Pages (`data.json` и `apply_decision.yml`) для интерактивной доски в `docs/` |
+| [BACKLOG.md](BACKLOG.md) | Отложенные улучшения, известные ограничения и триггеры к их решению |
 
 ## Структура репозитория
 
