@@ -52,7 +52,7 @@ export function decisionCard(data, lot, rerender, note) {
     return h('label', {title: ok ? HINT[d] : `Из «${DECISION[lot.decision]}» так перейти нельзя`}, h('input', {type: 'radio', name: 'decision', value: d, checked: d === lot.decision, disabled: !ok}), DECISION[d] || d);
   }));
   const options = (list) => list.filter((s) => s !== lot.auction_state).map((s) => h('option', {value: s}, STATE[s] || s));
-  const ownGroup = h('optgroup', {label: 'Только при участии в торгах'}, options(own));
+  const ownGroup = h('optgroup', {label: 'Только при решении «bidding»'}, options(own));
   const state = h('select', null, h('option', {value: ''}, `Не менять: ${STATE[lot.auction_state] || lot.auction_state}`), h('optgroup', {label: 'По данным площадки'}, options(rules.public_auction_states)), ownGroup);
   const reason = h('textarea', {rows: 2}); reason.value = lot.decision_reason || '';
   const limit = h('input', {type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'не задан'}); limit.value = lot.v_limit_usd ?? '';
@@ -62,7 +62,7 @@ export function decisionCard(data, lot, rerender, note) {
     h('div', {class: 'fields'},
       h('label', {class: 'field'}, h('span', null, 'Статус торгов'), state),
       h('label', {class: 'field'}, h('span', null, 'Лимит ставки, $'), limit),
-      h('label', {class: 'field'}, h('span', null, 'Встречное предложение, $'), co, h('small', null, 'Только при участии в торгах и статусе «Встречное предложение»')),
+      h('label', {class: 'field'}, h('span', null, 'Встречное предложение, $'), co, h('small', null, 'Только при решении «bidding» и статусе «counteroffer»')),
       h('label', {class: 'field full'}, h('span', null, 'Причина или заметка'), reason)),
     h('div', {class: 'actions'}, save, preview));
   const form = h('form', {novalidate: true, onsubmit: (e) => { e.preventDefault(); send(); }, oninput: update, onchange: update}, fields);
