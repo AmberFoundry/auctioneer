@@ -698,12 +698,25 @@ def render_lot_card(
                 lines.append(
                     f"| `{dt_s}` | {rd.get('stage') or '—'} | {bid_s} | {rb} | {rd.get('result') or '—'} | {ver}" + (f" ({srcs})" if srcs else "") + " |"
                 )
-        cov = hist.get("coverage") or {}
-        if cov:
-            lines.extend([
-                "",
-                "**Опрошенные источники:** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(cov.items())),
-            ])
+        srcs_list = hist.get("sources")
+        if isinstance(srcs_list, list):
+            chip_links = [
+                f"[{s.get('name') or s.get('id')}]({s['url']})"
+                for s in srcs_list
+                if isinstance(s, dict) and s.get("url")
+            ]
+            if chip_links:
+                lines.extend([
+                    "",
+                    "**Источники истории:** " + " · ".join(chip_links),
+                ])
+        else:
+            cov = hist.get("coverage") or {}
+            if cov:
+                lines.extend([
+                    "",
+                    "**Опрошенные источники:** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(cov.items())),
+                ])
 
     # Desire section (D)
     des = ordered_fm.get("desire")
@@ -1455,6 +1468,26 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 errors.append(f"{md.relative_to(repo_root)}: orphan lot — missing vehicle card for VIN `{vin}`")
             elif str(vehicles[vin].get("line") or "") != line:
                 errors.append(f"{md.relative_to(repo_root)}: lot line `{line}` != vehicle line `{vehicles[vin].get('line')}`")
+            hist_blk = data.get("history")
+            if isinstance(hist_blk, dict) and "sources" in hist_blk and hist_blk["sources"] is not None:
+                h_srcs = hist_blk["sources"]
+                if not isinstance(h_srcs, list):
+                    errors.append(f"{md.relative_to(repo_root)}: history.sources must be a list")
+                else:
+                    seen_sids: set[str] = set()
+                    for s_item in h_srcs:
+                        if not isinstance(s_item, dict):
+                            errors.append(f"{md.relative_to(repo_root)}: history.sources entry must be a mapping")
+                            continue
+                        sid = str(s_item.get("id") or "").strip()
+                        sname = str(s_item.get("name") or "").strip()
+                        surl = str(s_item.get("url") or "").strip()
+                        if not sid or not sname or not (surl.startswith("http://") or surl.startswith("https://")):
+                            errors.append(f"{md.relative_to(repo_root)}: invalid history.sources entry `{s_item}`")
+                        elif sid in seen_sids:
+                            errors.append(f"{md.relative_to(repo_root)}: duplicate history.sources id `{sid}`")
+                        else:
+                            seen_sids.add(sid)
             if lid in lots:
                 errors.append(f"Duplicate lot_id `{lid}`")
             lots[lid] = data

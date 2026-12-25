@@ -468,7 +468,8 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
 Все результаты проверки истории публикуются **обычным коммитом прямо в `main`** (см. [AGENTS.md](AGENTS.md)):
 
 - **Карточка лота `registry/lots/<line>/<lot_id>.md` (SSOT лота):**
-  - обновляется машиночитаемый блок `history` во frontmatter (актуальные `current_bid_usd`, `seller_reserve_usd`, `buy_now_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds[]`, `coverage`, `unresolved_conflicts`, `last_checked_at`) и человекочитаемые таблицы в теле карточки;
+  - обновляется машиночитаемый блок `history` во frontmatter (актуальные `current_bid_usd`, `seller_reserve_usd`, `buy_now_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds[]`, `sources[]`, `coverage`, `unresolved_conflicts`, `last_checked_at`) и человекочитаемые таблицы в теле карточки;
+  - в `history.sources[]` (`[{id, name, url}]`) и строку `**Источники истории:**` попадают **только** источники, где реально найдена страница VIN/лота (`coverage: Data found` и конкретный URL страницы, не корневой домен); источники со статусом `No records` (например, отсутствующая страница VIN в FinalBid) или `Unavailable (*)` в `history.sources[]` **не добавляются** (и удаляются оттуда, если страница исчезла);
   - обновляется публичный `auction_state` (`upcoming | live | pending_result | not_sold | sold | disappeared`) **без затирания** участнических `won` / `counteroffer` / `refused` в том же раунде и **без изменения `decision` владельца**.
 - **Карточка автомобиля `registry/vehicles/<line>/<VIN>.md` (SSOT автомобиля):**
   - внешние архивные раунды прошлых лет, относящиеся к другим/неизвестным `lot_id` (не имеющим собственной карточки в `registry/lots/`), сохраняются в `external_history_rounds[]`;

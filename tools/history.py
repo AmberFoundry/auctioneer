@@ -22,6 +22,7 @@ import csv
 import html
 import json
 import re
+import string
 import subprocess
 import sys
 import urllib.error
@@ -564,6 +565,8 @@ def discover_target_lots(
             "auction": lot.get("platform") or canonical_auction(None, lid),
             "line": line,
             "search": matched_search_ids[0] if matched_search_ids else line,
+            "make": veh.get("make"),
+            "model": veh.get("model"),
             "year": veh.get("year"),
             "trim": trim_s,
             "auction_state": str(lot.get("auction_state") or "upcoming"),
@@ -598,21 +601,140 @@ def _max_source_weight(src: dict[str, Any]) -> float:
     return max((float(v) for v in weights.values()), default=0.0)
 
 
-def _format_source_url(src: dict[str, Any], lot: dict[str, Any], iaai_item_id: str | None = None) -> str | None:
-    vin = lot.get("vin") or ""
-    lid = lot.get("lot_id") or ""
+def _slugify_url_part(value: Any) -> str:
+    s = str(value or "").strip().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s
+
+
+def _is_concrete_source_url(url: Any, src: dict[str, Any] | None = None) -> bool:
+    if not isinstance(url, str):
+        return False
+    u = url.strip()
+    if not (u.startswith("http://") or u.startswith("https://")):
+        return False
+    norm = u.rstrip("/").lower()
+    if src:
+        for key in ("base_url", "search_url"):
+            ref = str(src.get(key) or "").strip().rstrip("/").lower()
+            if ref and norm == ref:
+                return False
+    return True
+
+
+def _format_source_url(
+    src: dict[str, Any],
+    lot: dict[str, Any],
+    iaai_item_id: str | None = None,
+    vehicle: dict[str, Any] | None = None,
+    *,
+    concrete_only: bool = False,
+) -> str | None:
+    vin = str(lot.get("vin") or "").strip().upper()
+    lid = str(lot.get("lot_id") or "").strip()
     raw_id = raw_lot_number(lid) or ""
+    veh_inner = (vehicle or {}).get("vehicle") if isinstance((vehicle or {}).get("vehicle"), dict) else (vehicle or {})
+    make = veh_inner.get("make") or lot.get("make")
+    model = veh_inner.get("model") or lot.get("model")
+    year = veh_inner.get("year") or lot.get("year")
+    make_slug = _slugify_url_part(make)
+    model_slug = _slugify_url_part(model)
+    year_s = str(year).strip() if year is not None else ""
+
+    if src["id"] == "bidcars":
+        lot_url = str(lot.get("url") or "").strip()
+        if lot_url.startswith("https://bid.cars/") and _is_concrete_source_url(lot_url, src):
+            return lot_url
+
     if src["id"] == "iaai" and iaai_item_id and src.get("item_url_template"):
-        return str(src["item_url_template"]).format(item_id=iaai_item_id)
+        return str(src["item_url_template"]).format(item_id=str(iaai_item_id).strip())
+
     tmpl = src.get("vin_url_template")
     if not tmpl:
-        return src.get("search_url") or src.get("base_url")
-    if "{make_slug}" in tmpl or "{model_slug}" in tmpl:
-        return src.get("search_url") or src.get("base_url")
+        return None if concrete_only else (src.get("search_url") or src.get("base_url"))
+
+    tmpl_s = str(tmpl)
+    values = {
+        "vin": vin,
+        "lot_id": lid,
+        "raw_lot_id": raw_id,
+        "stock_id": raw_id,
+        "make_slug": make_slug,
+        "model_slug": model_slug,
+        "year": year_s,
+    }
+    needed_fields = [fname for _, fname, _, _ in string.Formatter().parse(tmpl_s) if fname]
+    if any(not values.get(fname) for fname in needed_fields):
+        return None if concrete_only else (src.get("search_url") or src.get("base_url"))
+
     try:
-        return str(tmpl).format(vin=vin, lot_id=lid, raw_lot_id=raw_id, stock_id=raw_id)
+        formatted = tmpl_s.format(**values)
     except KeyError:
-        return src.get("search_url") or src.get("base_url")
+        return None if concrete_only else (src.get("search_url") or src.get("base_url"))
+    if concrete_only and not _is_concrete_source_url(formatted, src):
+        return None
+    return formatted
+
+
+def build_history_sources(
+    coverage_entries: dict[str, Any],
+    lot: dict[str, Any],
+    vehicle: dict[str, Any] | None,
+    smap: dict[str, dict[str, Any]],
+    registry_order: list[str],
+    existing_sources: list[dict[str, Any]] | None = None,
+    iaai_item_id: str | None = None,
+) -> list[dict[str, str]]:
+    """Build sorted list of confirmed history sources ({id, name, url}) for a lot card.
+
+    Strictly includes only sources with coverage == 'Data found' and a concrete
+    VIN/lot page URL (never bare base_url/search_url, never 'No records' or 'Unavailable').
+    """
+    rank = {sid: idx for idx, sid in enumerate(registry_order)}
+    by_id: dict[str, dict[str, str]] = {}
+
+    for item in existing_sources or []:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").strip()
+        url = str(item.get("url") or "").strip()
+        src = smap.get(sid)
+        if sid and _is_concrete_source_url(url, src):
+            by_id[sid] = {
+                "id": sid,
+                "name": str(item.get("name") or (src or {}).get("name") or sid),
+                "url": url,
+            }
+
+    effective_iaai_id = iaai_item_id or lot.get("iaai_item_id")
+    for sid, entry in (coverage_entries or {}).items():
+        src = smap.get(sid)
+        if isinstance(entry, dict):
+            cov = str(entry.get("coverage") or "").strip()
+            raw_url = entry.get("url")
+        else:
+            cov = str(entry or "").strip()
+            raw_url = None
+
+        if cov == "Data found":
+            resolved_url: str | None = None
+            if _is_concrete_source_url(raw_url, src):
+                resolved_url = str(raw_url).strip()
+            elif src:
+                resolved_url = _format_source_url(
+                    src, lot, iaai_item_id=effective_iaai_id, vehicle=vehicle, concrete_only=True
+                )
+            if resolved_url:
+                by_id[sid] = {
+                    "id": sid,
+                    "name": str((src or {}).get("name") or sid),
+                    "url": resolved_url,
+                }
+        elif cov == "No records":
+            by_id.pop(sid, None)
+        # For Unavailable (*), neither add nor erase a previously confirmed page URL.
+
+    return sorted(by_id.values(), key=lambda x: (rank.get(x["id"], 999), x["id"]))
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -1229,11 +1351,26 @@ def _build_vehicle_report(
             iaai_item_id = str(rec["iaai_item_id"]).strip()
 
         cov = rec.get("coverage") or "Data found"
+        src_cfg = smap.get(sid)
+        raw_src_url = rec.get("source_url")
+        if cov == "Data found":
+            if _is_concrete_source_url(raw_src_url, src_cfg):
+                cov_url = str(raw_src_url).strip()
+            elif src_cfg:
+                lot_ctx = dict(lot_meta)
+                lot_ctx.setdefault("vin", vin)
+                if lot_id:
+                    lot_ctx.setdefault("lot_id", lot_id)
+                cov_url = _format_source_url(src_cfg, lot_ctx, iaai_item_id=iaai_item_id, concrete_only=True)
+            else:
+                cov_url = None
+        else:
+            cov_url = str(raw_src_url).strip() if _is_concrete_source_url(raw_src_url, src_cfg) else None
         coverage_by_source[sid] = {
             "source": sid,
-            "name": (smap.get(sid) or {}).get("name", sid),
+            "name": (src_cfg or {}).get("name", sid),
             "coverage": cov,
-            "url": rec.get("source_url") or (smap.get(sid) or {}).get("base_url"),
+            "url": cov_url,
             "reason": rec.get("reason"),
         }
         # Track environment & challenge reachability separately from data quality
@@ -2214,15 +2351,33 @@ def cmd_publish(args: argparse.Namespace) -> int:
         print(json.dumps(preview, ensure_ascii=False, indent=2))
         return EXIT_OK
 
+    registry_cfg = load_source_registry(repo_root)
+    smap = source_map(registry_cfg)
+    registry_order = [str(s["id"]) for s in (registry_cfg.get("sources") or [])]
+
     affected_vins: set[str] = set()
     for u in updates:
         lot = u["_target_lot"]
         vrep = u["_vrep"]
         vin = u["vin"]
+        prev_hist = lot.get("history") if isinstance(lot.get("history"), dict) else {}
 
         lot["auction_state"] = u["new_auction_state"]
         if vrep.get("iaai_item_id"):
             lot["iaai_item_id"] = str(vrep["iaai_item_id"])
+        raw_cov = vrep.get("coverage") or {}
+        merged_cov = dict(prev_hist.get("coverage") or {})
+        for k, c in raw_cov.items():
+            merged_cov[k] = c.get("coverage") if isinstance(c, dict) else c
+        history_sources = build_history_sources(
+            raw_cov,
+            lot,
+            vehicles.get(vin),
+            smap,
+            registry_order,
+            existing_sources=prev_hist.get("sources"),
+            iaai_item_id=lot.get("iaai_item_id"),
+        )
         lot["history"] = {
             "last_checked_at": observed_at,
             "sold_confirmed": bool(vrep.get("sold_confirmed")),
@@ -2233,7 +2388,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
             "current_resolved": vrep.get("current_resolved"),
             "rounds": u["_lot_rounds"],
             "unresolved_conflicts": vrep.get("unresolved_conflicts") or [],
-            "coverage": {k: c.get("coverage") if isinstance(c, dict) else c for k, c in (vrep.get("coverage") or {}).items()},
+            "sources": history_sources,
+            "coverage": merged_cov,
         }
         reg.save_lot_card(repo_root, lot, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
 

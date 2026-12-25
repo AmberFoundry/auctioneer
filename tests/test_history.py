@@ -420,6 +420,74 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
+    def test_history_sources_only_confirmed_concrete_urls_and_excludes_no_records(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        try:
+            # Wave 1: 1-75017176 has copart (Data found, no explicit URL -> template),
+            # vinscan (Data found), finalbid (No records -> MUST NOT appear!),
+            # statvin (Unavailable (env) -> MUST NOT appear!).
+            # 0-41966163 has finalbid (Data found with concrete URL + iaai_item_id),
+            # iaai (Data found -> item URL from iaai_item_id), bid_rider (Data found).
+            raw1 = td / "raw_src1.json"
+            raw1.write_text(json.dumps({
+                "schema_version": 1,
+                "observed_at": "2026-12-25T10:00:00Z",
+                "env": "local_browser",
+                "records": [
+                    {"vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176", "source": "copart", "coverage": "Data found", "current": {"status": "Upcoming", "current_bid_usd": 100}, "rounds": []},
+                    {"vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176", "source": "vinscan", "source_url": "https://vinscan.ge/", "coverage": "Data found", "current": {"status": "Upcoming", "current_bid_usd": 100}, "rounds": []},
+                    {"vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176", "source": "finalbid", "source_url": "https://finalbid.vin/en/audi/q5/2022/75017176-WA1GAAFY3N2021106", "coverage": "No records", "rounds": []},
+                    {"vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176", "source": "statvin", "coverage": "Unavailable (env)", "reason": "DNS", "rounds": []},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "finalbid", "coverage": "Data found", "iaai_item_id": "42457596", "current": {"status": "Upcoming", "current_bid_usd": 25}, "rounds": []},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "iaai", "coverage": "Data found", "current": {"status": "Upcoming", "buy_now_usd": 10275}, "rounds": []},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "bid_rider", "source_url": "https://bid-rider.com/vin/WA1DECF31M1127887", "coverage": "Data found", "current": {"status": "Upcoming"}, "rounds": []},
+                ],
+            }), encoding="utf-8", newline="\n")
+            rep1 = td / "rep_src1.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw1), "--out", str(rep1)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1), "--no-git"]), 0)
+
+            lots1 = reg.load_all_lots(td)
+            q5_srcs = lots1["1-75017176"]["history"]["sources"]
+            self.assertEqual([s["id"] for s in q5_srcs], ["copart", "vinscan"])
+            self.assertEqual(q5_srcs[0]["url"], "https://www.copart.com/lot/75017176")
+            # Bare base_url from raw was ignored in favor of concrete template URL
+            self.assertEqual(q5_srcs[1]["url"], "https://vinscan.ge/vin/WA1GAAFY3N2021106")
+            q5_md = (td / "registry" / "lots" / "audi-q5-2021-2024" / "1-75017176.md").read_text(encoding="utf-8")
+            self.assertIn("**Источники истории:** [Copart](https://www.copart.com/lot/75017176) · [VinScan.ge](https://vinscan.ge/vin/WA1GAAFY3N2021106)", q5_md)
+            self.assertNotIn("FinalBid", q5_md)
+            self.assertNotIn("Stat.vin", q5_md)
+
+            q3_srcs = lots1["0-41966163"]["history"]["sources"]
+            self.assertEqual([s["id"] for s in q3_srcs], ["iaai", "finalbid", "bid_rider"])
+            self.assertEqual(q3_srcs[0]["url"], "https://www.iaai.com/vehicledetail/42457596~US")
+            self.assertEqual(q3_srcs[1]["url"], "https://finalbid.vin/en/audi/q3/2021/41966163-WA1DECF31M1127887")
+            self.assertEqual(q3_srcs[2]["url"], "https://bid-rider.com/vin/WA1DECF31M1127887")
+
+            # Wave 2: Partial recheck on Q3 checks only iaai (Data found) and finalbid (No records):
+            # -> bid_rider preserved from Wave 1, finalbid removed because No records!
+            raw2 = td / "raw_src2.json"
+            raw2.write_text(json.dumps({
+                "schema_version": 1,
+                "observed_at": "2026-12-25T11:00:00Z",
+                "env": "local_browser",
+                "records": [
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "iaai", "coverage": "Data found", "current": {"status": "Upcoming", "buy_now_usd": 10275}, "rounds": []},
+                    {"vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163", "source": "finalbid", "coverage": "No records", "rounds": []},
+                ],
+            }), encoding="utf-8", newline="\n")
+            rep2 = td / "rep_src2.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw2), "--out", str(rep2)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2), "--no-git"]), 0)
+
+            lots2 = reg.load_all_lots(td)
+            self.assertEqual([s["id"] for s in lots2["0-41966163"]["history"]["sources"]], ["iaai", "bid_rider"])
+            self.assertEqual(reg.main(["--repo-root", str(td), "audit"]), 0)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

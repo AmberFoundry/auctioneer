@@ -208,6 +208,33 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         (self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1EAAFY0P2166632.md").unlink()
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
 
+    def test_audit_validates_history_sources_and_renders_links(self) -> None:
+        self.l1["history"] = {
+            "last_checked_at": "2026-12-25T10:00:00Z",
+            "sold_confirmed": False,
+            "latest_status": "Upcoming",
+            "sale_type": "On Approval",
+            "seller_reserve_usd": 16125,
+            "current_resolved": {"current_bid_usd": 0, "seller_reserve_usd": 16125, "buy_now_usd": 16125},
+            "rounds": [],
+            "unresolved_conflicts": [],
+            "sources": [
+                {"id": "iaai", "name": "IAA / IAAI", "url": "https://www.iaai.com/vehicledetail/46641536~US"},
+                {"id": "vinscan", "name": "VinScan.ge", "url": "https://vinscan.ge/vin/WA1EAAFY0P2166632"},
+            ],
+            "coverage": {"iaai": "Data found", "vinscan": "Data found", "finalbid": "No records"},
+        }
+        reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+        txt = (self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "0-46141803.md").read_text(encoding="utf-8")
+        self.assertIn("**Источники истории:** [IAA / IAAI](https://www.iaai.com/vehicledetail/46641536~US) · [VinScan.ge](https://vinscan.ge/vin/WA1EAAFY0P2166632)", txt)
+        self.assertNotIn("FinalBid", txt)
+
+        # Invalid URL in history.sources must fail audit
+        self.l1["history"]["sources"].append({"id": "bad", "name": "Bad", "url": "not-a-url"})
+        reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
+
 
 if __name__ == "__main__":
     unittest.main()
