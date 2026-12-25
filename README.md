@@ -9,7 +9,7 @@
 | [BOARD.md](BOARD.md) | Автогенерируемая сводная доска активных поисков и лотов (`bidding`, `watching`, `new`, завершённые) |
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
-| [LOTS.md](LOTS.md) | Жизненный цикл лотов (`decision`, `auction_state`), карта переходов и инструкция по `tools/registry.py decide` |
+| [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
 | [MONITOR.md](MONITOR.md) | Регламент планового сбора выдачи `bid.cars`, фильтрации, снапшотов и обновления реестра |
 | [HISTORY.md](HISTORY.md) | Методика восстановления и мониторинга аукционной истории по VIN |
 | [DESIRE.md](DESIRE.md) | Ось `D` (Desirability): привлекательность автомобиля и профили линеек |

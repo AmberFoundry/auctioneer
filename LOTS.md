@@ -1,6 +1,6 @@
-# Управление состояниями лотов (Agent Runbook)
+# Карточки лотов и управление состояниями (Agent Runbook)
 
-Регламент жизненного цикла лота (`registry/lots/<line>/<lot_id>.md`) и инструкция по безошибочному переводу лотов между состояниями через CLI [`tools/registry.py`](tools/registry.py).
+Регламент структуры SSOT-карточки лота (`registry/lots/<line>/<lot_id>.md`), жизненного цикла лота и безошибочного перевода лотов между состояниями через CLI [`tools/registry.py`](tools/registry.py).
 
 - Управляющий контур поисков (гипотез) описан отдельно в [SEARCH.md](SEARCH.md).
 - Границы полномочий и правила коммитов в `main` — в [AGENTS.md](AGENTS.md).
@@ -16,11 +16,86 @@
 
 ---
 
-## 2. Две независимые оси состояния лота
+## 2. Структура карточки лота (`registry/lots/<line>/<lot_id>.md`)
+
+Каждая карточка лота — Markdown-файл с машиночитаемым **YAML frontmatter** (SSOT) и **автогенерируемым телом** (`tools/registry.py:render_lot_card`). При любом перерендере CLI сохраняет только пользовательский раздел `## Заметки` в конце файла; все остальные блоки пересобираются из frontmatter.
+
+### 2.1. Корневые поля YAML frontmatter
+
+| Поле | Назначение | Кто обновляет |
+|---|---|---|
+| `schema_version`, `entity` | `2`, `"lot"` (идентификатор формата SSOT) | CLI |
+| `lot_id`, `vin`, `line` | Номер лота (`0-*` IAAI / `1-*` Copart), 17-значный `VIN` (связь с `registry/vehicles/<line>/<VIN>.md`), слаг линейки | `MONITOR` |
+| `platform`, `url` | Площадка (`IAAI` / `Copart`) и прямая ссылка на лот в **`bid.cars`** | `MONITOR` |
+| `iaai_item_id` | Внутренний Salvage/Item ID IAAI для прямой ссылки `vehicledetail/{id}~US` (если известен) | `HISTORY` |
+| `first_seen_at`, `last_seen_at`, `first_snapshot` | Время первого/последнего появления в выдаче `bid.cars` (UTC) и путь к первому снапшоту | `MONITOR` |
+| `auction_state` | Состояние торгов (6 публичных / 3 участнических; см. раздел 3.2) | `MONITOR` / `HISTORY` / `decide` |
+| `decision`, `decision_reason`, `decision_at` | Решение владельца (`new \| watching \| bidding \| rejected`), комментарий и время изменения | **Только владелец** (`decide`) |
+| `v_limit_usd`, `counteroffer_usd` | Верхний лимит ставки владельца и сумма встречного предложения страховой (USD) | **Только владелец** (`decide`) |
+| `listing` | Срез фактов с выдачи и страницы лота `bid.cars`: `mileage_k`, `mileage_conf`, `odometer_status`, `seller`, `seller_approved`, `seller_status`, `sale_doc`, `export_ok`, `location`, `damage`, `secondary_damage`, `secondary_checked`, `vehicle_status`, `airbags`, `keys`, `est_min_usd`, `est_max_usd`, `auction_start_gmt`, `current_bid_usd`, `buy_now_usd` | `MONITOR` |
+| `history` | Блок аукционной истории (`null` до первой проверки `HISTORY`; см. раздел 2.2) | `HISTORY` |
+| `desire` | Ось `D` ([DESIRE.md](DESIRE.md)): `d_raw`, `d_display`, `d_min`, `d_max`, `provisional`, `missing`, `weights`, `components`, `confirmed_packages_applied`, `computed_at` | `DESIRE` / `MONITOR` |
+| `repair` | Ось `R` ([REPAIR.md](REPAIR.md)): `evaluated`, `r_raw`, `r_display`, `r_min`, `r_max`, `provisional`, `gates[]`, `dashboard`, `body_map`, `scores`, `blocking_issues[]`, `evaluated_at` | `REPAIR` |
+| `value` | Ось `V` ([VALUE.md](VALUE.md)): `status`, `live_prices`, `fees_at_ref_bid`, `logistics`, `customs`, `landed_before_repair_usd`, `effective_market_value_usd`, `scenarios`, `b_max`, `evaluated_at` | `VALUE` |
+| `open_questions` | Список открытых вопросов от фильтрации и проверок | `MONITOR` / CLI |
+
+### 2.2. Блок `history` и раздел источников (`history.sources[]`)
+
+После запуска [HISTORY.md](HISTORY.md) (`tools/history.py publish`) блок `history` содержит:
+
+- метаданные и текущее состояние: `last_checked_at`, `sold_confirmed`, `latest_status`, `sale_type`, `seller_reserve_usd`, `last_known_seller_reserve`, `current_resolved` (`current_bid_usd`, `buy_now_usd`, `seller_reserve_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds_count`), `unresolved_conflicts[]`;
+- `rounds[]` — раунды торгов, относящиеся к этому `lot_id` (раунды других/архивных `lot_id` этого VIN складываются в `external_history_rounds[]` карточки `VIN`);
+- **`sources[]`** — чистый отсортированный список **подтверждённых источников истории с прямыми ссылками** (готов для рендера кликабельными чипсами в UI):
+
+```yaml
+history:
+  ...
+  sources:
+    - id: iaai
+      name: IAA / IAAI
+      url: https://www.iaai.com/vehicledetail/46641536~US
+    - id: vinscan
+      name: VinScan.ge
+      url: https://vinscan.ge/vin/WA1EAAFY0P2166632
+    - id: finalbid
+      name: FinalBid
+      url: https://finalbid.vin/en/audi/q5/2023/46141803-WA1EAAFY0P2166632
+    - id: bid_rider
+      name: Bid Rider
+      url: https://bid-rider.com/vin/WA1EAAFY0P2166632
+  coverage:
+    bid_rider: Data found
+    finalbid: Data found
+    iaai: Data found
+    vinscan: Data found
+```
+
+**Правила наполнения `history.sources[]` (проверяются в `tools/history.py` и `tools/registry.py audit`):**
+1. **Строго `Data found` + конкретный URL страницы VIN/лота:** в `history.sources[]` попадают только те источники, где страница VIN/лота реально найдена и есть конкретная ссылка (никогда не записывается корневой домен `base_url` или `search_url`).
+2. **Никаких пустых и недоступных источников:** если у источника статус **`No records`** (например, в FinalBid страницы этого VIN не было) или **`Unavailable (*)`** (например, блокировка/DNS у Stat.vin), этот источник **не добавляется** в `history.sources[]` и не выводится в теле карточки.
+3. **Удаление исчезнувших страниц и сохранение при частичных перепроверках:** если при повторной проверке источник вернул `No records`, он удаляется из `history.sources[]`; если перепроверка опрашивала только часть источников, ранее подтверждённые ссылки остальных сохраняются.
+4. **Порядок и связь с `bid.cars`:** элементы отсортированы в каноническом порядке [rules/history_sources.yaml](rules/history_sources.yaml) (первоисточник `IAA / IAAI` или `Copart` → основные агрегаторы → архивы → `Bid Rider`). Ссылка на `bid.cars` всегда лежит в корневом поле `url` карточки (и дублируется в `history.sources[]` только если `bidcars` отдельно опрашивался при сборе истории).
+5. **Техническое поле `history.coverage`:** хранит диагностический статус всех опрошенных источников (`Data found` / `No records` / `Unavailable (*)`) для метрик и агентов `HISTORY`; для отображения ссылок-чипсов в UI и теле карточки используется именно `history.sources[]`.
+
+### 2.3. Разделы Markdown-тела карточки
+
+`tools/registry.py` автоматически рендерит тело карточки в фиксированном порядке:
+1. Заголовок `# <year> <make> <model> <trim> — Лот <lot_id>`, ссылка на карточку `VIN` и на `bid.cars` (+ баннер `relist`, если у этого `VIN` есть другие лоты).
+2. `## Статус и решение` (`auction_state`, `decision`, `v_limit_usd`, даты выдачи).
+3. `## Выставление (bid.cars)` (таблица полей `listing`).
+4. `## История торгов (HISTORY.md)` (если `history != null`): актуальные ставки/резерв/даты, таблица раундов и кликабельная строка источников из `history.sources[]`:
+   > `**Источники истории:** [IAA / IAAI](...) · [VinScan.ge](...) · [FinalBid](...) · [Bid Rider](...)`
+5. `## Оценка DESIRE (D)`, `## Оценка REPAIR (R)`, `## Оценка VALUE (V, Грузия)` (выводятся только для рассчитанных осей).
+6. `## Открытые вопросы` (объединяет `open_questions`, `history.unresolved_conflicts` и `repair.blocking_issues`).
+7. `## Заметки` *(опционально)* — единственный ручной блок, сохраняемый без изменений при пересборке карточки.
+
+---
+
+## 3. Две независимые оси состояния лота
 
 Состояние каждого лота описывается парой независимых полей: **`decision`** (решение владельца) и **`auction_state`** (факт торгов).
 
-### 2.1. `decision` — решение владельца
+### 3.1. `decision` — решение владельца
 
 Меняется **только по прямому указанию владельца**. Агенты `MONITOR`, `HISTORY`, `DESIRE`, `REPAIR`, `VALUE` никогда не меняют `decision` самовольно.
 
@@ -47,7 +122,7 @@ rejected ──► watching | bidding | new
 - **Выигранный лот НЕ переводится из `bidding`:** у `decision` нет значения `won`. Победа фиксируется парой `decision: bidding` + `auction_state: won`.
 - Переход `bidding → new` заблокирован защитой CLI (переопределение `--force` допустимо только при явном указании владельца, например при исправлении ошибки ввода).
 
-### 2.2. `auction_state` — состояние торгов
+### 3.2. `auction_state` — состояние торгов
 
 Разделён на **публичный** и **участнический** уровни:
 
@@ -63,7 +138,7 @@ rejected ──► watching | bidding | new
 | Участнический | **`refused`** | Страховая отказала / выставила жёсткое «take it or leave it», мы не сошлись | **Только владелец** через `decide` |
 | Участнический | **`won`** | Мы выиграли лот (финальное состояние) | **Только владелец** через `decide` |
 
-### 2.3. Жёсткие инварианты (проверяются в `decide` и `audit`)
+### 3.3. Жёсткие инварианты (проверяются в `decide` и `audit`)
 
 1. **Участнические статусы (`counteroffer`, `refused`, `won`) допустимы ТОЛЬКО при `decision: bidding`.**
    - Попытка поставить `--auction-state counteroffer|refused|won` лоту с `decision != bidding` завершится ошибкой (нужно в той же команде передать `--decision bidding`, если лот ещё не в `bidding`).
@@ -73,7 +148,7 @@ rejected ──► watching | bidding | new
 
 ---
 
-## 3. Справочник CLI `tools/registry.py decide`
+## 4. Справочник CLI `tools/registry.py decide`
 
 ```bash
 python3 tools/registry.py decide \
@@ -93,7 +168,7 @@ python3 tools/registry.py decide \
 |---|---|
 | `--lot` | **Обязателен.** Номер лота (`0-XXXXXXXX` или `1-XXXXXXXX`), **не VIN**. Можно передать несколько через запятую или пробел в кавычках: `--lot "0-46141803,1-75017176"`. |
 | `--decision` | Новое решение владельца (`new \| watching \| bidding \| rejected`). Если не передан — сохраняется текущее. |
-| `--auction-state` | Новый статус торгов. Если не передан — сохраняется текущий (но см. инвариант 2.3 при выходе из `bidding`!). |
+| `--auction-state` | Новый статус торгов. Если не передан — сохраняется текущий (но см. инвариант 3.3 при выходе из `bidding`!). |
 | `--reason` | Причина решения или заметка к событию (`decision_reason`). Передача пустой строки `--reason ""` очищает поле (`null`). |
 | `--v-limit` | Верхний предел ставки владельца в USD (`v_limit_usd`, округляется до целого). Передача `--v-limit 0` очищает поле (`null`). |
 | `--counteroffer` | Сумма встречного предложения страховой в USD (`counteroffer_usd`). Используется вместе с `--auction-state counteroffer`. Передача `--counteroffer 0` очищает поле. |
@@ -108,7 +183,7 @@ python3 tools/registry.py decide \
 
 ---
 
-## 4. Типовые сценарии (команды-рецепты)
+## 5. Типовые сценарии (команды-рецепты)
 
 Ниже — готовые команды для всех типовых указаний владельца. Замените `<lot_id>` и значения аргументов на фактические из запроса.
 
@@ -172,7 +247,7 @@ python3 tools/registry.py decide --lot 0-46141803 --decision watching --v-limit 
 
 ---
 
-## 5. Протокол коммита для агента
+## 6. Протокол коммита для агента
 
 1. **Если владелец назвал VIN вместо `lot_id`:** найдите актуальный `lot_id` в `registry/vehicles/<line>/<VIN>.md` (если у VIN несколько лотов — уточните у владельца, к какому именно `lot_id` относится решение).
 2. **Обновите `main` до изменений:**
