@@ -209,7 +209,7 @@ def extract_trim_and_engine(
                     if source == "unknown":
                         source = "card_trim"
                     break
-        if trim_out is None and source != "vin":
+        if trim_out is None:
             for tr in known_trims:
                 if tr.lower() in ct.lower():
                     trim_out = tr

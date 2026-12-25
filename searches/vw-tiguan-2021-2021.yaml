@@ -1,0 +1,36 @@
+# Поиск: VW Tiguan 2021 (MY2021, дорестайлинг Mk2), AWD — SE R-Line Black и SEL Premium R-Line
+# Общие правила: rules/common.yaml (пояснения: rules/common.md)
+# Правила модели: rules/vw-tiguan-2021-2021.yaml (пояснения: rules/vw-tiguan-2021-2021.md)
+
+id: vw-tiguan-2021-2021
+line: vw-tiguan-2021-2021
+status: active
+model_rules: rules/vw-tiguan-2021-2021.yaml
+
+# Фильтры сайта (bid.cars), унаследованы из vw-tiguan-2022-2024
+site:
+  url: https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=Volkswagen&model=Tiguan&year-from=2021&year-to=2021&auction-type=All&odometer-from=0&odometer-to=75000&drive-type=AWD
+  make: Volkswagen
+  model: Tiguan
+  year: [2021, 2021]
+  drive: AWD
+  odometer_mi: [0, 75000]
+
+# Комплектации (см. rules/vw-tiguan-2021-2021.md: код VIN pos4=2 объединяет SE / SE R-Line Black / SEL,
+# поэтому pos4=2 оставляется как trim: unknown для обязательной проверки по фото и табличке проёма двери)
+trims:
+  include: [SE R-Line Black, SEL Premium R-Line]
+  exclude: [S, SE, SEL]
+
+# Уверенность по пробегу, тыс. миль (rules/common.md, раздел 4)
+mileage_confidence:
+  full: 50
+  zero: 75
+  m: 65
+  s: 0.5
+
+# Исключаемые повреждения (rules/common.md, раздел 3)
+exclude_damage: [Rollover, Water, Flood, Fire, Burn]
+
+# Продавец (rules/common.md, разделы 1–2)
+seller: insurance_only

@@ -211,9 +211,12 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         if unknown_vin:
             trim = "unknown"
             formatted_trim = "unknown"
-            warnings.append(
-                f"Код VIN `{code}` имеет низкую/неизвестную уверенность (`{confidence}`); требуется ручная проверка."
-            )
+            if entry.get("note"):
+                warnings.append(str(entry["note"]))
+            else:
+                warnings.append(
+                    f"Код VIN `{code}` имеет низкую/неизвестную уверенность (`{confidence}`); требуется ручная проверка."
+                )
         else:
             trim = raw_trim
             formatted_trim = trim_fmt.format(trim=trim, engine=engine or "").strip()

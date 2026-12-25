@@ -59,6 +59,7 @@ class TestDomainRules(unittest.TestCase):
         cls.common, cls.q5_search, cls.q5_rules = monitor.load_configs(REPO_ROOT, "audi-q5-2021-2024")
         _, cls.q3_search, cls.q3_rules = monitor.load_configs(REPO_ROOT, "audi-q3-2021-2024")
         _, cls.tig_search, cls.tig_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2022-2024")
+        _, cls.tig21_search, cls.tig21_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2021-2021")
 
     def test_mileage_confidence_table_from_common_md(self) -> None:
         params = self.q5_search["mileage_confidence"]
@@ -111,6 +112,27 @@ class TestDomainRules(unittest.TestCase):
 
         d_tig_fwd = monitor.decode_vin("3VV3B7AX0PM000001", self.tig_rules, horsepower=184)
         self.assertEqual(monitor.check_search_vehicle_filters(d_tig_fwd, self.tig_search, 2023, 20), "drive_excluded:FWD")
+
+        # VW Tiguan MY2021 (official NHTSA vPIC): pos4=4 -> SEL Premium R-Line AWD (keep),
+        # pos4=2 -> ambiguous SE / SE R-Line Black / SEL AWD (keep as unknown with visual/sticker hint!),
+        # pos4=3 -> FWD (exclude), pos4=0 -> S AWD (exclude)
+        d_t21_selp = monitor.decode_vin("3VV4B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertEqual(d_t21_selp["formatted_trim"], "SEL Premium R-Line")
+        self.assertEqual(d_t21_selp["drive"], "AWD")
+        self.assertIsNone(monitor.check_search_vehicle_filters(d_t21_selp, self.tig21_search, 2021, 30))
+
+        d_t21_ambig = monitor.decode_vin("3VV2B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertTrue(d_t21_ambig["unknown_vin"])
+        self.assertEqual(d_t21_ambig["formatted_trim"], "unknown")
+        self.assertEqual(d_t21_ambig["drive"], "AWD")
+        self.assertTrue(any("255/40 R20" in w for w in d_t21_ambig["warnings"]))
+        self.assertIsNone(monitor.check_search_vehicle_filters(d_t21_ambig, self.tig21_search, 2021, 30))
+
+        d_t21_fwd = monitor.decode_vin("3VV3B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertEqual(monitor.check_search_vehicle_filters(d_t21_fwd, self.tig21_search, 2021, 30), "drive_excluded:FWD")
+
+        d_t21_s = monitor.decode_vin("3VV0B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertEqual(monitor.check_search_vehicle_filters(d_t21_s, self.tig21_search, 2021, 30), "trim_excluded:S")
 
         d_unk = monitor.decode_vin("WA1ZZCF32R1157505", self.q3_rules, horsepower=228)
         self.assertTrue(d_unk["unknown_vin"])

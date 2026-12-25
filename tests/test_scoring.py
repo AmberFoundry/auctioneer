@@ -26,7 +26,9 @@ class TestDesirabilityCalibration(unittest.TestCase):
         cls.q5 = cls.cfg["profiles"]["audi-q5-2021-2024"]
         cls.q3 = cls.cfg["profiles"]["audi-q3-2021-2024"]
         cls.tig = cls.cfg["profiles"]["vw-tiguan-2022-2024"]
+        cls.tig21 = cls.cfg["profiles"]["vw-tiguan-2021-2021"]
         cls.q5_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "audi-q5-2021-2024.yaml")
+        cls.tig21_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "vw-tiguan-2021-2021.yaml")
 
     def test_mileage_power_function_bounds_and_monotonicity(self) -> None:
         self.assertAlmostEqual(sc.compute_s_mileage(0, 75, 3), 100.0, places=6)
@@ -106,6 +108,24 @@ class TestDesirabilityCalibration(unittest.TestCase):
         self.assertEqual(d["missing"], ["trim"])
         # Exact interval width must equal 0.45 * 100 = 45.0
         self.assertAlmostEqual(d["d_max"] - d["d_min"], 45.0, places=1)
+
+        # VW Tiguan MY2021 pos4=2 (ambiguous SE / SE R-Line Black / SEL):
+        # 1) Before visual/sticker confirmation (card_trim="unknown") -> provisional interval
+        te_u = sc.extract_trim_and_engine("3VV2B7AX0MM000001", "unknown", self.tig21_rules, self.tig21)
+        self.assertIsNone(te_u["trim"])
+        d_u = sc.compute_desirability(self.tig21, 2021, te_u["trim"], te_u["engine"], 33)
+        self.assertTrue(d_u["provisional"])
+        # 2) After visual/sticker confirmation in vehicle card ("SE R-Line Black") -> exact D!
+        te_ok = sc.extract_trim_and_engine("3VV2B7AX0MM000001", "SE R-Line Black", self.tig21_rules, self.tig21)
+        self.assertEqual(te_ok["trim"], "SE R-Line Black")
+        d_ok = sc.compute_desirability(self.tig21, 2021, te_ok["trim"], te_ok["engine"], 33)
+        self.assertFalse(d_ok["provisional"])
+        self.assertEqual(d_ok["d_display"], 87.9)
+        # 3) pos4=4 -> SEL Premium R-Line directly from VIN
+        te_top = sc.extract_trim_and_engine("3VV4B7AX0MM000001", "SEL Premium R-Line", self.tig21_rules, self.tig21)
+        self.assertEqual(te_top["trim"], "SEL Premium R-Line")
+        d_top = sc.compute_desirability(self.tig21, 2021, te_top["trim"], te_top["engine"], 18)
+        self.assertEqual(d_top["d_display"], 99.4)
 
 
 class TestRestorationRiskAndGeorgiaValue(unittest.TestCase):
