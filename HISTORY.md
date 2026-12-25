@@ -135,7 +135,7 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
 | [Auction Seeker](https://auction-seeker.com/) | История выставлений по VIN |
 | [BADVIN](https://badvin.com/) | История автомобиля и аукционные записи |
 | [Bidinfo](https://bidinfo.app/) | Архивные карточки лотов |
-| [Bid Rider](https://bid-rider.com/) | История выставлений по VIN |
+| [Bid Rider](https://bid-rider.com/en/) | История выставлений по VIN |
 | [USAuto](https://usauto.app/) | Архивные карточки автомобилей |
 | [RCMotorsports](https://rcmotorsports.net/) | История аукционных объявлений |
 | BidCheck | Дополнительная сверка раундов, ставок и номеров лотов |

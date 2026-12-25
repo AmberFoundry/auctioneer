@@ -72,6 +72,20 @@ class TestParsingAndTimezones(unittest.TestCase):
         self.assertEqual(rec["lot_id"], "1-75017176")
         self.assertEqual(rec["current"]["buy_now_usd"], 9899)
         self.assertIsNone(rec["current"]["current_bid_usd"])
+
+        html_en = (
+            "<html><title>2023 Audi Q5 VIN WA1EAAFY0P2166632 — Copart / IAAI sale history</title>"
+            "<body><p>The car is currently listed on IAAI, lot #46141803, auction 29.12.2026, Buy Now $16 125. "
+            "Seller: Insurance · Progressive.</p>"
+            "<footer>Updated 25.12.2026. Source: Copart and IAAI auctions.</footer></body></html>"
+        )
+        rec_en = history._parse_bid_rider("WA1EAAFY0P2166632", html_en, "https://bid-rider.com/en/vin/WA1EAAFY0P2166632", "2026-12-25T16:00:00Z")
+        self.assertEqual(rec_en["auction"], "IAAI")
+        self.assertEqual(rec_en["lot_id"], "0-46141803")
+        self.assertEqual(rec_en["current"]["buy_now_usd"], 16125)
+        self.assertEqual(rec_en["current"]["live_at_raw"], "29.12.2026")
+        self.assertEqual(rec_en["current"]["seller"], "Insurance · Progressive")
+        self.assertEqual(rec_en["page_updated_at_raw"], "25.12.2026")
         self.assertEqual(history.normalize_sale_type("No reserve"), "Pure Sale")
         self.assertEqual(history.normalize_sale_type("Pure sale"), "Pure Sale")
         self.assertEqual(history.normalize_sale_type("Minimum bid: Seller reserve not yet met"), "On Minimum Bid")
@@ -464,7 +478,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             self.assertEqual([s["id"] for s in q3_srcs], ["iaai", "finalbid", "bid_rider"])
             self.assertEqual(q3_srcs[0]["url"], "https://www.iaai.com/vehicledetail/42457596~US")
             self.assertEqual(q3_srcs[1]["url"], "https://finalbid.vin/en/audi/q3/2021/41966163-WA1DECF31M1127887")
-            self.assertEqual(q3_srcs[2]["url"], "https://bid-rider.com/vin/WA1DECF31M1127887")
+            self.assertEqual(q3_srcs[2]["url"], "https://bid-rider.com/en/vin/WA1DECF31M1127887")
 
             # Wave 2: Partial recheck on Q3 checks only iaai (Data found) and finalbid (No records):
             # -> bid_rider preserved from Wave 1, finalbid removed because No records!

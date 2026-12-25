@@ -62,7 +62,7 @@ history:
       url: https://finalbid.vin/en/audi/q5/2023/46141803-WA1EAAFY0P2166632
     - id: bid_rider
       name: Bid Rider
-      url: https://bid-rider.com/vin/WA1EAAFY0P2166632
+      url: https://bid-rider.com/en/vin/WA1EAAFY0P2166632
   coverage:
     bid_rider: Data found
     finalbid: Data found

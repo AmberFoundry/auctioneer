@@ -607,6 +607,17 @@ def _slugify_url_part(value: Any) -> str:
     return s
 
 
+def _normalize_source_url(sid: str, url: Any) -> str | None:
+    if not isinstance(url, str):
+        return None
+    u = url.strip()
+    if not u:
+        return None
+    if sid == "bid_rider":
+        u = re.sub(r"^https?://bid-rider\.com/vin/", "https://bid-rider.com/en/vin/", u, flags=re.I)
+    return u
+
+
 def _is_concrete_source_url(url: Any, src: dict[str, Any] | None = None) -> bool:
     if not isinstance(url, str):
         return False
@@ -619,6 +630,8 @@ def _is_concrete_source_url(url: Any, src: dict[str, Any] | None = None) -> bool
             ref = str(src.get(key) or "").strip().rstrip("/").lower()
             if ref and norm == ref:
                 return False
+        if src.get("id") == "bid_rider" and norm in ("https://bid-rider.com", "https://bid-rider.com/en"):
+            return False
     return True
 
 
@@ -697,7 +710,7 @@ def build_history_sources(
         if not isinstance(item, dict):
             continue
         sid = str(item.get("id") or "").strip()
-        url = str(item.get("url") or "").strip()
+        url = _normalize_source_url(sid, item.get("url")) or ""
         src = smap.get(sid)
         if sid and _is_concrete_source_url(url, src):
             by_id[sid] = {
@@ -711,7 +724,7 @@ def build_history_sources(
         src = smap.get(sid)
         if isinstance(entry, dict):
             cov = str(entry.get("coverage") or "").strip()
-            raw_url = entry.get("url")
+            raw_url = _normalize_source_url(sid, entry.get("url"))
         else:
             cov = str(entry or "").strip()
             raw_url = None
@@ -944,7 +957,10 @@ def _parse_bid_rider(vin: str, body: str, url: str, observed_at: str) -> dict[st
     if vin.upper() not in joined.upper():
         return {"vin": vin, "source": "bid_rider", "source_url": url, "coverage": "No records", "observed_at": observed_at}
 
-    summary_line = next((ln for ln in lines if "лот #" in ln.lower() or "buy now" in ln.lower()), "")
+    summary_line = next(
+        (ln for ln in lines if "лот #" in ln.lower() or "lot #" in ln.lower() or "buy now" in ln.lower()),
+        "",
+    )
     parse_scope = summary_line or joined
     m_au = re.search(r"(?:виставлене на|выставлено на|listed on)\s+(IAAI|Copart)\b", parse_scope, re.I)
     if m_au:
@@ -953,13 +969,13 @@ def _parse_bid_rider(vin: str, body: str, url: str, observed_at: str) -> dict[st
         au = "Copart" if re.search(r"\bCopart\b", parse_scope) and not re.search(r"\bIAAI\b", parse_scope) else (
             "IAAI" if re.search(r"\bIAAI\b", parse_scope) and not re.search(r"\bCopart\b", parse_scope) else None
         )
-    m_lot = re.search(r"лот\s*#?(\d{6,10})", parse_scope, re.I)
+    m_lot = re.search(r"(?:лот|lot)\s*#?(\d{6,10})", parse_scope, re.I)
     lid = canonical_lot_id(m_lot.group(1), au) if m_lot else None
-    m_date = re.search(r"торги\s+(\d{2}\.\d{2}\.\d{4})", parse_scope, re.I)
+    m_date = re.search(r"(?:торги|auction)\s+(\d{2}\.\d{2}\.\d{4})", parse_scope, re.I)
     m_bid = re.search(r"(?:поточна ставка|текущая ставка|current bid)\s*\$?\s*([\d\s,]+)", parse_scope, re.I)
     m_bn = re.search(r"Buy\s*Now\s*\$?\s*([\d\s,]+)", parse_scope, re.I)
-    m_upd = re.search(r"(?:Дані оновлено|Данные обновлены)\s+(\d{2}\.\d{2}\.\d{4})", joined, re.I)
-    m_seller = re.search(r"(?:Продавець|Продавец):\s*([^.\n]+)", parse_scope, re.I)
+    m_upd = re.search(r"(?:Дані оновлено|Данные обновлены|Updated)\s+(\d{2}\.\d{2}\.\d{4})", joined, re.I)
+    m_seller = re.search(r"(?:Продавець|Продавец|Seller):\s*([^.\n]+)", parse_scope, re.I)
 
     cur_bid = parse_usd(m_bid.group(1))[0] if m_bid else None
     bn = parse_usd(m_bn.group(1))[0] if m_bn else None
@@ -1352,7 +1368,7 @@ def _build_vehicle_report(
 
         cov = rec.get("coverage") or "Data found"
         src_cfg = smap.get(sid)
-        raw_src_url = rec.get("source_url")
+        raw_src_url = _normalize_source_url(sid, rec.get("source_url"))
         if cov == "Data found":
             if _is_concrete_source_url(raw_src_url, src_cfg):
                 cov_url = str(raw_src_url).strip()

@@ -326,8 +326,8 @@ sources:
     name: "Bid Rider"
     group: archive
     auctions: [IAAI, Copart]
-    base_url: "https://bid-rider.com/"
-    vin_url_template: "https://bid-rider.com/vin/{vin}"
+    base_url: "https://bid-rider.com/en/"
+    vin_url_template: "https://bid-rider.com/en/vin/{vin}"
     feed_group: unknown
     access:
       method: http_ssr
