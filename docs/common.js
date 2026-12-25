@@ -25,8 +25,10 @@ export function h(tag, attrs, ...kids) {
 const LINES = {'audi-q3-2021-2024': 'Audi Q3', 'audi-q5-2021-2024': 'Audi Q5', 'vw-tiguan-2022-2024': 'VW Tiguan'};
 export const lineName = (l) => LINES[l] || l;
 
-export const STATE = {upcoming: 'Предстоят торги', live: 'Идут торги', pending_result: 'Торги прошли, ждём результата', not_sold: 'Не продан', sold: 'Продан', disappeared: 'Исчез из выдачи', counteroffer: 'Встречное предложение', refused: 'Отказ продавца', won: 'Выигран'};
-export const DECISION = {new: 'Не принято', watching: 'В наблюдении', bidding: 'Участвуем в торгах', rejected: 'Отклонён'};
+// Статусы и решения показываем как в данных, только «_» заменяем пробелом
+const names = (...keys) => Object.fromEntries(keys.map((k) => [k, k.replaceAll('_', ' ')]));
+export const STATE = names('upcoming', 'live', 'pending_result', 'not_sold', 'sold', 'disappeared', 'counteroffer', 'refused', 'won');
+export const DECISION = names('new', 'watching', 'bidding', 'rejected');
 
 export const num = (v) => v == null ? '—' : Math.round(v).toLocaleString('en-US');
 export const usd = (v) => v == null ? '—' : (v < 0 ? '−$' : '$') + num(Math.abs(v));

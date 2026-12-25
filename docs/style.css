@@ -5,8 +5,8 @@
 @font-face{font-family:"IBM Plex Sans";font-weight:400;font-display:swap;src:url(fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2");unicode-range:U+20-7E, U+A0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
 @font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url(fonts/ibm-plex-sans-cyrillic-600-normal.woff2) format("woff2");unicode-range:U+20, U+A0, U+301, U+400-45F, U+490-491, U+4B0-4B1, U+2116}
 @font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url(fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2");unicode-range:U+20-7E, U+A0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD}
-:root{--fg:#1f1e1b;--muted:#6b6963;--bg:#faf9f5;--panel:#fff;--line:#e3e1d9;--grid:#eceae3;--ok:#1a7f4b;--warn:#9a5b00;--bad:#b3261e;--c0:#2a78d6;--c1:#d9591f;--c2:#168f62;--serif:"IBM Plex Serif",Georgia,"Times New Roman",serif;--sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-@media (prefers-color-scheme:dark){:root{--fg:#f3f1ea;--muted:#a3a099;--bg:#121211;--panel:#1c1c1a;--line:#33322e;--grid:#2b2a27;--ok:#5cc58f;--warn:#e3a94e;--bad:#f2837b;--c0:#5a9cec;--c1:#ee7f4b;--c2:#3bb586}}
+:root{--fg:#1f1e1b;--muted:#6b6963;--bg:#faf9f5;--panel:#fff;--line:#e3e1d9;--grid:#eceae3;--ok:#1a7f4b;--warn:#9a5b00;--bad:#b3261e;--c0:#2a78d6;--c1:#d9591f;--c2:#168f62;--p-blue:#1f62b5;--p-teal:#0b7285;--p-violet:#6d3fc0;--p-pink:#b0246f;--serif:"IBM Plex Serif",Georgia,"Times New Roman",serif;--sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme:dark){:root{--fg:#f3f1ea;--muted:#a3a099;--bg:#121211;--panel:#1c1c1a;--line:#33322e;--grid:#2b2a27;--ok:#5cc58f;--warn:#e3a94e;--bad:#f2837b;--c0:#5a9cec;--c1:#ee7f4b;--c2:#3bb586;--p-blue:#7ab2f2;--p-teal:#4cc3d3;--p-violet:#b99bf5;--p-pink:#f08cc0}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans);overflow-anchor:none}
@@ -81,11 +81,13 @@ details p{margin-top:8px}
 .chip:hover{filter:brightness(1.12)}
 .chip img{display:block;width:16px;height:16px;border-radius:4px}
 .chip.iaai{background:#c90008}.chip.copart{background:#0a56f7}.chip.vinscan{background:#ffae24;color:#0a1218}.chip.finalbid{background:#a61e2b}.chip.bid_rider{background:#1565e8}.chip.bidcars{background:#35414f}
-.intro{margin-top:-12px}
-/* Статус и решение: овальные, контурные, чтобы не путать с источниками */
-.pills{display:flex;flex-wrap:wrap;gap:8px}
-.pill{--p:var(--muted);border:1px solid var(--p);border-radius:999px;padding:3px 13px;font-size:13px;line-height:20px;color:var(--p)}
-.pill.info{--p:var(--c0)}.pill.good{--p:var(--ok)}.pill.warn{--p:var(--warn)}.pill.bad{--p:var(--bad)}
+.intro{margin-top:-8px!important}
+/* Статус торгов и решение: у каждой группы свои цвета, рядом они не совпадают */
+.title-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;max-width:100%}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{--p:var(--muted);border:1px solid var(--p);border-radius:999px;padding:0 9px;font-size:11px;line-height:18px;white-space:nowrap;color:var(--p);background:color-mix(in srgb,var(--p) 12%,transparent)}
+.state-upcoming{--p:var(--p-blue)}.state-live,.state-won{--p:var(--ok)}.state-pending_result,.state-counteroffer{--p:var(--warn)}.state-refused{--p:var(--bad)}
+.decision-new{--p:var(--p-teal)}.decision-watching{--p:var(--p-violet)}.decision-bidding{--p:var(--p-pink)}.decision-rejected{--p:var(--bad)}
 .note{font-size:13px;margin-top:10px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
 dl{margin-top:12px;font-size:13px}
