@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-24T23:08:00Z",
+  "updated_at": "2026-12-25T23:13:00Z",
   "sources": {
     "bid_rider": {
-      "data_found": 270,
+      "data_found": 362,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 274,
-      "matches_resolved": 259,
+      "field_observations": 413,
+      "matches_resolved": 396,
       "outliers": 0,
-      "conflicts": 13,
+      "conflicts": 27,
       "guard_triggers": 0
     },
     "copart": {
@@ -39,28 +39,28 @@
       "guard_triggers": 0
     },
     "finalbid": {
-      "data_found": 269,
+      "data_found": 361,
       "no_records": 1,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 787,
-      "matches_resolved": 787,
+      "field_observations": 1080,
+      "matches_resolved": 1080,
       "outliers": 0,
-      "conflicts": 33,
+      "conflicts": 50,
       "guard_triggers": 0
     },
     "vinscan": {
-      "data_found": 270,
+      "data_found": 362,
       "no_records": 1,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 661,
-      "matches_resolved": 661,
+      "field_observations": 893,
+      "matches_resolved": 893,
       "outliers": 0,
-      "conflicts": 33,
-      "guard_triggers": 66
+      "conflicts": 50,
+      "guard_triggers": 86
     },
     "lesniewski": {
       "data_found": 0,
@@ -87,13 +87,13 @@
       "guard_triggers": 0
     },
     "iaai": {
-      "data_found": 108,
+      "data_found": 160,
       "no_records": 0,
       "env_unavailable": 0,
       "challenge_unavailable": 0,
       "other_unavailable": 0,
-      "field_observations": 139,
-      "matches_resolved": 139,
+      "field_observations": 201,
+      "matches_resolved": 201,
       "outliers": 0,
       "conflicts": 5,
       "guard_triggers": 0
