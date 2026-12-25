@@ -123,7 +123,7 @@ function render(data) {
   const lot = data.lots.find((l) => l.lot_id === id);
   if (!lot) { $('title').textContent = 'Карточки с таким номером нет'; $('chips').replaceChildren(); $('pills').replaceChildren(); $('body').replaceChildren(); return; }
   const car = data.vehicles[lot.vin] || {}, L = lot.listing, e = lot.effective, last = lot.history?.last_known_seller_reserve;
-  const name = `${car.year} ${car.make} ${car.model} ${car.trim === 'unknown' ? '(комплектация неизвестна)' : car.trim} ${car.engine || ''}`.trim();
+  const name = `${car.year} ${car.make} ${car.model} ${trimName(car)} ${car.engine || ''}`.trim();
   document.title = `${name}, лот ${lot.lot_id}`; setTitle(name);
   $('pills').replaceChildren(pill('state', STATE, lot.auction_state, 'Статус торгов'), pill('decision', DECISION, lot.decision, 'Решение'));
   $('chips').replaceChildren(...links(lot).map(chip));

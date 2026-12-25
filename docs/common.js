@@ -47,7 +47,7 @@ export function day(v, year) {
 export const when = (v, none = '—') => v ? `${day(v)}${iso(v).length > 10 ? ' ' + iso(v).slice(11) : ''}` : none;
 
 export const auctionAt = (lot) => iso(lot.effective.live_at_gmt || lot.effective.timed_at_gmt || lot.listing.auction_start_gmt);
-export const trimName = (car, full) => (full ? car.trim_display : car.trim) === undefined ? '' : String(full ? car.trim_display : car.trim).replace(/^unknown\b/, 'комплектация неизвестна');
+export const trimName = (car, full) => String((full ? car.trim_display : car.trim) ?? '').replace(/^unknown\b(?: \((.+)\))?/, (_, engine) => engine ? `Unknown ${engine}` : 'Unknown');
 export const range = (o, k) => !o ? '—' : o[k + '_display'] != null ? o[k + '_display'].toFixed(1) : o[k + '_min'] != null ? `${o[k + '_min']}–${o[k + '_max']}` : '—';
 export const lotHref = (id) => `lot.html?id=${encodeURIComponent(id)}`;
 
