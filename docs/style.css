@@ -85,7 +85,7 @@ details p{margin-top:8px}
 .intro{margin-top:-8px!important}
 /* Статус торгов и решение: у каждой группы свои цвета, рядом они не совпадают */
 .title-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;max-width:100%}
-.pills{display:flex;flex-wrap:wrap;gap:6px;position:relative;top:-2px}
+.pills{display:flex;flex-wrap:wrap;gap:6px;position:relative;top:-1px}
 .pill{--p:var(--muted);border:1px solid var(--p);border-radius:999px;padding:0 9px;font-size:11px;line-height:18px;white-space:nowrap;color:var(--p);background:color-mix(in srgb,var(--p) 12%,transparent)}
 .state-upcoming{--p:var(--p-blue)}.state-live,.state-won{--p:var(--ok)}.state-pending_result,.state-counteroffer{--p:var(--warn)}.state-refused{--p:var(--bad)}
 .decision-new{--p:var(--p-teal)}.decision-watching{--p:var(--p-violet)}.decision-bidding{--p:var(--p-pink)}.decision-rejected{--p:var(--bad)}
