@@ -1,32 +1,76 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="same-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
   <title>Доска auctioneer</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #141413; color: #f5f4f0; margin: 2rem; line-height: 1.5; }
-    code { background: #262624; padding: 0.15rem 0.4rem; border-radius: 4px; }
-    .card { background: #1f1f1d; border: 1px solid #30302d; border-radius: 8px; padding: 1.25rem; max-width: 640px; }
-  </style>
+  <link rel="stylesheet" href="style.css">
+  <!-- D3 v7.9.2, официальная минимизированная сборка: https://d3js.org -->
+  <script defer src="vendor/d3.min.js"></script>
+  <script type="module" src="board.js"></script>
 </head>
 <body>
-  <div class="card">
+<main class="page">
+  <header>
     <h1>Доска auctioneer</h1>
-    <p id="status">Загрузка <code>./data.json</code>…</p>
-  </div>
-  <script>
-    fetch('./data.json?t=' + Date.now(), { cache: 'no-store' })
-      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then((d) => {
-        document.getElementById('status').innerHTML =
-          `SSOT <code>data.json</code> подключён (schema v${d.schema_version}, собрано <code>${d.generated_at}</code>): ` +
-          `автомобилей <b>${d.summary.vehicles_count}</b>, лотов <b>${d.summary.lots_count}</b>, ` +
-          `новых <b>${d.summary.new_active_count}</b>, в наблюдении <b>${d.summary.watching_count}</b>, в торгах <b>${d.summary.bidding_count}</b>.`;
-      })
-      .catch((err) => {
-        document.getElementById('status').textContent = 'Ошибка загрузки ./data.json: ' + err.message;
-      });
-  </script>
+    <p>Ближайшие торги среди новых лотов: <b id="next-day">—</b>, лотов в этот день: <b id="next-n">—</b>. Торги уже прошли, результата ещё нет: <b id="pending">—</b>.</p>
+    <p class="muted">Данные собраны <span id="updated">—</span>. Всё время по GMT.</p>
+    <p class="error" id="error" role="alert" hidden></p>
+  </header>
+
+  <section class="kpis" aria-label="Счётчики реестра">
+    <div class="card"><span class="num" id="k-new">—</span><span class="muted">новых, ждут решения</span></div>
+    <div class="card"><span class="num" id="k-watching">—</span><span class="muted">в наблюдении</span></div>
+    <div class="card"><span class="num" id="k-bidding">—</span><span class="muted">в торгах</span></div>
+    <div class="card"><span class="num" id="k-won">—</span><span class="muted">выиграно</span></div>
+    <div class="card"><span class="num" id="k-sold">—</span><span class="muted">продано, из <span id="k-lots">—</span> лотов в реестре</span></div>
+  </section>
+
+  <section class="card">
+    <h2>В работе: торги и наблюдение</h2>
+    <p class="muted">Сравните резерв с предельной ставкой: это максимум, при котором машина в Грузии обойдётся на 15% дешевле рынка.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Лот</th><th>Авто</th><th>Решение</th><th class="r">Пробег, тыс. миль</th><th class="r">D</th><th class="r">R</th><th class="r">Резерв</th><th class="r">Пред. ставка</th><th class="r">Под ключ</th><th class="r">Выгода к рынку</th><th>Торги</th></tr></thead>
+      <tbody id="focus"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <h2>Когда торги по новым лотам</h2>
+    <p class="muted">Число лотов по дням, только предстоящие торги</p>
+    <div class="plot" id="days"></div>
+  </section>
+
+  <section class="card">
+    <h2>Привлекательность и цена</h2>
+    <p class="muted">Чем правее и ниже, тем интереснее. Нажмите на точку, чтобы открыть карточку. Цена: резерв продавца, а если его нет, Buy Now. Горизонтальная черта означает, что комплектация неизвестна и D дан интервалом. Без цены и потому не показаны: <span id="no-price">—</span>.</p>
+    <div class="plot facets" id="scatter"></div>
+  </section>
+
+  <section class="card">
+    <h2>Новые лоты</h2>
+    <div class="controls">
+      <select id="f-line" aria-label="Модель"></select>
+      <select id="f-state" aria-label="Статус торгов"><option value="upcoming">Предстоящие торги</option><option value="pending_result">Ждут результата</option><option value="">Все статусы</option></select>
+      <select id="f-sort" aria-label="Сортировка"><option value="time">Сначала ближайшие</option><option value="d">Сначала высокий D</option><option value="price">Сначала дешёвые</option><option value="miles">Сначала малый пробег</option></select>
+      <label><input type="checkbox" id="f-exp"> Скрыть лоты без экспорта</label>
+      <span class="muted">Показано: <span id="shown">—</span></span>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Торги</th><th>Лот</th><th>Модель</th><th>Авто</th><th class="r">D</th><th class="r">Пробег, тыс. миль</th><th class="r">Ставка</th><th class="r">Резерв</th><th class="r">Buy Now</th><th>Сигналы</th></tr></thead>
+      <tbody id="new"></tbody>
+    </table></div>
+  </section>
+
+  <details>
+    <summary>Что означают D, R и сигналы</summary>
+    <p>D: привлекательность машины от 0 до 100 по комплектации, пробегу и двигателю, больше лучше. Цена и повреждения в ней не учтены. Сравнивать D можно только внутри одной модели.</p>
+    <p>R: риск восстановления от 0 до 100, меньше лучше. «Под ключ» и выгода к рынку взяты из оценки ввоза в Грузию.</p>
+    <p>«Уточнить год выпуска»: машина 2021 модельного года могла быть выпущена в 2020-м, тогда растаможка заметно дороже. «Подушки: нет данных»: на странице лота стоит прочерк.</p>
+  </details>
+</main>
 </body>
 </html>

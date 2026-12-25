@@ -21,6 +21,7 @@
 
 ## 2026-12-25 (UTC)
 
+- **Веб-интерфейс доски в [`docs/`](docs/) (GitHub Pages):** заглушка [`docs/index.html`](docs/index.html) заменена доской, добавлена карточка лота [`docs/lot.html`](docs/lot.html) (`lot.html?id=<lot_id>`). Данные читаются только из `./data.json`; решения владельца отправляются через `apply_decision.yml` с проверкой инвариантов из [`docs/CONTRACT.md`](docs/CONTRACT.md) §3.3, без токена страница работает в режиме просмотра. Чистая статика без сборки, D3 v7.9.2 лежит в [`docs/vendor/d3.min.js`](docs/vendor/d3.min.js).
 - **Жёсткий инвариант `counteroffer_usd` в бэкенде:** в [`tools/registry.py`](tools/registry.py) (`decide`, `apply-batch`, `audit`) запрещена запись ненулевого `counteroffer_usd`, если лот не находится в паре `decision: bidding` + `auction_state: counteroffer`; обновлены [`LOTS.md`](LOTS.md), [`docs/CONTRACT.md`](docs/CONTRACT.md) и [`tests/test_registry.py`](tests/test_registry.py).
 - **Бэкенд-фундамент для интерактивной доски на GitHub Pages (`export-json`, `apply-batch`, Actions):**
   - в [`tools/registry.py`](tools/registry.py) добавлены команды `export-json` (единый SSOT JSON `data.json` со всеми `searches`, `vehicles`, `lots`, `history.sources[]`, `summary` и `rules`) и `apply-batch` (атомарная валидация и применение пачки решений владельца из JSON через `--env-var` / `--file` / `--stdin` без shell-инъекций);
