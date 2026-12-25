@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Доска auctioneer</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #141413; color: #f5f4f0; margin: 2rem; line-height: 1.5; }
+    code { background: #262624; padding: 0.15rem 0.4rem; border-radius: 4px; }
+    .card { background: #1f1f1d; border: 1px solid #30302d; border-radius: 8px; padding: 1.25rem; max-width: 640px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Доска auctioneer</h1>
+    <p id="status">Загрузка <code>./data.json</code>…</p>
+  </div>
+  <script>
+    fetch('./data.json?t=' + Date.now(), { cache: 'no-store' })
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then((d) => {
+        document.getElementById('status').innerHTML =
+          `SSOT <code>data.json</code> подключён (schema v${d.schema_version}, собрано <code>${d.generated_at}</code>): ` +
+          `автомобилей <b>${d.summary.vehicles_count}</b>, лотов <b>${d.summary.lots_count}</b>, ` +
+          `новых <b>${d.summary.new_active_count}</b>, в наблюдении <b>${d.summary.watching_count}</b>, в торгах <b>${d.summary.bidding_count}</b>.`;
+      })
+      .catch((err) => {
+        document.getElementById('status').textContent = 'Ошибка загрузки ./data.json: ' + err.message;
+      });
+  </script>
+</body>
+</html>

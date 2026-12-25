@@ -1,0 +1,73 @@
+name: Deploy Auctioneer Board (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "registry/**"
+      - "searches/**"
+      - "rules/**"
+      - "tools/registry.py"
+      - "tools/mini_yaml.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref or SHA to build and deploy"
+        required: false
+        type: string
+        default: "main"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build static site and export SSOT data.json
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site
+          if [ -d docs ]; then
+            cp -R docs/. _site/
+          fi
+          rm -f _site/CONTRACT.md
+          touch _site/.nojekyll
+          SHA="$(git rev-parse HEAD)"
+          python3 tools/registry.py export-json --compact --out _site/data.json --commit-sha "$SHA" --repo "${{ github.repository }}"
+          python3 -c 'import json; d=json.load(open("_site/data.json", encoding="utf-8")); assert d["schema_version"]==1 and isinstance(d["lots"], list); print("Verified data.json:", d["summary"])'
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

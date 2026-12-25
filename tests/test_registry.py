@@ -235,6 +235,90 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
 
+    def test_export_json_and_apply_batch_atomic_validation(self) -> None:
+        # 1) export-json emits full SSOT contract with rules, summary, searches, vehicles, lots
+        out_json = self.tmp / "data.json"
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(out_json), "--commit-sha", "abc1234"]),
+            0,
+        )
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["commit_sha"], "abc1234")
+        self.assertEqual(data["workflow"]["apply_decision"], "apply_decision.yml")
+        self.assertEqual(data["summary"]["lots_count"], 1)
+        self.assertEqual(data["summary"]["new_active_count"], 1)
+        self.assertIn("WA1EAAFY0P2166632", data["vehicles"])
+        self.assertEqual(data["lots"][0]["lot_id"], "0-46141803")
+        self.assertEqual(data["lots"][0]["board_bucket"], "new")
+        self.assertIn("watching", data["rules"]["allowed_decision_transitions"]["bidding"])
+        self.assertNotIn("new", data["rules"]["allowed_decision_transitions"]["bidding"])
+
+        # 2) Atomic rollback: batch with valid item #1 + invalid item #2 mutates NOTHING on disk
+        bad_batch = [
+            {"lot_id": "0-46141803", "decision": "watching", "reason": "Looks good"},
+            {"lot_id": "0-46141803", "decision": "watching", "auction_state": "counteroffer", "counteroffer_usd": 15000},
+        ]
+        bad_file = self.tmp / "bad_batch.json"
+        bad_file.write_text(json.dumps(bad_batch), encoding="utf-8")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(bad_file)]), reg.EXIT_ERROR)
+        self.assertEqual(reg.load_all_lots(self.tmp)["0-46141803"]["decision"], "new")
+
+        # 3) Valid batch via env var: new -> bidding + counteroffer + v_limit
+        import os
+
+        good_batch = [
+            {
+                "lot_id": "0-46141803",
+                "decision": "bidding",
+                "auction_state": "counteroffer",
+                "v_limit_usd": 14650,
+                "counteroffer_usd": 15500,
+                "reason": "Insurance counteroffer",
+            }
+        ]
+        os.environ["TEST_AUCTIONEER_BATCH"] = json.dumps(good_batch)
+        try:
+            self.assertEqual(
+                reg.main(["--repo-root", str(self.tmp), "apply-batch", "--env-var", "TEST_AUCTIONEER_BATCH"]),
+                0,
+            )
+        finally:
+            os.environ.pop("TEST_AUCTIONEER_BATCH", None)
+
+        lot_after = reg.load_all_lots(self.tmp)["0-46141803"]
+        self.assertEqual(lot_after["decision"], "bidding")
+        self.assertEqual(lot_after["auction_state"], "counteroffer")
+        self.assertEqual(lot_after["v_limit_usd"], 14650)
+        self.assertEqual(lot_after["counteroffer_usd"], 15500)
+        self.assertEqual(lot_after["decision_reason"], "Insurance counteroffer")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+        # 4) Exit bidding+counteroffer -> watching+not_sold with v_limit reset (0 -> null) & auto-cleared counteroffer
+        exit_batch = self.tmp / "exit_batch.json"
+        exit_batch.write_text(json.dumps({
+            "lot_id": "0-46141803",
+            "decision": "watching",
+            "auction_state": "not_sold",
+            "v_limit_usd": 0,
+            "reason": "",
+        }), encoding="utf-8")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(exit_batch)]), 0)
+        lot_exit = reg.load_all_lots(self.tmp)["0-46141803"]
+        self.assertEqual(lot_exit["decision"], "watching")
+        self.assertEqual(lot_exit["auction_state"], "not_sold")
+        self.assertIsNone(lot_exit["v_limit_usd"])
+        self.assertIsNone(lot_exit["counteroffer_usd"])
+        self.assertIsNone(lot_exit["decision_reason"])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+        # 5) Re-export JSON reflects updated bucket & counts
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(out_json)]), 0)
+        data2 = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data2["summary"]["watching_count"], 1)
+        self.assertEqual(data2["summary"]["new_active_count"], 0)
+        self.assertEqual(data2["lots"][0]["board_bucket"], "watching")
+
 
 if __name__ == "__main__":
     unittest.main()

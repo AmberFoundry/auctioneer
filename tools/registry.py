@@ -10,7 +10,9 @@ Entities (strict 3NF separation in main, zero PRs / zero lot/* branches):
 Subcommands:
   list-searches   List all searches and their lifecycle statuses.
   board           Synchronize vehicle back-link tables and regenerate BOARD.md.
+  export-json     Export unified SSOT JSON bundle (data.json) for GitHub Pages / web UI.
   decide          Record owner decision and/or participant auction_state on lot(s).
+  apply-batch     Atomically validate and apply JSON batch of owner decisions (for CI/UI).
   reconcile       Report lots out of current search criteria or under suspended searches.
   audit           Validate searches, vehicles, lots, foreign keys, and enum invariants.
 """
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -914,6 +917,555 @@ def sync_all_vehicle_backlinks(repo_root: Path) -> int:
 # BOARD.md generation
 # ---------------------------------------------------------------------------
 
+def _lot_signal_codes(
+    lot: dict[str, Any],
+    vehicle: dict[str, Any] | None,
+    sibling_lots: list[dict[str, Any]],
+    *,
+    out_of_criteria_reasons: list[str] | None = None,
+    search_suspended: bool = False,
+) -> list[str]:
+    """Return machine-readable signal codes for a lot (used by JSON export)."""
+    codes: list[str] = []
+    astate = str(lot.get("auction_state") or "upcoming")
+    dec = str(lot.get("decision") or "new")
+    lst = lot.get("listing") or {}
+    veh = (vehicle or {}).get("vehicle") or {}
+
+    if dec == "bidding" and astate == "counteroffer":
+        codes.append("counteroffer")
+    elif dec == "bidding" and astate in ("refused", "not_sold"):
+        codes.append(f"bidding_{astate}")
+    elif dec in ("bidding", "watching") and astate == "disappeared":
+        codes.append("disappeared")
+
+    if search_suspended and dec in ("bidding", "watching"):
+        codes.append("search_suspended")
+    if out_of_criteria_reasons and dec in ("bidding", "watching"):
+        codes.append("out_of_criteria")
+    if any(s.get("lot_id") != lot.get("lot_id") for s in sibling_lots):
+        codes.append("relist")
+    if lst.get("seller_status") == "likely_insurance":
+        codes.append("likely_insurance")
+    if lst.get("export_ok") is False:
+        codes.append("no_export")
+    if veh.get("year") == 2021 and not veh.get("manufacture_year"):
+        codes.append("check_2020_mfg")
+    if lst.get("keys") and "missing" in str(lst["keys"]).lower():
+        codes.append("no_keys")
+    if lst.get("airbags") and str(lst["airbags"]).lower() not in ("intact", "none", "not deployed"):
+        codes.append("srs_check")
+    return codes
+
+
+def _git_head_sha(repo_root: Path) -> str | None:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            sha = res.stdout.strip()
+            return sha or None
+    except Exception:
+        pass
+    return None
+
+
+def build_board_json(
+    repo_root: Path,
+    *,
+    generated_at: str | None = None,
+    commit_sha: str | None = None,
+    repo_slug: str = "AmberFoundry/auctioneer",
+) -> dict[str, Any]:
+    """Build unified SSOT JSON bundle for interactive web UI (GitHub Pages)."""
+    searches = load_searches(repo_root)
+    common_rules = load_yaml_file(repo_root / "rules" / "common.yaml") if (repo_root / "rules" / "common.yaml").exists() else {}
+    vehicles = load_all_vehicles(repo_root)
+    lots = load_all_lots(repo_root)
+
+    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lot in lots.values():
+        lots_by_vin[str(lot["vin"]).upper()].append(lot)
+
+    s_by_line = searches_by_line(searches)
+
+    lot_match_info: dict[str, dict[str, Any]] = {}
+    for lid, lot in lots.items():
+        veh = vehicles.get(lot["vin"])
+        line = str(lot.get("line") or "")
+        line_searches = s_by_line.get(line) or []
+        active_searches = [s for s in line_searches if s.get("status") == "active"]
+        all_suspended = bool(line_searches) and all(s.get("status") in ("suspended", "retired") for s in line_searches)
+
+        matched_active: list[str] = []
+        fail_reasons: list[str] = []
+        for scfg in active_searches:
+            if veh is None:
+                continue
+            ok, reas = evaluate_lot_against_search(veh, lot, scfg, common_rules)
+            if ok:
+                matched_active.append(scfg["id"])
+            else:
+                fail_reasons.extend(reas)
+
+        lot_match_info[lid] = {
+            "matched_active": matched_active,
+            "matches_any_active": bool(matched_active),
+            "out_of_criteria_reasons": [] if matched_active else list(dict.fromkeys(fail_reasons)),
+            "all_suspended": all_suspended,
+        }
+
+    bidding_cnt = 0
+    watching_cnt = 0
+    new_active_cnt = 0
+    won_cnt = 0
+    sold_cnt = 0
+    rejected_cnt = 0
+    new_disappeared_cnt = 0
+    new_hidden_ooc_cnt = 0
+
+    new_by_search_cnt: dict[str, int] = defaultdict(int)
+    lot_entries: list[dict[str, Any]] = []
+
+    for lid in sorted(lots.keys()):
+        lot = lots[lid]
+        vin = str(lot["vin"]).upper()
+        veh = vehicles.get(vin)
+        siblings = lots_by_vin.get(vin, [])
+        dec = str(lot.get("decision") or "new")
+        astate = str(lot.get("auction_state") or "upcoming")
+        mi = lot_match_info[lid]
+
+        if astate == "won":
+            bucket = "won"
+            won_cnt += 1
+        elif astate == "sold":
+            bucket = "sold"
+            sold_cnt += 1
+        elif dec == "rejected":
+            bucket = "rejected"
+            rejected_cnt += 1
+        elif dec == "bidding":
+            bucket = "bidding"
+            bidding_cnt += 1
+        elif dec == "watching":
+            bucket = "watching"
+            watching_cnt += 1
+        elif astate == "disappeared":
+            bucket = "hidden_disappeared"
+            new_disappeared_cnt += 1
+        elif mi["matches_any_active"]:
+            bucket = "new"
+            new_active_cnt += 1
+            for sid in mi["matched_active"]:
+                new_by_search_cnt[sid] += 1
+        else:
+            bucket = "hidden_out_of_criteria"
+            new_hidden_ooc_cnt += 1
+
+        clean_lot = _strip_internal_keys(lot)
+        eff = _lot_effective_prices(lot)
+        sigs = _lot_signal_codes(
+            lot,
+            veh,
+            siblings,
+            out_of_criteria_reasons=mi["out_of_criteria_reasons"],
+            search_suspended=mi["all_suspended"],
+        )
+        sibling_ids = sorted(str(s["lot_id"]) for s in siblings if s.get("lot_id") != lid)
+
+        lot_entries.append({
+            "lot_id": lid,
+            "vin": vin,
+            "line": clean_lot.get("line"),
+            "platform": clean_lot.get("platform"),
+            "url": clean_lot.get("url"),
+            "iaai_item_id": clean_lot.get("iaai_item_id"),
+            "card_path": lot.get("_path"),
+            "first_seen_at": clean_lot.get("first_seen_at"),
+            "last_seen_at": clean_lot.get("last_seen_at"),
+            "first_snapshot": clean_lot.get("first_snapshot"),
+            "auction_state": astate,
+            "decision": dec,
+            "decision_reason": clean_lot.get("decision_reason"),
+            "decision_at": clean_lot.get("decision_at"),
+            "v_limit_usd": clean_lot.get("v_limit_usd"),
+            "counteroffer_usd": clean_lot.get("counteroffer_usd"),
+            "board_bucket": bucket,
+            "matched_active_searches": mi["matched_active"],
+            "matches_active_search": mi["matches_any_active"],
+            "out_of_criteria_reasons": mi["out_of_criteria_reasons"],
+            "search_suspended": mi["all_suspended"],
+            "sibling_lot_ids": sibling_ids,
+            "effective": {
+                "current_bid_usd": eff.get("current_bid_usd"),
+                "seller_reserve_usd": eff.get("seller_reserve_usd"),
+                "buy_now_usd": eff.get("buy_now_usd"),
+                "sale_type": eff.get("sale_type"),
+                "live_at_gmt": eff.get("live_at_gmt"),
+                "timed_at_gmt": eff.get("timed_at_gmt"),
+            },
+            "signals": sigs,
+            "listing": clean_lot.get("listing") or {},
+            "history": clean_lot.get("history"),
+            "desire": clean_lot.get("desire"),
+            "repair": clean_lot.get("repair"),
+            "value": clean_lot.get("value"),
+            "open_questions": list(clean_lot.get("open_questions") or []),
+            "notes": lot.get("_notes"),
+        })
+
+    search_entries: list[dict[str, Any]] = []
+    for sid in sorted(searches.keys()):
+        scfg = searches[sid]
+        line = str(scfg.get("line") or sid)
+        line_lots = [l for l in lots.values() if l.get("line") == line]
+        b_c = sum(1 for l in line_lots if l.get("decision") == "bidding" and l.get("auction_state") not in FINAL_AUCTION_STATES)
+        w_c = sum(1 for l in line_lots if l.get("decision") == "watching" and l.get("auction_state") not in FINAL_AUCTION_STATES)
+        site_cfg = scfg.get("site") or {}
+        search_entries.append({
+            "id": sid,
+            "line": line,
+            "status": scfg.get("status") or "active",
+            "suspended_at": scfg.get("suspended_at"),
+            "suspended_reason": scfg.get("suspended_reason"),
+            "retired_at": scfg.get("retired_at"),
+            "retired_reason": scfg.get("retired_reason"),
+            "site": {
+                "url": site_cfg.get("url"),
+                "make": site_cfg.get("make"),
+                "model": site_cfg.get("model"),
+                "year": site_cfg.get("year"),
+                "odometer_mi": site_cfg.get("odometer_mi"),
+            },
+            "counts": {
+                "bidding": b_c,
+                "watching": w_c,
+                "new_active": new_by_search_cnt.get(sid, 0),
+                "total_lots": len(line_lots),
+            },
+        })
+
+    vehicle_entries: dict[str, dict[str, Any]] = {}
+    for vin in sorted(vehicles.keys()):
+        vobj = vehicles[vin]
+        v = vobj.get("vehicle") or {}
+        v_lids = sorted(str(l["lot_id"]) for l in lots_by_vin.get(vin, []))
+        vehicle_entries[vin] = {
+            "vin": vin,
+            "line": vobj.get("line"),
+            "make": v.get("make"),
+            "model": v.get("model"),
+            "year": v.get("year"),
+            "manufacture_year": v.get("manufacture_year"),
+            "manufacture_date_raw": v.get("manufacture_date_raw"),
+            "trim": v.get("trim"),
+            "engine": v.get("engine"),
+            "trim_display": _trim_display(v),
+            "body": v.get("body"),
+            "drive": v.get("drive"),
+            "confirmed_packages": list(v.get("confirmed_packages") or []),
+            "window_sticker_source": v.get("window_sticker_source"),
+            "first_seen_at": v.get("first_seen_at"),
+            "external_history_rounds": list(vobj.get("external_history_rounds") or []),
+            "lot_ids": v_lids,
+            "notes": vobj.get("_notes"),
+            "card_path": vobj.get("_path"),
+        }
+
+    return {
+        "schema_version": 1,
+        "generated_at": generated_at or utc_now_iso(),
+        "commit_sha": commit_sha if commit_sha is not None else _git_head_sha(repo_root),
+        "repo": repo_slug,
+        "workflow": {
+            "apply_decision": "apply_decision.yml",
+            "branch": "main",
+            "input_name": "decisions_json",
+        },
+        "rules": {
+            "decisions": list(DECISIONS),
+            "public_auction_states": list(PUBLIC_AUCTION_STATES),
+            "participant_auction_states": list(PARTICIPANT_AUCTION_STATES),
+            "final_auction_states": list(FINAL_AUCTION_STATES),
+            "allowed_decision_transitions": {k: sorted(v) for k, v in ALLOWED_DECISION_TRANSITIONS.items()},
+        },
+        "summary": {
+            "vehicles_count": len(vehicles),
+            "lots_count": len(lots),
+            "bidding_count": bidding_cnt,
+            "watching_count": watching_cnt,
+            "new_active_count": new_active_cnt,
+            "won_count": won_cnt,
+            "rejected_count": rejected_cnt,
+            "sold_count": sold_cnt,
+            "new_disappeared_count": new_disappeared_cnt,
+            "new_hidden_out_of_criteria_count": new_hidden_ooc_cnt,
+        },
+        "searches": search_entries,
+        "vehicles": vehicle_entries,
+        "lots": lot_entries,
+    }
+
+
+def cmd_export_json(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    payload = build_board_json(
+        repo_root,
+        commit_sha=args.commit_sha,
+        repo_slug=args.repo,
+    )
+    indent = None if args.compact else 2
+    text = json.dumps(payload, ensure_ascii=False, indent=indent) + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        if not out_path.is_absolute():
+            out_path = repo_root / out_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8", newline="\n")
+        print(json.dumps({
+            "status": "ok",
+            "out": str(out_path),
+            "lots_count": payload["summary"]["lots_count"],
+            "vehicles_count": payload["summary"]["vehicles_count"],
+            "generated_at": payload["generated_at"],
+        }, ensure_ascii=False))
+    else:
+        print(text, end="")
+    return EXIT_OK
+
+
+_BATCH_ALLOWED_KEYS = {
+    "lot_id",
+    "decision",
+    "auction_state",
+    "reason",
+    "v_limit",
+    "v_limit_usd",
+    "counteroffer",
+    "counteroffer_usd",
+    "force",
+}
+_BATCH_MAX_ITEMS = 100
+
+
+def apply_decision_batch(
+    repo_root: Path,
+    raw_payload: Any,
+    *,
+    now: str | None = None,
+) -> tuple[bool, list[dict[str, Any]], str | None]:
+    """Atomically validate and apply a JSON object or list of owner decision updates.
+
+    Returns (ok, changed_records, error_message). If any item fails validation,
+    NO files are written to disk.
+    """
+    if isinstance(raw_payload, dict):
+        items = [raw_payload]
+    elif isinstance(raw_payload, list):
+        items = raw_payload
+    else:
+        return False, [], "Payload must be a JSON object or array of objects"
+
+    if not items:
+        return False, [], "Batch is empty"
+    if len(items) > _BATCH_MAX_ITEMS:
+        return False, [], f"Batch exceeds maximum allowed size ({_BATCH_MAX_ITEMS})"
+
+    vehicles = load_all_vehicles(repo_root)
+    lots = load_all_lots(repo_root)
+    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lot in lots.values():
+        lots_by_vin[str(lot["vin"]).upper()].append(lot)
+
+    # Phase 1: Validate every item in memory on a working copy (atomic all-or-nothing)
+    ts = now or utc_now_iso()
+    working: dict[str, dict[str, Any]] = {}
+    planned_changes: list[dict[str, Any]] = []
+
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, [], f"Item #{idx}: must be a JSON object"
+        unknown_keys = sorted(set(item.keys()) - _BATCH_ALLOWED_KEYS)
+        if unknown_keys:
+            return False, [], f"Item #{idx}: unknown key(s): {', '.join(unknown_keys)}"
+
+        lid = str(item.get("lot_id") or "").strip()
+        if not lid or not LOT_ID_RE.fullmatch(lid):
+            return False, [], f"Item #{idx}: invalid or missing lot_id `{lid}`"
+        if lid not in lots:
+            return False, [], f"Item #{idx}: lot not found in registry/lots/: {lid}"
+
+        has_mutation = any(
+            k in item for k in ("decision", "auction_state", "reason", "v_limit", "v_limit_usd", "counteroffer", "counteroffer_usd")
+        )
+        if not has_mutation:
+            return False, [], f"Item #{idx} ({lid}): no decision/auction_state/reason/v_limit/counteroffer fields specified"
+
+        if "v_limit" in item and "v_limit_usd" in item:
+            return False, [], f"Item #{idx} ({lid}): specify only one of v_limit or v_limit_usd"
+        if "counteroffer" in item and "counteroffer_usd" in item:
+            return False, [], f"Item #{idx} ({lid}): specify only one of counteroffer or counteroffer_usd"
+
+        lot_copy = working.get(lid)
+        if lot_copy is None:
+            lot_copy = json.loads(json.dumps(lots[lid]))
+            working[lid] = lot_copy
+
+        old_dec = str(lot_copy.get("decision") or "new")
+        old_state = str(lot_copy.get("auction_state") or "upcoming")
+
+        dec_given = "decision" in item and item["decision"] is not None
+        state_given = "auction_state" in item and item["auction_state"] is not None
+        new_dec = str(item["decision"]).strip() if dec_given else old_dec
+        new_state = str(item["auction_state"]).strip() if state_given else old_state
+        force = bool(item.get("force", False))
+
+        if new_dec not in DECISIONS:
+            return False, [], f"Item #{idx} ({lid}): invalid decision `{new_dec}`"
+        if new_state not in AUCTION_STATES:
+            return False, [], f"Item #{idx} ({lid}): invalid auction_state `{new_state}`"
+
+        if dec_given and not force:
+            allowed = ALLOWED_DECISION_TRANSITIONS.get(old_dec, set())
+            if new_dec not in allowed:
+                return False, [], f"Item #{idx} ({lid}): transition {old_dec} -> {new_dec} not allowed (set force=true to override)"
+
+        if new_state in PARTICIPANT_AUCTION_STATES and new_dec != "bidding":
+            return (
+                False,
+                [],
+                f"Item #{idx} ({lid}): participant auction_state `{new_state}` requires decision=`bidding` (got `{new_dec}`)",
+            )
+
+        lot_copy["decision"] = new_dec
+        lot_copy["auction_state"] = new_state
+
+        if dec_given or "reason" in item:
+            lot_copy["decision_at"] = ts
+        if "reason" in item:
+            rval = item["reason"]
+            if rval is None or str(rval).strip() == "":
+                lot_copy["decision_reason"] = None
+            else:
+                lot_copy["decision_reason"] = str(rval).strip()
+
+        v_key = "v_limit_usd" if "v_limit_usd" in item else ("v_limit" if "v_limit" in item else None)
+        if v_key is not None:
+            vval = item[v_key]
+            if vval is None or vval == "":
+                lot_copy["v_limit_usd"] = None
+            else:
+                try:
+                    vf = float(vval)
+                except (TypeError, ValueError):
+                    return False, [], f"Item #{idx} ({lid}): invalid {v_key} `{vval}`"
+                if vf < 0:
+                    return False, [], f"Item #{idx} ({lid}): {v_key} must be >= 0"
+                lot_copy["v_limit_usd"] = int(round(vf)) if vf > 0 else None
+
+        c_key = "counteroffer_usd" if "counteroffer_usd" in item else ("counteroffer" if "counteroffer" in item else None)
+        if c_key is not None:
+            cval = item[c_key]
+            if cval is None or cval == "":
+                lot_copy["counteroffer_usd"] = None
+            else:
+                try:
+                    cf = float(cval)
+                except (TypeError, ValueError):
+                    return False, [], f"Item #{idx} ({lid}): invalid {c_key} `{cval}`"
+                if cf < 0:
+                    return False, [], f"Item #{idx} ({lid}): {c_key} must be >= 0"
+                lot_copy["counteroffer_usd"] = int(round(cf)) if cf > 0 else None
+        elif state_given and new_state != "counteroffer":
+            lot_copy["counteroffer_usd"] = None
+
+        planned_changes.append({
+            "lot_id": lid,
+            "vin": str(lot_copy["vin"]).upper(),
+            "decision": f"{old_dec} -> {new_dec}",
+            "auction_state": f"{old_state} -> {new_state}",
+            "reason": lot_copy.get("decision_reason"),
+            "v_limit_usd": lot_copy.get("v_limit_usd"),
+            "counteroffer_usd": lot_copy.get("counteroffer_usd"),
+        })
+
+    # Phase 2: All items valid — persist to SSOT cards and rebuild BOARD.md
+    affected_vins: set[str] = set()
+    for lid, updated_lot in working.items():
+        orig_notes = lots[lid].get("_notes")
+        vin = str(updated_lot["vin"]).upper()
+        lots[lid] = updated_lot
+        lots[lid]["_notes"] = orig_notes
+        lots_by_vin[vin] = [updated_lot if s["lot_id"] == lid else s for s in lots_by_vin[vin]]
+        affected_vins.add(vin)
+
+    for lid, updated_lot in working.items():
+        vin = str(updated_lot["vin"]).upper()
+        save_lot_card(
+            repo_root,
+            updated_lot,
+            vehicles.get(vin),
+            sibling_lots=lots_by_vin.get(vin, []),
+        )
+
+    for vin in sorted(affected_vins):
+        if vin in vehicles:
+            save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []))
+
+    write_board(repo_root, sync_vehicles=False)
+    return True, planned_changes, None
+
+
+def cmd_apply_batch(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    sources_set = sum(bool(x) for x in (args.file, args.env_var, args.stdin))
+    if sources_set != 1:
+        print("[error] Specify exactly one of --file, --env-var, or --stdin", file=sys.stderr)
+        return EXIT_ERROR
+
+    if args.file:
+        raw_text = Path(args.file).read_text(encoding="utf-8")
+    elif args.env_var:
+        raw_text = os.environ.get(args.env_var, "")
+        if not raw_text.strip():
+            print(f"[error] Environment variable `{args.env_var}` is empty or unset", file=sys.stderr)
+            return EXIT_ERROR
+    else:
+        raw_text = sys.stdin.read()
+
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        print(f"[error] Invalid JSON payload: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    ok, changed, err = apply_decision_batch(repo_root, parsed)
+    if not ok:
+        print(f"[error] {err}", file=sys.stderr)
+        return EXIT_ERROR
+
+    if args.commit:
+        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
+        if diff.returncode != 0:
+            lot_summary = ", ".join(dict.fromkeys(c["lot_id"] for c in changed[:5]))
+            if len(changed) > 5:
+                lot_summary += f" (+{len(changed) - 5})"
+            msg = f"Decision update: {len(changed)} lot(s) [{lot_summary}]"
+            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True, capture_output=True)
+            if args.push:
+                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
+
+    print(json.dumps({"status": "ok", "updated_count": len(changed), "updated": changed}, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
 def _lot_flags_summary(
     lot: dict[str, Any],
     vehicle: dict[str, Any] | None,
@@ -1528,6 +2080,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp_b.add_argument("--no-sync-vehicles", action="store_true")
     sp_b.set_defaults(func=cmd_board)
 
+    sp_ex = sub.add_parser("export-json", help="Export unified SSOT JSON bundle for GitHub Pages / web UI")
+    sp_ex.add_argument("--out", default=None, help="Output file path (prints to stdout if omitted)")
+    sp_ex.add_argument("--compact", action="store_true", help="Emit minified single-line JSON")
+    sp_ex.add_argument("--commit-sha", default=None, help="Override commit SHA metadata")
+    sp_ex.add_argument("--repo", default="AmberFoundry/auctioneer", help="Repository owner/name metadata")
+    sp_ex.set_defaults(func=cmd_export_json)
+
     sp_d = sub.add_parser("decide", help="Update owner decision and/or participant auction_state on lot(s)")
     sp_d.add_argument("--lot", required=True, help="Comma/space-separated lot_id(s)")
     sp_d.add_argument("--decision", choices=list(DECISIONS), default=None)
@@ -1539,6 +2098,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_d.add_argument("--commit", action="store_true", help="Commit changes to main")
     sp_d.add_argument("--push", action="store_true", help="Push main after commit")
     sp_d.set_defaults(func=cmd_decide)
+
+    sp_ab = sub.add_parser("apply-batch", help="Atomically validate and apply JSON batch of owner decisions")
+    sp_ab.add_argument("--file", default=None, help="Path to JSON file containing decision object or list")
+    sp_ab.add_argument("--env-var", default=None, help="Environment variable name holding JSON payload")
+    sp_ab.add_argument("--stdin", action="store_true", help="Read JSON payload from stdin")
+    sp_ab.add_argument("--commit", action="store_true", help="Commit changes to main")
+    sp_ab.add_argument("--push", action="store_true", help="Push main after commit")
+    sp_ab.set_defaults(func=cmd_apply_batch)
 
     sp_r = sub.add_parser("reconcile", help="Report lots outside current search criteria or under suspended search")
     sp_r.add_argument("--search", required=True)

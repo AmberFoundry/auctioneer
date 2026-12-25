@@ -1,0 +1,124 @@
+name: Apply Owner Decision
+
+on:
+  workflow_dispatch:
+    inputs:
+      decisions_json:
+        description: "JSON object or array of owner decision updates (see docs/CONTRACT.md)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: "auctioneer-main-write"
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: github.actor == 'martyszewski'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      new_sha: ${{ steps.apply_and_push.outputs.new_sha }}
+      updated_count: ${{ steps.apply_and_push.outputs.updated_count }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate, apply decisions, audit, and push to main
+        id: apply_and_push
+        env:
+          DECISIONS_JSON: ${{ inputs.decisions_json }}
+        run: |
+          set -euo pipefail
+          git config user.name "auctioneer-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              git fetch origin main
+              git reset --hard origin/main
+            fi
+
+            python3 tools/registry.py apply-batch --env-var DECISIONS_JSON > /tmp/apply_result.json
+            python3 tools/registry.py audit
+
+            git add registry/ BOARD.md
+            if git diff --cached --quiet; then
+              echo "No repository changes needed."
+              break
+            fi
+
+            COMMIT_MSG="$(python3 - <<'PY'
+          import json
+          with open("/tmp/apply_result.json", encoding="utf-8") as fh:
+              res = json.load(fh)
+          upd = res.get("updated") or []
+          lids = list(dict.fromkeys(u["lot_id"] for u in upd))
+          head = ", ".join(lids[:5]) + (f" (+{len(lids) - 5})" if len(lids) > 5 else "")
+          print(f"Decision update via UI: {len(upd)} lot(s) [{head}]")
+          PY
+          )"
+            git commit -m "$COMMIT_MSG"
+
+            if git push origin main; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to push to main after 3 attempts due to concurrent updates."
+              exit 1
+            fi
+            sleep 2
+          done
+
+          NEW_SHA="$(git rev-parse HEAD)"
+          echo "new_sha=$NEW_SHA" >> "$GITHUB_OUTPUT"
+
+          python3 - <<'PY'
+          import json
+          import os
+
+          with open("/tmp/apply_result.json", encoding="utf-8") as fh:
+              res = json.load(fh)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_fh:
+              out_fh.write(f"updated_count={res.get('updated_count', 0)}\n")
+
+          lines = [
+              "### Applied Owner Decisions",
+              "",
+              "| Lot | VIN | Decision | Auction State | Limit | Counteroffer | Reason |",
+              "|---|---|---|---|---:|---:|---|",
+          ]
+          for u in res.get("updated") or []:
+              v_lim = u.get("v_limit_usd")
+              c_off = u.get("counteroffer_usd")
+              vl = f"${v_lim:,}" if v_lim is not None else "—"
+              co = f"${c_off:,}" if c_off is not None else "—"
+              reas = str(u.get("reason") or "—").replace("|", "\\|")
+              lines.append(
+                  f"| `{u['lot_id']}` | `{u['vin']}` | `{u['decision']}` | `{u['auction_state']}` | {vl} | {co} | {reas} |"
+              )
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sum_fh:
+              sum_fh.write("\n".join(lines) + "\n")
+          PY
+
+  deploy_pages:
+    needs: apply
+    uses: ./.github/workflows/pages.yml
+    with:
+      ref: ${{ needs.apply.outputs.new_sha }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

@@ -16,6 +16,7 @@
 | [REPAIR.md](REPAIR.md) | Ось `R` (Restoration Risk): гейты, диагностика приборки и кузова, риск восстановления |
 | [VALUE.md](VALUE.md) | Ось `V` (Value Assessment): экономика ввоза в Грузию, растаможка, рынок `myauto.ge`, `b_max` |
 | [CHANGELOG.md](CHANGELOG.md) | Журнал системных изменений |
+| [docs/CONTRACT.md](docs/CONTRACT.md) | Технический контракт GitHub Pages (`data.json` и `apply_decision.yml`) для интерактивной доски в `docs/` |
 
 ## Структура репозитория
 
@@ -26,3 +27,4 @@
 - `snapshots/<line>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
 - `state/` — системный кэш отсеянных лотов (`excluded_lots.json`) и метрики источников (`source_metrics.json`).
 - `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `history.py`, `scoring.py`, `mini_yaml.py`, `bidcars_extract.js`).
+- `docs/` и `.github/workflows/` — статический веб-интерфейс доски (GitHub Pages) и workflow деплоя (`pages.yml`) / записи решений владельца (`apply_decision.yml`).
