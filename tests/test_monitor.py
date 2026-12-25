@@ -99,7 +99,8 @@ class TestDomainRules(unittest.TestCase):
         self.assertEqual(monitor.check_search_vehicle_filters(d_sb, self.q5_search, 2024, 15), "body_excluded:Sportback")
 
         d_hyb = monitor.decode_vin("WA1F2AFY0R2000003", self.q5_rules, horsepower=362)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_hyb, self.q5_search, 2024, 15), "engine_excluded:55 TFSI e")
+        self.assertEqual(d_hyb["formatted_trim"], "Prestige 55 TFSI e")
+        self.assertIsNone(monitor.check_search_vehicle_filters(d_hyb, self.q5_search, 2024, 15))
 
         d_q3 = monitor.decode_vin("WA1DECF32R1157505", self.q3_rules, horsepower=228)
         self.assertEqual(d_q3["formatted_trim"], "Premium 45 TFSI")

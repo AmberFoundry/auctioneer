@@ -1,4 +1,4 @@
-# Поиск: Audi Q5 40/45 TFSI 2021–2024, все комплектации
+# Поиск: Audi Q5 40/45/55 TFSI e 2021–2024, все комплектации
 # Общие правила: rules/common.yaml (пояснения: rules/common.md)
 # Правила модели: rules/audi-q5-2021-2024.yaml (пояснения: rules/audi-q5-2021-2024.md)
 
@@ -19,8 +19,7 @@ site:
 trims:
   include: [Premium, Premium Plus, Prestige]
 engine:
-  include: [40 TFSI, 45 TFSI]
-  exclude: [55 TFSI e]
+  include: [40 TFSI, 45 TFSI, 55 TFSI e]   # 55 TFSI e (PHEV) возвращён по решению владельца 25.12.2026
 body:
   exclude: [Sportback]   # специфичный кузов, решение владельца поиска 22.12.2026
 

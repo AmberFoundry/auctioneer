@@ -69,10 +69,14 @@ class TestDesirabilityCalibration(unittest.TestCase):
         self.assertEqual(d_23_pre_60["d_display"], 82.1)
         self.assertGreater(d_23_pp_33["d_raw"], d_23_pre_60["d_raw"] + 10.0)
 
-        # Engine gap: 45 TFSI vs 40 TFSI = exactly +7.0 pts
+        # Engine gap: 45 TFSI vs 40 TFSI = exactly +7.0 pts; 55 TFSI e (PHEV) = 100 (on par with 45 TFSI)
         d_24_pr_40_16 = sc.compute_desirability(self.q5, 2024, "Premium", "40 TFSI", 16)
         self.assertEqual(d_24_pr_40_16["d_display"], 83.7)
         self.assertAlmostEqual(d_24_pr_16_base["d_raw"] - d_24_pr_40_16["d_raw"], 7.0, places=5)
+        d_24_pre_55_15 = sc.compute_desirability(self.q5, 2024, "Prestige", "55 TFSI e", 15)
+        d_24_pre_45_15 = sc.compute_desirability(self.q5, 2024, "Prestige", "45 TFSI", 15)
+        self.assertEqual(d_24_pre_55_15["components"]["engine"], 100.0)
+        self.assertEqual(d_24_pre_55_15["d_raw"], d_24_pre_45_15["d_raw"])
 
     def test_q3_and_tiguan_calibration(self) -> None:
         d_q3_top = sc.compute_desirability(self.q3, 2024, "Premium Plus", "45 TFSI", 18)
