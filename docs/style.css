@@ -67,9 +67,9 @@ details p{margin-top:8px}
 .back{flex:none;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border:1px solid var(--line);border-radius:8px}
 .back:hover{background:var(--panel)}
 .back svg{width:18px;height:18px}
-.lot-title{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;min-height:36px;min-width:0}
+.lot-title{flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
 /* Длинное название: многоточие, периодически бегущая строка, по нажатию целиком */
-.lot-title h1{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lot-title h1{max-width:100%;padding:2.5px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .lot-title h1.cut{cursor:pointer}
 .lot-title h1.full{white-space:normal}
 .lot-title h1.run{text-overflow:clip}
@@ -81,7 +81,11 @@ details p{margin-top:8px}
 .chip:hover{filter:brightness(1.12)}
 .chip img{display:block;width:16px;height:16px;border-radius:4px}
 .chip.iaai{background:#c90008}.chip.copart{background:#0a56f7}.chip.vinscan{background:#ffae24;color:#0a1218}.chip.finalbid{background:#a61e2b}.chip.bid_rider{background:#1565e8}.chip.bidcars{background:#35414f}
-.intro{margin-top:-16px}
+.intro{margin-top:-12px}
+/* Статус и решение: овальные, контурные, чтобы не путать с источниками */
+.pills{display:flex;flex-wrap:wrap;gap:8px}
+.pill{--p:var(--muted);border:1px solid var(--p);border-radius:999px;padding:3px 13px;font-size:13px;line-height:20px;color:var(--p)}
+.pill.info{--p:var(--c0)}.pill.good{--p:var(--ok)}.pill.warn{--p:var(--warn)}.pill.bad{--p:var(--bad)}
 .note{font-size:13px;margin-top:10px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
 dl{margin-top:12px;font-size:13px}

@@ -1,4 +1,4 @@
-import {$, h, loadData, lineName, STATE, num, usd, pct, text, day, when, auctionAt, trimName, range, keepScroll} from './common.js';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, keepScroll} from './common.js';
 import {decisionCard} from './decision.js';
 
 const id = new URLSearchParams(location.search).get('id') || '';
@@ -40,6 +40,8 @@ const SELLER = {insurer: 'страховая', likely_insurance: 'вероятн
 const isWeb = (u) => /^https:\/\//.test(u || '');
 const noData = (v) => v == null || v === '---' ? 'нет данных' : v;
 const card = (title, ...kids) => h('section', {class: 'card'}, h('h2', null, title), ...kids);
+const TONE = {upcoming: 'info', live: 'good', pending_result: 'warn', counteroffer: 'warn', refused: 'bad', won: 'good', watching: 'info', bidding: 'good', rejected: 'bad'};
+const pill = (names, v, title) => h('span', {class: `pill ${TONE[v] || ''}`, title}, names[v] || v);
 const facts = (rows) => h('dl', null, rows.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
 const list = (items) => h('ul', null, items.map((x) => h('li', null, x)));
 const asText = (x) => typeof x === 'string' ? text(x) : JSON.stringify(x);
@@ -111,12 +113,12 @@ function render(data) {
   const search = data.searches.filter((s) => s.line === lot.line), reason = search.map((s) => s.suspended_reason || s.retired_reason).find(Boolean);
   const price = (label, v) => h('div', {class: 'card'}, h('span', {class: 'price'}, v), h('span', {class: 'muted'}, label));
   $('body').replaceChildren(...[
-    h('div', {class: 'intro'}, h('p', null, h('b', null, STATE[lot.auction_state] || lot.auction_state)), h('p', {class: 'muted'}, `Лот ${lot.lot_id}`),
+    h('div', {class: 'intro'}, h('div', {class: 'pills'}, pill(STATE, lot.auction_state, 'Статус торгов'), pill({...DECISION, new: 'Решение не принято'}, lot.decision, 'Решение')),
       lot.search_suspended && h('p', {class: 'note'}, `Поиск по модели ${lineName(lot.line)} сейчас не активен, поэтому новые лоты скрыты с доски.${reason ? ` Причина: ${text(reason)}` : ''}`)),
     h('section', {class: 'kpis', 'aria-label': 'Цены и оценки'}, price('торги, GMT', when(auctionAt(lot))), price('ставка', usd(e.current_bid_usd)), price('резерв продавца', usd(e.seller_reserve_usd)), price('Buy Now', usd(e.buy_now_usd)), price('D, больше лучше', range(lot.desire, 'd')), price('R, меньше лучше', range(lot.repair, 'r'))),
     decisionCard(data, lot, render),
     h('div', {class: 'two'},
-      card('Лот', facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],
+      card(`Лот ${lot.lot_id}`, facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],
         ['Последний известный резерв', last?.amount_usd != null ? `${usd(last.amount_usd)}, ${day(last.observed_at)}` : '—'], ['Тип продажи', text(e.sale_type)], ['Продавец', `${text(L.seller)}${L.seller_status ? ` (${SELLER[L.seller_status] || L.seller_status})` : ''}`], ['Документ', text(L.sale_doc)], ['Экспорт', L.export_ok == null ? '—' : L.export_ok ? 'разрешён' : 'запрещён'], ['Место', text(L.location)], ['В выдаче', `${when(lot.first_seen_at)} – ${when(lot.last_seen_at)}`]])),
       card('Автомобиль', facts([['VIN', lot.vin], ['Модельный год', text(car.year)], ['Год выпуска', car.manufacture_year ?? 'не подтверждён'], ['Комплектация', trimName(car)], ['Двигатель', text(car.engine)], ['Кузов и привод', `${text(car.body)}, ${text(car.drive)}`], ['Подтверждённые пакеты', (car.confirmed_packages || []).join(', ') || '—'], ['Заводская наклейка', text(car.window_sticker_source)]]))),
     historyCard(lot, car), desireCard(lot), repairCard(lot), valueCard(lot),
