@@ -132,7 +132,7 @@ Content-Type: application/json
 
 1. **Fine-grained PAT:** пользователь создаёт токен под своим аккаунтом (`martyszewski`) с областью **Only select repositories → `AmberFoundry/auctioneer`** и единственным правом **`Actions: Read and write`** (без `Contents`, `Issues`, `Pull requests`).
 2. **Хранение токена в UI:** ввод через `<input type="password">`, хранение **только** в `localStorage` браузера (например, ключ `auctioneer_gh_pat`), кнопка «Удалить токен», никогда не передавать токен в URL/hash/query и не выводить в `console.log`.
-3. **Read-only без токена:** если токен не задан, доска полноценно работает в режиме просмотра; при попытке сохранить изменение `decision` UI предлагает ввести токен в настройках.
+3. **Read-only без токена:** если токен не задан, доска полноценно работает в режиме просмотра, а элементы редактирования в карточке лота не отображаются. Токен вводится и удаляется только на странице настроек (`docs/settings.html`, вход с доски). Если GitHub отклонил токен при сохранении (`401`, `403`, `404`), UI показывает ошибку со ссылкой на настройки.
 4. **Защита на стороне Actions:** `apply_decision.yml` дополнительно ограничен проверкой `if: github.actor == 'martyszewski'`, принимает `decisions_json` строго через `env:` (без подстановки в shell) и работает под `concurrency: auctioneer-main-write`.
 
 ---
