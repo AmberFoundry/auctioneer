@@ -319,6 +319,29 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(data2["summary"]["new_active_count"], 0)
         self.assertEqual(data2["lots"][0]["board_bucket"], "watching")
 
+        # 6) counteroffer_usd strictly rejected unless decision=bidding AND auction_state=counteroffer
+        #    (in decide, apply-batch, and audit!)
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--counteroffer", "15000"]),
+            reg.EXIT_ERROR,
+        )
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--decision", "bidding", "--counteroffer", "15000"]),
+            reg.EXIT_ERROR,
+        )
+        co_bad = self.tmp / "co_bad.json"
+        co_bad.write_text(json.dumps({"lot_id": "0-46141803", "decision": "watching", "counteroffer_usd": 15000}), encoding="utf-8")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(co_bad)]), reg.EXIT_ERROR)
+        co_bad2 = self.tmp / "co_bad2.json"
+        co_bad2.write_text(json.dumps({"lot_id": "0-46141803", "decision": "bidding", "auction_state": "upcoming", "counteroffer_usd": 15000}), encoding="utf-8")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(co_bad2)]), reg.EXIT_ERROR)
+
+        # Manually corrupting counteroffer_usd outside bidding+counteroffer must fail audit
+        corrupt = reg.load_all_lots(self.tmp)["0-46141803"]
+        corrupt["counteroffer_usd"] = 15000
+        reg.save_lot_card(self.tmp, corrupt, self.v_q5, sibling_lots=[corrupt])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
+
 
 if __name__ == "__main__":
     unittest.main()

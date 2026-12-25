@@ -1373,7 +1373,7 @@ def apply_decision_batch(
         if c_key is not None:
             cval = item[c_key]
             if cval is None or cval == "":
-                lot_copy["counteroffer_usd"] = None
+                new_co = None
             else:
                 try:
                     cf = float(cval)
@@ -1381,9 +1381,19 @@ def apply_decision_batch(
                     return False, [], f"Item #{idx} ({lid}): invalid {c_key} `{cval}`"
                 if cf < 0:
                     return False, [], f"Item #{idx} ({lid}): {c_key} must be >= 0"
-                lot_copy["counteroffer_usd"] = int(round(cf)) if cf > 0 else None
+                new_co = int(round(cf)) if cf > 0 else None
         elif state_given and new_state != "counteroffer":
-            lot_copy["counteroffer_usd"] = None
+            new_co = None
+        else:
+            new_co = lot_copy.get("counteroffer_usd")
+
+        if new_co is not None and (new_dec != "bidding" or new_state != "counteroffer"):
+            return (
+                False,
+                [],
+                f"Item #{idx} ({lid}): counteroffer_usd requires decision=`bidding` and auction_state=`counteroffer` (got decision=`{new_dec}`, auction_state=`{new_state}`)",
+            )
+        lot_copy["counteroffer_usd"] = new_co
 
         planned_changes.append({
             "lot_id": lid,
@@ -1867,6 +1877,21 @@ def cmd_decide(args: argparse.Namespace) -> int:
             )
             return EXIT_ERROR
 
+        if args.counteroffer is not None and args.counteroffer < 0:
+            print(f"[error] Lot {lid}: --counteroffer must be >= 0", file=sys.stderr)
+            return EXIT_ERROR
+        new_co = (
+            (int(round(args.counteroffer)) if args.counteroffer > 0 else None)
+            if args.counteroffer is not None
+            else (None if (args.auction_state and new_state != "counteroffer") else lot.get("counteroffer_usd"))
+        )
+        if new_co is not None and (new_dec != "bidding" or new_state != "counteroffer"):
+            print(
+                f"[error] Lot {lid}: counteroffer_usd requires decision=`bidding` and auction_state=`counteroffer` (got decision=`{new_dec}`, auction_state=`{new_state}`)",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+
         lot["decision"] = new_dec
         lot["auction_state"] = new_state
         if args.decision or args.reason is not None:
@@ -1875,10 +1900,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
             lot["decision_reason"] = args.reason if args.reason != "" else None
         if args.v_limit is not None:
             lot["v_limit_usd"] = int(round(args.v_limit)) if args.v_limit > 0 else None
-        if args.counteroffer is not None:
-            lot["counteroffer_usd"] = int(round(args.counteroffer)) if args.counteroffer > 0 else None
-        elif new_state != "counteroffer" and args.auction_state:
-            lot["counteroffer_usd"] = None
+        lot["counteroffer_usd"] = new_co
 
         veh = vehicles.get(lot["vin"])
         save_lot_card(repo_root, lot, veh, sibling_lots=lots_by_vin.get(lot["vin"], []))
@@ -2016,6 +2038,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 errors.append(f"{md.relative_to(repo_root)}: invalid auction_state `{astate}`")
             if astate in PARTICIPANT_AUCTION_STATES and dec != "bidding":
                 errors.append(f"{md.relative_to(repo_root)}: participant auction_state `{astate}` requires decision=`bidding`")
+            if data.get("counteroffer_usd") is not None and (dec != "bidding" or astate != "counteroffer"):
+                errors.append(
+                    f"{md.relative_to(repo_root)}: counteroffer_usd requires decision=`bidding` and auction_state=`counteroffer`"
+                )
             if vin not in vehicles:
                 errors.append(f"{md.relative_to(repo_root)}: orphan lot — missing vehicle card for VIN `{vin}`")
             elif str(vehicles[vin].get("line") or "") != line:

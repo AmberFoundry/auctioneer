@@ -21,6 +21,7 @@
 
 ## 2026-12-25 (UTC)
 
+- **Жёсткий инвариант `counteroffer_usd` в бэкенде:** в [`tools/registry.py`](tools/registry.py) (`decide`, `apply-batch`, `audit`) запрещена запись ненулевого `counteroffer_usd`, если лот не находится в паре `decision: bidding` + `auction_state: counteroffer`; обновлены [`LOTS.md`](LOTS.md), [`docs/CONTRACT.md`](docs/CONTRACT.md) и [`tests/test_registry.py`](tests/test_registry.py).
 - **Бэкенд-фундамент для интерактивной доски на GitHub Pages (`export-json`, `apply-batch`, Actions):**
   - в [`tools/registry.py`](tools/registry.py) добавлены команды `export-json` (единый SSOT JSON `data.json` со всеми `searches`, `vehicles`, `lots`, `history.sources[]`, `summary` и `rules`) и `apply-batch` (атомарная валидация и применение пачки решений владельца из JSON через `--env-var` / `--file` / `--stdin` без shell-инъекций);
   - добавлены workflows [`.github/workflows/pages.yml`](.github/workflows/pages.yml) (деплой `docs/` + свежий `data.json` через GitHub Actions Pages на `push`/`workflow_call`/`workflow_dispatch`) и [`.github/workflows/apply_decision.yml`](.github/workflows/apply_decision.yml) (`workflow_dispatch` только для владельца `martyszewski`, `concurrency`, retry при конкурентных пушах и авто-редеплой Pages по новому SHA);

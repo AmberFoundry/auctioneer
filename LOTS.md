@@ -144,7 +144,7 @@ rejected ──► watching | bidding | new
    - Попытка поставить `--auction-state counteroffer|refused|won` лоту с `decision != bidding` завершится ошибкой (нужно в той же команде передать `--decision bidding`, если лот ещё не в `bidding`).
    - **Частая ошибка агентов при выходе из `bidding`:** если у лота сейчас `decision: bidding` и `auction_state: counteroffer` (или `refused`), команда с одним `--decision watching` или `--decision rejected` **упадёт с ошибкой валидации**, потому что `counteroffer`/`refused` останутся на лоте вне `bidding`. При выходе из `bidding` **обязательно** передайте публичный `--auction-state` (обычно `not_sold`, либо `upcoming`, если лот уже перевыставлен на новую дату, либо `sold`, если ушёл другому покупателю).
 2. **Защита от затирания:** `MONITOR` и `HISTORY` никогда не перезаписывают `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold`, `pending_result`, `not_sold`, `disappeared`) в рамках того же раунда.
-3. **Автоочистка `counteroffer_usd`:** при смене `--auction-state` с `counteroffer` на любой другой статус CLI автоматически сбрасывает `counteroffer_usd` в `null`.
+3. **Инвариант и автоочистка `counteroffer_usd`:** ненулевая сумма `counteroffer_usd` допускается **только** при паре `decision: bidding` + `auction_state: counteroffer` (попытка задать `--counteroffer` в другом статусе отклоняется `decide`, `apply-batch` и `audit`); при смене `--auction-state` с `counteroffer` на любой другой статус CLI автоматически сбрасывает `counteroffer_usd` в `null`.
 
 ---
 

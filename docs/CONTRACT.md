@@ -113,7 +113,7 @@ Content-Type: application/json
 1. Переходы `decision` проверяются по `data.rules.allowed_decision_transitions` (в частности, **`bidding → new` запрещён**).
 2. **`counteroffer`, `refused`, `won` допустимы ТОЛЬКО при `decision: "bidding"`** (`won` — это `auction_state`, не `decision`!).
 3. **Выход из `bidding` после `counteroffer` / `refused`:** если текущий `lot.auction_state` находится в `data.rules.participant_auction_states`, при переводе `decision` в `"watching"` или `"rejected"` UI **обязан** передать в payload также публичный `auction_state` (обычно `"not_sold"`, `"sold"` или `"upcoming"`).
-4. При уходе с `auction_state: "counteroffer"` на другой статус `counteroffer_usd` автоматически обнуляется бэкендом.
+4. **Инвариант `counteroffer_usd`:** ненулевая сумма `counteroffer_usd` допускается **только** при `decision: "bidding"` и `auction_state: "counteroffer"` (иначе `apply-batch` и `audit` вернут ошибку); при уходе с `auction_state: "counteroffer"` на другой статус `counteroffer_usd` автоматически обнуляется бэкендом.
 
 ### 3.4. Отслеживание завершения и обновление данных
 
