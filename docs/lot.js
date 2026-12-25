@@ -1,5 +1,6 @@
 import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, keepScroll} from './common.js';
 import {decisionCard} from './decision.js';
+import {token} from './token.js';
 
 const id = new URLSearchParams(location.search).get('id') || '';
 const restoreScroll = keepScroll('lot-' + id);
@@ -9,6 +10,10 @@ $('back').addEventListener('click', (e) => {
   const from = document.referrer && new URL(document.referrer);
   if (from && from.origin === location.origin && /\/(index\.html)?$/.test(from.pathname) && history.length > 1) { e.preventDefault(); history.back(); }
 });
+
+// Страница из кэша «назад»: если токен за это время добавили или удалили, форма должна появиться или исчезнуть
+const hadToken = !!token.get();
+addEventListener('pageshow', (e) => { if (e.persisted && !!token.get() !== hadToken) location.reload(); });
 
 // Если название не помещается: многоточие, затем вся строка проплывает справа налево и встаёт на место
 const REST_MS = 6000, SPEED = 50, GAP = 48;
