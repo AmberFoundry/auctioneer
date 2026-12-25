@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-25T21:55:36Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-25T21:57:49Z`.
 > Всего автомобилей (VIN): **130** | Лотов: **130** | В торгах (`bidding`): **0** | В наблюдении (`watching`): **2** | Выиграно (`won`): **0** | Отклонено (`rejected`): **0** | Продано (`sold`): **46**.
 
 ---
