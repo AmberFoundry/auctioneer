@@ -10,6 +10,27 @@ $('back').addEventListener('click', (e) => {
   if (from && from.origin === location.origin && /\/(index\.html)?$/.test(from.pathname) && history.length > 1) { e.preventDefault(); history.back(); }
 });
 
+// Если название не помещается: многоточие, затем вся строка проплывает справа налево и встаёт на место
+const REST_MS = 6000, SPEED = 50, GAP = 48;
+let titleRun = 0;
+async function setTitle(name) {
+  const el = $('title'), run = ++titleRun, still = matchMedia('(prefers-reduced-motion: reduce)');
+  el.textContent = name; el.classList.remove('run', 'full');
+  const cut = () => { const c = el.scrollWidth > el.clientWidth + 1; el.classList.toggle('cut', c || el.classList.contains('full')); return c; };
+  el.onclick = () => { if (el.classList.contains('cut')) { el.textContent = name; el.classList.remove('run'); el.classList.toggle('full'); } };
+  await document.fonts.ready;
+  while (run === titleRun && el.isConnected) {
+    cut();
+    await new Promise((r) => setTimeout(r, REST_MS));
+    if (run !== titleRun || document.hidden || still.matches || !cut()) continue;
+    const shift = el.scrollWidth + GAP, track = h('span', {class: 'track'}, h('span', null, name), h('span', {'aria-hidden': 'true'}, name));
+    el.classList.add('run'); el.replaceChildren(track);
+    const move = track.animate([{transform: 'none'}, {transform: `translateX(${-shift}px)`}], {duration: shift / SPEED * 1000, easing: 'linear'});
+    while (run === titleRun && track.isConnected && move.playState === 'running') await new Promise((r) => setTimeout(r, 50));
+    if (track.isConnected) { el.textContent = name; el.classList.remove('run'); }
+  }
+}
+
 const SITE = {iaai: 'IAAI', copart: 'Copart', bidcars: 'bid.cars', vinscan: 'VinScan', finalbid: 'FinalBid', bid_rider: 'Bid Rider'};
 const NODE = {structure: 'Силовая структура кузова', srs: 'Подушки и ремни', powertrain: 'Двигатель и трансмиссия', suspension_steering: 'Подвеска и рулевое', electronics_adas: 'Электроника и ассистенты'};
 const BODY = {front_bumper: 'передний бампер', grille_radar: 'решётка и радар', radiator_core_support: 'передняя панель и радиаторы', hood: 'капот', headlight_left: 'левая фара', headlight_right: 'правая фара', fender_front_left: 'левое переднее крыло', fender_front_right: 'правое переднее крыло', door_front_left: 'левая передняя дверь', door_rear_left: 'левая задняя дверь', door_front_right: 'правая передняя дверь', door_rear_right: 'правая задняя дверь', quarter_rear_left: 'левая задняя четверть', quarter_rear_right: 'правая задняя четверть', rocker_sills: 'пороги', pillars_abc: 'стойки', rear_bumper: 'задний бампер', tailgate: 'крышка багажника', taillight_left: 'левый задний фонарь', taillight_right: 'правый задний фонарь', windshield: 'лобовое стекло', panoramic_roof: 'панорамная крыша', wheels_suspension_alignment: 'положение колёс'};
@@ -85,7 +106,7 @@ function render(data) {
   if (!lot) { $('title').textContent = 'Карточки с таким номером нет'; $('chips').replaceChildren(); $('body').replaceChildren(); return; }
   const car = data.vehicles[lot.vin] || {}, L = lot.listing, e = lot.effective, last = lot.history?.last_known_seller_reserve;
   const name = `${car.year} ${car.make} ${car.model} ${car.trim === 'unknown' ? '(комплектация неизвестна)' : car.trim} ${car.engine || ''}`.trim();
-  document.title = `${name}, лот ${lot.lot_id}`; $('title').textContent = name;
+  document.title = `${name}, лот ${lot.lot_id}`; setTitle(name);
   $('chips').replaceChildren(...links(lot).map(chip));
   const search = data.searches.filter((s) => s.line === lot.line), reason = search.map((s) => s.suspended_reason || s.retired_reason).find(Boolean);
   const price = (label, v) => h('div', {class: 'card'}, h('span', {class: 'price'}, v), h('span', {class: 'muted'}, label));
