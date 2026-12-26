@@ -24,9 +24,6 @@ function render(data) {
   ({lots, vehicles: cars} = data);
   lines = [...new Set(data.searches.map((s) => s.line))].sort();
   const s = data.summary, fresh = lots.filter(isNew), up = fresh.filter((l) => l.auction_state === 'upcoming');
-  const days = up.map(auctionAt).filter(Boolean).map((x) => x.slice(0, 10)).sort();
-  set('next-day', days[0] && day(days[0])); set('next-n', days.filter((x) => x === days[0]).length);
-  set('pending', fresh.filter((l) => l.auction_state === 'pending_result').length);
   set('updated', when(data.generated_at));
   set('k-new', s.new_active_count); set('k-watching', s.watching_count); set('k-bidding', s.bidding_count);
   set('k-won', s.won_count); set('k-sold', s.sold_count); set('k-lots', s.lots_count);

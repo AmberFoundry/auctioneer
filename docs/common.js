@@ -22,7 +22,7 @@ export function h(tag, attrs, ...kids) {
   return el;
 }
 
-const LINES = {'audi-q3-2021-2024': 'Audi Q3', 'audi-q5-2021-2024': 'Audi Q5', 'vw-tiguan-2022-2024': 'VW Tiguan'};
+const LINES = {'audi-q3-2021-2024': 'Audi Q3', 'audi-q5-2021-2024': 'Audi Q5', 'vw-tiguan-2022-2024': 'VW Tiguan', 'vw-tiguan-2021-2021': 'VW Tiguan 2021'};
 export const lineName = (l) => LINES[l] || l;
 
 // Статусы и решения показываем как в данных, только «_» заменяем пробелом
@@ -112,11 +112,11 @@ export function thumbEl(lot, size = 'sm', alt = '') {
   let idx = 0;
   const img = h('img', {
     class: 'thumb-img',
-    src: urls[0],
     alt,
     loading: size === 'sm' ? 'lazy' : 'eager',
     decoding: 'async',
     referrerpolicy: 'no-referrer',
+    src: urls[0], // последним: иначе часть браузеров начнёт загрузку до loading и referrerpolicy
   });
   img.addEventListener('error', () => {
     idx += 1;

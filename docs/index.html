@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="same-origin">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://vis.iaai.com https://cs.copart.com https://vinscan.ge; font-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
-  <title>Доска auctioneer</title>
+  <title>Auctioneer</title>
   <link rel="stylesheet" href="style.css">
   <!-- D3 v7.9.2, официальная минимизированная сборка: https://d3js.org -->
   <script defer src="vendor/d3.min.js"></script>
@@ -15,8 +15,7 @@
 <body>
 <main class="page">
   <header>
-    <div class="top"><h1>Доска auctioneer</h1><a class="back" href="settings.html" aria-label="Настройки" title="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></a></div>
-    <p>Ближайшие торги среди новых лотов: <b id="next-day">—</b>, лотов в этот день: <b id="next-n">—</b>. Торги уже прошли, результата ещё нет: <b id="pending">—</b>.</p>
+    <div class="top"><h1>Auctioneer</h1><a class="back" href="settings.html" aria-label="Настройки" title="Настройки"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></a></div>
     <p class="muted">Данные собраны <span id="updated">—</span>. Всё время по GMT.</p>
     <p class="error" id="error" role="alert" hidden></p>
   </header>
@@ -39,7 +38,7 @@
   </section>
 
   <section class="card">
-    <h2>Когда торги по новым лотам</h2>
+    <h2>Торги</h2>
     <p class="muted">Число лотов по дням, только предстоящие торги</p>
     <div class="plot" id="days"></div>
   </section>
