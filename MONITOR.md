@@ -4,7 +4,7 @@
 
 Принцип разделения ответственности:
 - **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV** (для браузеров без выполнения JS, например облачный браузер Claude или встроенный браузер Antigravity App) или **JSON** (для браузеров с выполнением JS через `tools/bidcars_extract.js`).
-- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту `All (N)`, нормализует даты/пробеги/суммы, декодирует VIN, сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует отсеянные лоты (`state/excluded_lots.json`), дедуплицирует по `lot_id` и `VIN` через SSOT-реестр `registry/`, собирает `LF`-CSV, считает diff, создаёт/обновляет карточки `registry/vehicles/<line>/<VIN>.md` и `registry/lots/<line>/<lot_id>.md`, пересчитывает `DESIRE` (`D`), пересобирает `BOARD.md` и коммитит прямо в `main` по правилам [AGENTS.md](AGENTS.md).
+- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту `All (N)`, нормализует даты/пробеги/суммы/статусы торгов, декодирует VIN (с учётом подтверждённых паспортов в `registry/vehicles/` и fallback-валидацией NHTSA vPIC), сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует отсеянные лоты (`state/excluded_lots.json`), дедуплицирует по `lot_id` и `VIN` через SSOT-реестр `registry/`, собирает `LF`-CSV, считает diff, создаёт/обновляет карточки `registry/vehicles/<line>/<VIN>.md` и `registry/lots/<line>/<lot_id>.md`, пересчитывает `DESIRE` (`D`), подтягивает миниатюры (`tools/thumbs.py`), пересобирает `BOARD.md` и коммитит прямо в `main` по правилам [AGENTS.md](AGENTS.md).
 
 **Не декодируйте VIN вручную, не считайте формулу пробега в уме, не конвертируйте часовые пояса и не форматируйте CSV/карточки/`BOARD.md` руками** — используйте CLI.
 
@@ -21,7 +21,8 @@
 - **Точка входа (всегда):** плановый запуск стартует на **`Gemini Helium (Medium)`** (в селекторе Antigravity App или `agy --model gemini-helium-medium "Выполни мониторинг по MONITOR.md"`). Выбор рабочего режима и эскалация effort выполняются автоматически на **Гейте `JS-eval`** в Шаге 0.
 - **`Remote` (облачная песочница):** встроенный браузер получает `HTTP 403` от Cloudflare на `bid.cars` (проверено 22.12.2026) — для сбора `bid.cars` не подходит.
 - **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP проходит Cloudflare на `bid.cars` (`HTTP 200`; если окно теряет фокус и появляется проверка — доступна пауза и интерактивный перехват вкладки). **Ограничение:** встроенный браузер App не поддерживает выполнение произвольного JS (`page.evaluate`), поэтому гейт переводит запуск в **Режим A** (TSV) и делегирует его воркеру `self` на **`Gemini Neon (Medium)`**.
-- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается напрямую к установленному Google Chrome (v144+) через Chrome DevTools MCP (`chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — гейт оставляет выполнение на стартовой **`Gemini Helium (Medium)`** без лишних субагентов.
+- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается к обычному запущенному Google Chrome (v144+) через Chrome DevTools MCP (`--autoConnect`, `chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — гейт оставляет выполнение на **`Gemini Helium (Medium)`** (требует ручного подтверждения *Allow*, поэтому не подходит для фонового расписания).
+- **Ограничение standalone `chrome-devtools-mcp` (проверено 27.12.2026):** запуск Chrome самим `chrome-devtools-mcp` через Puppeteer (без `--autoConnect`) зацикливается на проверке Cloudflare Turnstile на `bid.cars` даже при ручном прохождении — для `bid.cars` не подходит; в фоновых автоматизациях на `This Computer` используется **Режим A** (встроенный браузер App).
 
 ### Claude
 
@@ -53,9 +54,11 @@
 
 Список активных поисков всегда берётся из CLI на Шаге 0 (не хардкодить список моделей). *(Поиски в статусе `suspended` и `retired` пропускаются автоматически; запуск `plan`/`build`/`publish` по ним блокируется без явного `--allow-suspended`. Поиски в `draft` можно собирать для разведки, но их лоты не попадают в рабочие секции `BOARD.md` до перевода в `active`.)*
 
+*(На Windows используйте установленный интерпретатор `python.exe` вместо заглушки `python3` из Microsoft Store, а временные файлы `raw_*` / `plan_*` / `details_*` / `build_*` сохраняйте в рабочую `scratch/`-директорию беседы или `%TEMP%` — никогда не кладите их в корень репозитория.)*
+
 ### Шаг 0. Синхронизация, самопроверка и гейт `JS-eval` (выбор модели)
 
-Выполняется стартовым агентом-координатором (в Antigravity — всегда **`Gemini Helium (Medium)`**):
+Выполняется стартовым агентом-координатором (при ручном запуске в Antigravity — **`Gemini Helium (Medium)`**):
 
 ```bash
 git fetch origin && git checkout main && git rebase origin/main
@@ -68,12 +71,13 @@ python3 tools/registry.py list-searches --status active
 
 #### Гейт `JS-eval` и маршрутизация effort
 
-*(Выполняет **только** верхнеуровневый координатор. Если агент уже запущен как делегированный воркер Режима A — пропустить гейт во избежание рекурсии и перейти сразу к Шагу 1.)*
+*(Выполняет **только** верхнеуровневый координатор. Если агент уже запущен как делегированный воркер — пропустить гейт во избежание рекурсии и перейти сразу к Шагу 1.)*
 
-Проверить, есть ли в доступных инструментах текущей сессии прямое выполнение произвольного JS в браузере (`evaluate_script` / Chrome DevTools MCP / Playwright `evaluate` / расширение Chrome с JS-eval):
+Проверить, есть ли в доступных инструментах текущей сессии прямое выполнение произвольного JS в обычном Chrome (`evaluate_script` через Chrome DevTools MCP с `--autoConnect` / расширение Chrome с JS-eval / Playwright без блокировки CF):
 
 - **Исход B — `JS-eval` доступен (Режим B):**
-  - Координатор **остаётся на `Gemini Helium (Medium)`** и сам выполняет Шаги 1–5 по **Режиму B** (`tools/bidcars_extract.js` → JSON) по всем активным поискам, без запуска дочернего `self`-субагента.
+  - Если сессия уже запущена на **`Gemini Helium (Medium)`**, координатор остаётся на ней и сам выполняет Шаги 1–5 по **Режиму B** (`tools/bidcars_extract.js` → JSON) по всем активным поискам, без запуска дочернего `self`-субагента.
+  - Если сессия запущена из фоновой автоматизации на дефолтной модели `agentapi`, координатор делегирует Шаги 1–5 воркеру `invoke_subagent(TypeName="self", Model="Gemini Helium (Medium)", Role="Monitor Mode-B Runner")` с запретом повторять Шаг 0 и гейт.
 - **Исход A — `JS-eval` недоступен (Режим A):**
   - Координатор **не** собирает TSV сам, а запускает делегированного воркера через `invoke_subagent`:
     - `TypeName`: `"self"`
@@ -95,8 +99,9 @@ python3 tools/registry.py list-searches --status active
    lot_id	vin	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
    0-46784995	WA1BAAFY5M2007295	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
    ```
-   - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`).
+   - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`). Если выдача пустая (`All (0)`), всё равно записать `# all=0 observed_at=...` и строку заголовка колонок, чтобы `build` корректно зафиксировал исчезнувшие лоты.
    - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`).
+   - `auction_start` и `sale_status`: `tools/monitor.py` автоматически нормализует сырые даты `bid.cars` (включая день недели и опущенный год относительно `observed_at`, например `Mon 28 Dec, 18:30 GMT+4` → `2026-12-28 14:30`) и текстовые статусы (`Opened auction` → `upcoming`, `On approval` → `on_approval`, `Not sold` → `ended`).
 
 #### Режим B — браузер С запуском JS (Chrome + расширение / Playwright / DevTools)
 1. Подгрузить [`tools/bidcars_extract.js`](tools/bidcars_extract.js) и прочитать `tools/bidcars_selectors.json`.
@@ -112,9 +117,9 @@ python3 tools/monitor.py plan \
   --out /tmp/plan_<id>.json
 ```
 
-Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` и кэшем отсеянных `state/excluded_lots.json`.
+Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` (подтверждённый паспорт `vehicle.trim` в `registry/vehicles/` перекрывает неоднозначный `unknown`-код VIN, включая повторные выставления этого `VIN`) и кэшем отсеянных `state/excluded_lots.json`.
 
-**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
+**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`, опционально `--refresh-vpic`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
 
 Проверить код выхода:
 - `0` — перейти к шагу 3;
@@ -130,12 +135,12 @@ python3 tools/monitor.py plan \
 
 Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
 
-- **Режим A:** открыть каждый URL из `plan.detail_urls`, прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv`:
+- **Режим A:** открыть каждый URL из `plan.detail_urls`, прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv` (если на странице лота появилась проверка Cloudflare/CAPTCHA — немедленно остановить запуск с кодом `3`, не переходя к `build`):
   ```tsv
   lot_id	vin	seller	seller_approved	sale_doc	export_ok	primary_damage	secondary_damage	status	airbags	keys
   1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Front end	None	Run and Drive	Intact	Present
   ```
-- **Режим B:** на каждой странице выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить `/tmp/details_<id>.json`.
+- **Режим B:** на каждой странице выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить массив результатов в `/tmp/details_<id>.json` в обёртке `{"schema_version": 1, "observed_at": "<UTC ISO>", "lots": [...]}` ([schemas/raw_lot_details.schema.json](schemas/raw_lot_details.schema.json)).
 
 ### Шаг 4. Сборка снапшота, расчёт diff и подготовка обновлений (`build`)
 
@@ -150,6 +155,8 @@ python3 tools/monitor.py build \
   --out /tmp/build_<id>.json
 ```
 
+*(Опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV; по умолчанию берётся из `observed_at`.)*
+
 Что делает `build`:
 - применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** записи снапшота и реестра, сохраняя отсеянные лоты в `state/excluded_lots.json`);
 - записывает CSV `snapshots/<line>/<YYYY-MM-DDTHHMM>Z.csv` в формате `LF`, отсортированный по `lot_id` (22 колонки из `rules/common.yaml`), либо пропускает при `--skip-unchanged`, если CSV идентичен последнему снапшоту;
@@ -162,7 +169,7 @@ python3 tools/monitor.py build \
 python3 tools/monitor.py publish --report /tmp/build_<id>.json
 ```
 
-*(Для предварительного просмотра используйте `--dry-run`.)*
+*(Для предварительного просмотра используйте `--dry-run`; для отладки без git/push доступны `--no-git` и `--no-push`.)*
 
 Что делает `publish`:
 1. Обновляет `main` (`git fetch origin && git rebase origin/main`, без force push).
@@ -170,9 +177,9 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
    - если `VIN` новый — создаёт статичную карточку `registry/vehicles/<line>/<VIN>.md`;
    - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
    - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused`).
-3. Для лотов из `diff.disappeared_lots`, чей текущий `auction_state` был `upcoming`/`live`, выставляет `auction_state: disappeared` (не трогая `sold`/`won`/`refused`/`counteroffer`).
+3. Для лотов из `diff.disappeared_lots`, которые **действительно отсутствуют в сырой выдаче (`raw_lot_ids`)** и имеют `auction_state` `upcoming`/`live`, выставляет `auction_state: disappeared` (лоты, оставшиеся на `bid.cars`, но отсеянные фильтрами или подтверждённым паспортом, а также статусы `sold`/`won`/`refused`/`counteroffer` не трогаются).
 4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), подтягивает миниатюры для лотов без `thumb_url` через [`tools/thumbs.py`](tools/thumbs.py) (`--thumbs-mode auto|off`: сначала `vinscan.ge` SSR HTML → чистый upstream `vis.iaai.com`/`cs.copart.com` + fallback `vinscan.ge/api/img`; при отсутствии на `vinscan.ge` — вторичный SSR `bid-rider.com`; если и там нет живого upstream — default fallback в локальный WebP `docs/thumbs/<lot_id>.webp` автоматически или через `--thumbs-fallback-dir` / `tools/thumbs.py import-webp`), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
-5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом, карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP) и `state/excluded_lots.json`, пушит `main`.
+5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом (если записан), карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP), `state/excluded_lots.json` и `state/vpic_cache.json`, пушит `main`. *(При `--skip-unchanged` дублирующий `.csv` не создаётся, но обновления `last_seen_at` карточек и `BOARD.md` коммитятся штатно.)*
 
 ---
 
@@ -197,13 +204,12 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 
 ---
 
-## Итоговый отчёт запуска (и сигналы для `HISTORY` / `REPAIR` / `VALUE`)
+## Итоговый отчёт запуска
 
 В начале сводки указать строку маршрутизации гейта (`Режим B (JS-eval) · Gemini Helium (Medium)` или `Режим A (TSV) · делегировано Gemini Neon (Medium)`), затем по каждому активному поиску вывести компактную сводку в чат:
 1. **Воронка и кэш:** `All: N → passed: M` (`excluded: ...`), `cached_hits`, сколько страниц лотов открывалось.
-2. **Новые лоты (`new_lots`)** с рассчитанным `D` (отсортированы по `D` убыв.) — готовы для выбора владельцем (`watching` / `rejected`).
+2. **Новые лоты (`new_lots`)** с рассчитанным `D` (отсортированы по `D` убыв.) и статусом миниатюр (`thumbs_resolved` / `thumbs_fallback_local` / `thumbs_missing`) — готовы для выбора владельцем (`watching` / `rejected`).
 3. **Ре-листы известных `VIN` (`relisted_lots`):** новый `lot_id` + ссылка на прошлые лоты этого `VIN` и их решения (`rejected` + причина, `sold` и т. д.).
-4. **Исчезнувшие лоты (`diff.disappeared_lots`):** особенно отмечать `watching` / `bidding` — кандидаты на проверку `sold` / `not_sold` по [HISTORY.md](HISTORY.md).
+4. **Исчезнувшие лоты (`diff.disappeared_lots`):** отдельно выделять лоты в статусах `watching` / `bidding` (требуют уточнения итога торгов).
 5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
-6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, ошибки кодов `2`/`3`/`4`.
-7. **Следующий шаг при наличии `unknown_vin` или `MY2021` без года выпуска:** запустить паспортный триаж по [TRIAGE.md](TRIAGE.md) (`python3 tools/triage.py plan`), чтобы определить неоднозначные комплектации по фото/табличке (например, Tiguan MY2021 `pos4=2`) и деактивировать нецелевые `SE`/`SEL` до `HISTORY` и `REPAIR`.
+6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, `thumbs_missing`, ошибки кодов `2`/`3`/`4`.

@@ -687,7 +687,76 @@ def _parse_mileage_str(val: Any) -> tuple[int | None, float | None, str | None]:
     return None, None, odo_status
 
 
-def normalize_auction_start_gmt(raw: Any) -> str | None:
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+_WEEKDAY_PREFIX_RE = re.compile(
+    r"^(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?),?\s+",
+    re.I,
+)
+_DMY_DATE_RE = re.compile(
+    r"^(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?$"
+)
+_MDY_DATE_RE = re.compile(
+    r"^([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?$"
+)
+_CANONICAL_SALE_STATUSES = {"upcoming", "live", "sold", "on_approval", "ended", "archived", "unknown"}
+
+
+def _parse_iso_ref_dt(raw_iso: Any) -> datetime | None:
+    if not raw_iso:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw_iso).strip().replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _resolve_omitted_year(
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    offset_hours: int,
+    ref_dt: datetime | None,
+) -> datetime | None:
+    ref = ref_dt or datetime.now(timezone.utc)
+    half_year_sec = 180 * 24 * 3600
+    for yr in (ref.year, ref.year + 1, ref.year - 1):
+        try:
+            dt = datetime(yr, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+        except ValueError:
+            continue
+        delta = (dt - ref).total_seconds()
+        if yr == ref.year:
+            if delta < -half_year_sec:
+                try:
+                    return datetime(ref.year + 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+                except ValueError:
+                    return dt
+            if delta > half_year_sec:
+                try:
+                    return datetime(ref.year - 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+                except ValueError:
+                    return dt
+            return dt
+        return dt
+    return None
+
+
+def normalize_auction_start_gmt(raw: Any, *, ref_dt: datetime | None = None) -> str | None:
     if not raw:
         return None
     s = str(raw).strip()
@@ -707,16 +776,65 @@ def normalize_auction_start_gmt(raw: Any) -> str | None:
     if gm:
         offset = int(gm.group(1)) if gm.group(1) else 0
         cleaned = re.sub(r"\s*(?:GMT|UTC)\s*[+-]?\d{0,2}\s*$", "", s, flags=re.I).strip().rstrip(",")
-        for fmt in ("%b %d, %Y %H:%M", "%d %b %Y %H:%M", "%d %b %Y, %H:%M", "%B %d, %Y %H:%M"):
-            try:
-                dt = datetime.strptime(cleaned, fmt).replace(tzinfo=timezone.utc) - timedelta(hours=offset)
-                return dt.strftime("%Y-%m-%d %H:%M")
-            except ValueError:
-                continue
+        cleaned = _WEEKDAY_PREFIX_RE.sub("", cleaned).strip()
+        dm = _DMY_DATE_RE.match(cleaned)
+        if dm:
+            mon = _MONTH_MAP.get(dm.group(2).lower())
+            if mon is not None:
+                day, hour, minute = int(dm.group(1)), int(dm.group(4)), int(dm.group(5))
+                if dm.group(3):
+                    try:
+                        dt = datetime(int(dm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset)
+                        return dt.strftime("%Y-%m-%d %H:%M")
+                    except ValueError:
+                        pass
+                else:
+                    dt = _resolve_omitted_year(mon, day, hour, minute, offset, ref_dt)
+                    if dt is not None:
+                        return dt.strftime("%Y-%m-%d %H:%M")
+        mm = _MDY_DATE_RE.match(cleaned)
+        if mm:
+            mon = _MONTH_MAP.get(mm.group(1).lower())
+            if mon is not None:
+                day, hour, minute = int(mm.group(2)), int(mm.group(4)), int(mm.group(5))
+                if mm.group(3):
+                    try:
+                        dt = datetime(int(mm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset)
+                        return dt.strftime("%Y-%m-%d %H:%M")
+                    except ValueError:
+                        pass
+                else:
+                    dt = _resolve_omitted_year(mon, day, hour, minute, offset, ref_dt)
+                    if dt is not None:
+                        return dt.strftime("%Y-%m-%d %H:%M")
     return s
 
 
-def _normalize_raw_lot_record(rec: dict[str, Any]) -> dict[str, Any]:
+def normalize_sale_status(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low in _CANONICAL_SALE_STATUSES:
+        return low
+    if re.search(r"\bon[\s_]+approval\b|\bif\s+bid\b", low):
+        return "on_approval"
+    if re.search(r"\bnot\s+sold\b|\bended\b|\bfinished\b", low):
+        return "ended"
+    if re.search(r"\barchived\b", low):
+        return "archived"
+    if re.search(r"\bsold\b", low):
+        return "sold"
+    if re.search(r"\blive\b|\bjoin\s+live\b", low):
+        return "live"
+    if re.search(r"\bopened\s+auction\b|\bpre-?bid\b|\bupcoming\b", low):
+        return "upcoming"
+    return s
+
+
+def _normalize_raw_lot_record(rec: dict[str, Any], *, ref_dt: datetime | None = None) -> dict[str, Any]:
     out = dict(rec)
     if "lot_id" in out and out["lot_id"] is not None:
         out["lot_id"] = str(out["lot_id"]).strip()
@@ -781,7 +899,10 @@ def _normalize_raw_lot_record(rec: dict[str, Any]) -> dict[str, Any]:
 
     raw_start = out.get("auction_start_gmt") or out.get("auction_start")
     if raw_start:
-        out["auction_start_gmt"] = normalize_auction_start_gmt(raw_start)
+        out["auction_start_gmt"] = normalize_auction_start_gmt(raw_start, ref_dt=ref_dt)
+
+    if "sale_status" in out:
+        out["sale_status"] = normalize_sale_status(out.get("sale_status"))
 
     for fld in ("secondary_damage", "loss_type", "primary_damage", "airbags", "keys", "odometer_status", "sale_status", "url", "vehicle_status"):
         if fld in out and isinstance(out[fld], str) and out[fld].strip() == "":
@@ -815,6 +936,8 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
     if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
         meta, rows = _parse_tsv_with_meta(text)
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
+        obs_at = meta.get("observed_at") or reg.utc_now_iso()
+        ref_dt = _parse_iso_ref_dt(obs_at)
         return {
             "schema_version": 1,
             "status": meta.get("status", "ok"),
@@ -822,15 +945,16 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
             "calibrated": False,
             "source_mode": "tsv",
             "search_url": meta.get("search_url", ""),
-            "observed_at": meta.get("observed_at") or reg.utc_now_iso(),
+            "observed_at": obs_at,
             "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
             "counter_after": int(counter_val) if counter_val else None,
-            "lots": [_normalize_raw_lot_record(r) for r in rows],
+            "lots": [_normalize_raw_lot_record(r, ref_dt=ref_dt) for r in rows],
         }
 
     raw = json.loads(text)
     if isinstance(raw, dict) and isinstance(raw.get("lots"), list):
-        raw["lots"] = [_normalize_raw_lot_record(r) if isinstance(r, dict) else r for r in raw["lots"]]
+        ref_dt = _parse_iso_ref_dt(raw.get("observed_at"))
+        raw["lots"] = [_normalize_raw_lot_record(r, ref_dt=ref_dt) if isinstance(r, dict) else r for r in raw["lots"]]
     return raw
 
 
@@ -839,9 +963,11 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
     stripped = text.lstrip()
     if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
         meta, rows = _parse_tsv_with_meta(text)
+        obs_at = meta.get("observed_at") or reg.utc_now_iso()
+        ref_dt = _parse_iso_ref_dt(obs_at)
         lots = []
         for r in rows:
-            norm = _normalize_raw_lot_record(r)
+            norm = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             if "vehicle_status" not in norm and norm.get("status") not in ("ok", "blocked", "not_found", "layout_error", None):
                 norm["vehicle_status"] = norm.pop("status")
             norm.setdefault("status", "ok")
@@ -853,19 +979,22 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
             lots.append(norm)
         return {
             "schema_version": 1,
-            "observed_at": meta.get("observed_at") or reg.utc_now_iso(),
+            "observed_at": obs_at,
             "lots": lots,
         }
 
     det = json.loads(text)
+    if isinstance(det, list):
+        det = {"schema_version": 1, "observed_at": reg.utc_now_iso(), "lots": det}
     if isinstance(det, dict) and isinstance(det.get("lots"), list):
+        ref_dt = _parse_iso_ref_dt(det.get("observed_at"))
         norm_lots = []
         for r in det["lots"]:
             if not isinstance(r, dict):
                 norm_lots.append(r)
                 continue
             status_val = r.get("status")
-            nr = _normalize_raw_lot_record(r)
+            nr = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             if status_val is not None:
                 nr["status"] = status_val
             norm_lots.append(nr)

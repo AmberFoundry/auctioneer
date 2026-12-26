@@ -387,6 +387,54 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(lot["mileage_k"], 16)
         self.assertEqual(lot["auction_start_gmt"], "2026-12-23 15:00")
 
+    def test_tsv_bidcars_raw_dates_without_year_sale_status_all_zero_and_bare_details_list(self) -> None:
+        from datetime import datetime, timezone
+
+        ref_dec = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
+        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Fri 02 Jan, 18:30 GMT+4", ref_dt=ref_dec), "2027-01-02 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 GMT+1", ref_dt=ref_dec), "2026-12-23 15:00")
+
+        self.assertEqual(monitor.normalize_sale_status("Opened auction"), "upcoming")
+        self.assertEqual(monitor.normalize_sale_status("Pre-bid"), "upcoming")
+        self.assertEqual(monitor.normalize_sale_status("On approval"), "on_approval")
+        self.assertEqual(monitor.normalize_sale_status("Not sold"), "ended")
+        self.assertEqual(monitor.normalize_sale_status("Live now"), "live")
+        self.assertEqual(monitor.normalize_sale_status("Sold"), "sold")
+        self.assertEqual(monitor.normalize_sale_status("Archived"), "archived")
+
+        # Raw TSV with bid.cars UI date (no year) + "Opened auction" status
+        raw_ui = self.tmp / "raw_ui.tsv"
+        raw_ui.write_text(
+            "# all=1 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "0-46616776\tWA1EAAFY0R2054190\t261HP\t15k\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston South (MA)\tCollision | Left front\tRun and Drive\t$12,740 – $19,430\tMon 28 Dec, 18:30 GMT+4\t$0\t\tOpened auction\n",
+            encoding="utf-8",
+        )
+        loaded_ui = monitor.load_raw_search_input(raw_ui)
+        self.assertEqual(loaded_ui["lots"][0]["auction_start_gmt"], "2026-12-28 14:30")
+        self.assertEqual(loaded_ui["lots"][0]["sale_status"], "upcoming")
+
+        # Empty All (0) TSV validates cleanly with EXIT_OK
+        empty_tsv = self.tmp / "empty.tsv"
+        empty_tsv.write_text(
+            "# all=0 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\turl\n",
+            encoding="utf-8",
+        )
+        loaded_empty = monitor.load_raw_search_input(empty_tsv)
+        code, err = monitor.validate_raw_search(loaded_empty)
+        self.assertEqual(code, monitor.EXIT_OK, err)
+        self.assertEqual(loaded_empty["lots"], [])
+
+        # Bare JSON list for details is wrapped safely without AttributeError
+        bare_det = self.tmp / "bare_details.json"
+        bare_det.write_text(json.dumps([{"lot_id": "1-81111111", "status": "ok", "seller": "Geico", "seller_approved": True}]), encoding="utf-8")
+        loaded_det = monitor.load_raw_details_input(bare_det)
+        self.assertEqual(len(loaded_det["lots"]), 1)
+        self.assertEqual(loaded_det["lots"][0]["lot_id"], "1-81111111")
+
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
         if not js_test.exists() or not shutil.which("node"):
