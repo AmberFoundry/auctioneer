@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-26T20:44:15Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-26T21:08:00Z`.
 > Всего автомобилей (VIN): **155** | Лотов: **155** | В торгах (`bidding`): **1** | В наблюдении (`watching`): **2** | Выиграно (`won`): **0** | Отклонено (`rejected`): **2** | Продано (`sold`): **48**.
 
 ---
@@ -11,14 +11,14 @@
 |---|---|---|---:|---:|---:|---|
 | [`audi-q3-2021-2024`](searches/audi-q3-2021-2024.yaml) | `active` | `audi-q3-2021-2024` | 0 | 0 | 22 | — |
 | [`audi-q5-2021-2024`](searches/audi-q5-2021-2024.yaml) | `active` | `audi-q5-2021-2024` | 0 | 1 | 46 | — |
-| [`vw-tiguan-2021-2021`](searches/vw-tiguan-2021-2021.yaml) | `active` | `vw-tiguan-2021-2021` | 1 | 0 | 10 | — |
+| [`vw-tiguan-2021-2021`](searches/vw-tiguan-2021-2021.yaml) | `active` | `vw-tiguan-2021-2021` | 1 | 0 | 3 | — |
 | [`vw-tiguan-2022-2024`](searches/vw-tiguan-2022-2024.yaml) | `active` | `vw-tiguan-2022-2024` | 0 | 1 | 18 | — |
 
 ## 2. В торгах (`decision: bidding`)
 
 | Лот | VIN | Авто | `mi` | `D` | `R` | `V` (Грузия) | Статус торгов | Ставка / Резерв / BN | Лимит | Торги (GMT) | Сигналы |
 |---|---|---|---:|---:|---|---|---|---|---:|---|---|
-| [`1-75455756`](registry/lots/vw-tiguan-2021-2021/1-75455756.md) | [`155900`](registry/vehicles/vw-tiguan-2021-2021/3VV4B7AX2MM155900.md) | 2021 Tiguan SEL Premium R-Line 2.0 TSI | 49k | **87.5** | — | — | `upcoming` | Bid $1,200 | $11,000 | `2026-12-28 15:00` | check_2020_mfg |
+| [`1-75455756`](registry/lots/vw-tiguan-2021-2021/1-75455756.md) | [`155900`](registry/vehicles/vw-tiguan-2021-2021/3VV4B7AX2MM155900.md) | 2021 Tiguan SEL Premium R-Line 2.0 TSI | 49k | **87.5** | — | — | `upcoming` | Bid $1,200 | $11,000 | `2026-12-28 15:00` | — |
 
 ## 3. В наблюдении (`decision: watching`)
 
@@ -107,20 +107,13 @@
 | [`1-75741866`](registry/lots/audi-q5-2021-2024/1-75741866.md) | [`030993`](registry/vehicles/audi-q5-2021-2024/WA1AAAFY7M2030993.md) | 2021 Premium 45 TFSI | 52k | **63.6** | `upcoming` | Bid $175 | `2026-12-28 15:00` | check_2020_mfg |
 | [`1-75017176`](registry/lots/audi-q5-2021-2024/1-75017176.md) | [`021106`](registry/vehicles/audi-q5-2021-2024/WA1GAAFY3N2021106.md) | 2022 Premium 45 TFSI | 72k | **48.8** | `upcoming` | Bid $0 / BN $9,899 | `2026-12-29 18:00` | — |
 
-### `vw-tiguan-2021-2021` (10 лотов)
+### `vw-tiguan-2021-2021` (3 лотов)
 
 | Лот | VIN | Авто | `mi` | `D` | Статус | Ставка / Резерв / BN | Торги (GMT) | Сигналы |
 |---|---|---|---:|---:|---|---|---|---|
-| [`0-46302653`](registry/lots/vw-tiguan-2021-2021/0-46302653.md) | [`033560`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX9MM033560.md) | 2021 unknown (2.0 TSI) | 39k | ~38.7–93.7 | `upcoming` | Bid $25 / Res $6,525 / BN $6,525 | `2026-12-31T14:30:00Z` | check_2020_mfg |
-| [`1-79503096`](registry/lots/vw-tiguan-2021-2021/1-79503096.md) | [`110678`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX1MM110678.md) | 2021 unknown (2.0 TSI) | 50k | ~31.7–86.7 | `upcoming` | Bid $80 | `2026-12-28 15:00` | check_2020_mfg |
-| [`0-46698917`](registry/lots/vw-tiguan-2021-2021/0-46698917.md) | [`084760`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX8MM084760.md) | 2021 unknown (2.0 TSI) | 60k | ~22.0–77.0 | `upcoming` | Bid $0 / Res $6,500 | `2026-12-30T14:30:00Z` | no_export; check_2020_mfg |
-| [`0-46557240`](registry/lots/vw-tiguan-2021-2021/0-46557240.md) | [`120764`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX0MM120764.md) | 2021 unknown (2.0 TSI) | 61k | ~20.8–75.8 | `upcoming` | Bid $25 / Res $4,700 / BN $4,700 | `2026-12-29T16:30:00Z` | check_2020_mfg |
-| [`0-46691533`](registry/lots/vw-tiguan-2021-2021/0-46691533.md) | [`129468`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX8MM129468.md) | 2021 unknown (2.0 TSI) | 62k | ~19.6–74.6 | `upcoming` | Bid $0 | `2026-12-30T14:30:00Z` | check_2020_mfg |
-| [`1-76624816`](registry/lots/vw-tiguan-2021-2021/1-76624816.md) | [`096252`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX5MM096252.md) | 2021 unknown (2.0 TSI) | 65k | ~15.7–70.7 | `upcoming` | Bid $0 / Res $3,850 | `2026-12-28 15:00` | check_2020_mfg |
-| [`1-79184546`](registry/lots/vw-tiguan-2021-2021/1-79184546.md) | [`026947`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX9MM026947.md) | 2021 unknown (2.0 TSI) | 66k | ~14.3–69.3 | `upcoming` | Bid $0 | `2026-12-30 15:00` | no_export; check_2020_mfg |
-| [`1-79193096`](registry/lots/vw-tiguan-2021-2021/1-79193096.md) | [`059942`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AXXMM059942.md) | 2021 unknown (2.0 TSI) | 70k | ~8.4–63.4 | `upcoming` | Bid $150 / Res $13,400 | `2026-12-28 20:00` | check_2020_mfg |
-| [`0-46328047`](registry/lots/vw-tiguan-2021-2021/0-46328047.md) | [`119538`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX8MM119538.md) | 2021 unknown (2.0 TSI) | 72k | ~5.2–60.2 | `upcoming` | Bid $0 / Res $5,700 / BN $5,700 | `2026-12-29T14:30:00Z` | check_2020_mfg |
-| [`0-46492395`](registry/lots/vw-tiguan-2021-2021/0-46492395.md) | [`040721`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX9MM040721.md) | 2021 unknown (2.0 TSI) | 74k | ~1.8–56.8 | `upcoming` | Bid $0 / Res $4,900 / BN $4,900 | `2026-12-30T14:30:00Z` | check_2020_mfg |
+| [`0-46557240`](registry/lots/vw-tiguan-2021-2021/0-46557240.md) | [`120764`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX0MM120764.md) | 2021 SE R-Line Black 2.0 TSI | 61k | **67.5** | `upcoming` | Bid $25 / Res $4,700 / BN $4,700 | `2026-12-29T16:30:00Z` | — |
+| [`1-76624816`](registry/lots/vw-tiguan-2021-2021/1-76624816.md) | [`096252`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX5MM096252.md) | 2021 SE R-Line Black 2.0 TSI | 65k | **62.5** | `upcoming` | Bid $0 / Res $3,850 | `2026-12-28 15:00` | — |
+| [`1-79193096`](registry/lots/vw-tiguan-2021-2021/1-79193096.md) | [`059942`](registry/vehicles/vw-tiguan-2021-2021/3VV2B7AXXMM059942.md) | 2021 SE R-Line Black 2.0 TSI | 70k | **55.2** | `upcoming` | Bid $150 / Res $13,400 | `2026-12-28 20:00` | — |
 
 ### `vw-tiguan-2022-2024` (18 лотов)
 
@@ -145,7 +138,7 @@
 | [`0-46208237`](registry/lots/vw-tiguan-2022-2024/0-46208237.md) | [`112812`](registry/vehicles/vw-tiguan-2022-2024/3VV4B7AX8NM112812.md) | 2022 SEL R-Line 2.0 TSI | 68k | **66.5** | `upcoming` | Bid $5,600 / Res $7,300 | `2026-12-31T14:30:00Z` | — |
 | [`1-65569566`](registry/lots/vw-tiguan-2022-2024/1-65569566.md) | [`019897`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX2NM019897.md) | 2022 SE R-Line Black 2.0 TSI | 74k | **48.5** | `upcoming` | Bid $0 | `2026-12-28 18:00` | srs:--- |
 
-_Скрыто из «Новых»: исчезли из выдачи до разбора — `6`, вне текущих критериев / приостановленных поисков — `0`._
+_Скрыто из «Новых»: исчезли из выдачи до разбора — `6`, вне текущих критериев / приостановленных поисков — `7`._
 
 ## 6. Завершённые и архив
 

@@ -16,6 +16,10 @@
         "properties": {
           "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
           "vin": { "type": ["string", "null"] },
+          "confirmed_trim": {
+            "type": ["string", "null"],
+            "description": "Optional canonical trim verified from door-jamb sticker / photos (for ambiguous VINs such as VW Tiguan MY2021 pos4=2)."
+          },
           "manufacture_year": {
             "type": ["integer", "null"],
             "description": "Actual manufacture year from door jamb sticker / VIN build sheet (critical for MY2021 Georgia customs cliff)."

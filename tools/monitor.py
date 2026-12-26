@@ -479,10 +479,80 @@ def save_excluded_lots_cache(cache_path: Path, cache: dict[str, Any]) -> None:
     cache_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+def _apply_vehicle_passport_override(
+    decoded: dict[str, Any],
+    passport: dict[str, Any] | None,
+    model_rules: dict[str, Any],
+) -> dict[str, Any]:
+    """Reuse an already-verified vehicle passport (trim/body/drive/engine) from registry/vehicles/.
+
+    Prevents already-triaged ambiguous VINs (e.g. VW Tiguan MY2021 pos4=2 confirmed as SE, SEL,
+    or SE R-Line Black) from falling back to `unknown` on subsequent monitor runs or relists.
+    """
+    if not passport or not decoded.get("valid"):
+        return decoded
+
+    p_trim = str(passport.get("trim") or "").strip()
+    p_engine = passport.get("engine")
+    p_body = passport.get("body")
+    p_drive = passport.get("drive")
+
+    updated = dict(decoded)
+    updated["warnings"] = list(decoded.get("warnings") or [])
+
+    if decoded.get("unknown_vin") and p_trim and p_trim.lower() != "unknown":
+        trim_fmt = str(model_rules.get("trim_format", "{trim}"))
+        eff_engine = decoded.get("engine") or p_engine
+        eff_body = decoded.get("body") if decoded.get("body") not in (None, "", "unknown") else p_body
+        eff_drive = decoded.get("drive") if decoded.get("drive") not in (None, "", "unknown") else p_drive
+        updated.update({
+            "trim": p_trim,
+            "engine": eff_engine,
+            "body": eff_body,
+            "drive": eff_drive,
+            "formatted_trim": trim_fmt.format(trim=p_trim, engine=eff_engine or "").strip(),
+            "confidence": "passport",
+            "decode_source": "vehicle_passport",
+            "unknown_vin": False,
+            "warnings": [
+                w
+                for w in updated["warnings"]
+                if "отсутствует в таблице правил" not in w
+                and "низкую/неизвестную уверенность" not in w
+                and "Код VIN `2` в MY2021 объединяет" not in w
+            ],
+        })
+        return updated
+
+    # Even when trim is already known, fill missing/unknown body/drive/engine from verified passport
+    if updated.get("body") in (None, "", "unknown") and p_body not in (None, "", "unknown"):
+        updated["body"] = p_body
+    if updated.get("drive") in (None, "", "unknown") and p_drive not in (None, "", "unknown"):
+        updated["drive"] = p_drive
+    if not updated.get("engine") and p_engine:
+        updated["engine"] = p_engine
+    return updated
+
+
 def load_registry_index(repo_root: Path) -> dict[str, Any]:
-    """Build known-lots, known-VINs, and verified-facts lookup strictly from registry/ + excluded_lots.json."""
+    """Build known-lots, known-VINs, vehicle passports, and verified-facts lookup from registry/ + excluded_lots.json."""
     lots_map = reg.load_all_lots(repo_root)
+    vehicles_map = reg.load_all_vehicles(repo_root)
     excl_cache = load_excluded_lots_cache(repo_root / "state" / "excluded_lots.json")
+
+    vehicle_passports: dict[str, dict[str, Any]] = {}
+    for vin_k, vobj in vehicles_map.items():
+        veh = vobj.get("vehicle") or {}
+        vehicle_passports[str(vin_k).upper()] = {
+            "line": vobj.get("line"),
+            "year": veh.get("year"),
+            "manufacture_year": veh.get("manufacture_year"),
+            "manufacture_date_raw": veh.get("manufacture_date_raw"),
+            "trim": veh.get("trim"),
+            "engine": veh.get("engine"),
+            "body": veh.get("body"),
+            "drive": veh.get("drive"),
+        }
 
     facts: dict[str, dict[str, Any]] = {}
     for lid, entry in (excl_cache.get("lots") or {}).items():
@@ -521,6 +591,7 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
     return {
         "lots": lots_seen,
         "vins": dict(vins_seen),
+        "vehicle_passports": vehicle_passports,
         "facts": facts,
         "excluded_cache": excl_cache,
     }
@@ -864,6 +935,7 @@ def evaluate_lots(
     facts_map = registry_index.get("facts") or {}
     known_lots = registry_index.get("lots") or {}
     known_vins = registry_index.get("vins") or {}
+    vehicle_passports = registry_index.get("vehicle_passports") or {}
     rounding = str((common_rules.get("mileage") or {}).get("rounding", "nearest"))
     suspicious_odo = {s.lower() for s in (common_rules.get("mileage") or {}).get("suspicious_odometer_statuses", [])}
 
@@ -899,6 +971,8 @@ def evaluate_lots(
         if not decoded["valid"]:
             funnel["invalid_vin"] += 1
             continue
+
+        decoded = _apply_vehicle_passport_override(decoded, vehicle_passports.get(vin), model_rules)
 
         year = item.get("year") or decoded.get("year_from_vin")
         need_vpic, trigger_reason = vin_validator.needs_vpic_fallback(decoded)
@@ -1155,6 +1229,7 @@ def evaluate_lots(
         "cached_hits": cached_hits,
         "detail_urls": detail_urls,
         "passing": passing,
+        "raw_lot_ids": sorted(dedup_raw.keys()),
         "relisted_lots": relisted_lots,
         "unknown_vin_codes": unknown_vin_codes,
         "vin_power_mismatches": vin_power_mismatches,
@@ -1464,6 +1539,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         "vpic_warnings": ev["vpic_warnings"],
         "relisted_lots": ev["relisted_lots"],
         "diff": diff,
+        "raw_lot_ids": ev["raw_lot_ids"],
         "new_lots_count": len(new_lots),
         "new_lots": new_lots,
         "passing": ev["passing"],
@@ -1669,10 +1745,11 @@ def cmd_publish(args: argparse.Namespace) -> int:
             d_res["computed_at"] = observed_at
             ldata["desire"] = d_res
 
-    # 3. Mark disappeared lots (preserving sold / won / counteroffer / refused)
+    # 3. Mark disappeared lots (preserving sold / won / counteroffer / refused, and ignoring lots still seen in raw listing)
+    raw_seen_ids = set(report.get("raw_lot_ids") or [])
     for disp in (report.get("diff") or {}).get("disappeared_lots") or []:
         dlid = str(disp.get("lot_id") or "")
-        if dlid in lots:
+        if dlid in lots and dlid not in raw_seen_ids:
             dlot = lots[dlid]
             new_st = reg.merge_auction_state(dlot.get("auction_state"), "disappeared", dlot.get("decision"))
             if new_st != dlot.get("auction_state"):

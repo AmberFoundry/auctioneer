@@ -11,6 +11,7 @@
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
 | [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
 | [MONITOR.md](MONITOR.md) | Регламент планового сбора выдачи `bid.cars`, фильтрации, снапшотов и обновления реестра |
+| [TRIAGE.md](TRIAGE.md) | Паспортный триаж после `MONITOR.md`: определение комплектации по фото/табличке (`unknown_vin`, напр. Tiguan MY2021 `pos4=2`) и года выпуска `MY2021` без изменения `decision` |
 | [HISTORY.md](HISTORY.md) | Методика восстановления и мониторинга аукционной истории по VIN |
 | [DESIRE.md](DESIRE.md) | Ось `D` (Desirability): привлекательность автомобиля и профили линеек |
 | [REPAIR.md](REPAIR.md) | Ось `R` (Restoration Risk): гейты, диагностика приборки и кузова, риск восстановления |
@@ -26,6 +27,6 @@
 - `registry/vehicles/<line>/<VIN>.md` — SSOT-карточки автомобилей (статичный паспорт навсегда).
 - `registry/lots/<line>/<lot_id>.md` — SSOT-карточки лотов (`auction_state`, `decision`, торги, `D`/`R`/`V`).
 - `snapshots/<line>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
-- `state/` — системный кэш отсеянных лотов (`excluded_lots.json`) и метрики источников (`source_metrics.json`).
-- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `history.py`, `scoring.py`, `mini_yaml.py`, `bidcars_extract.js`).
+- `state/` — системный кэш отсеянных лотов (`excluded_lots.json`), VDS-кэш NHTSA vPIC (`vpic_cache.json`) и метрики источников (`source_metrics.json`).
+- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`, `bidcars_extract.js`).
 - `docs/` и `.github/workflows/` — статический веб-интерфейс доски (GitHub Pages) и workflow деплоя (`pages.yml`) / записи решений владельца (`apply_decision.yml`).

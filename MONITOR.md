@@ -206,3 +206,4 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 4. **Исчезнувшие лоты (`diff.disappeared_lots`):** особенно отмечать `watching` / `bidding` — кандидаты на проверку `sold` / `not_sold` по [HISTORY.md](HISTORY.md).
 5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
 6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, ошибки кодов `2`/`3`/`4`.
+7. **Следующий шаг при наличии `unknown_vin` или `MY2021` без года выпуска:** запустить паспортный триаж по [TRIAGE.md](TRIAGE.md) (`python3 tools/triage.py plan`), чтобы определить неоднозначные комплектации по фото/табличке (например, Tiguan MY2021 `pos4=2`) и деактивировать нецелевые `SE`/`SEL` до `HISTORY` и `REPAIR`.

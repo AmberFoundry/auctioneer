@@ -1362,7 +1362,7 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
         if vobj is not None and p_upd:
             veh = vobj.setdefault("vehicle", {})
             veh_changed = False
-            for pk in ("manufacture_year", "manufacture_date_raw", "window_sticker_source"):
+            for pk in ("trim", "manufacture_year", "manufacture_date_raw", "window_sticker_source"):
                 if p_upd.get(pk) is not None and veh.get(pk) != p_upd[pk]:
                     veh[pk] = p_upd[pk]
                     veh_changed = True
@@ -1456,9 +1456,12 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             continue
 
         obs = obs_by_lot.get(lid, {})
+        eff_trim = str(obs.get("confirmed_trim") or "").strip() or lot.get("canonical_trim")
         eff_mfg_year = _parse_int_or_none(obs.get("manufacture_year")) or lot.get("manufacture_year")
         eff_pkgs = sorted(set(lot.get("confirmed_packages") or []) | set(obs.get("confirmed_packages") or []))
         passport_updates: dict[str, Any] = {}
+        if obs.get("confirmed_trim"):
+            passport_updates["trim"] = str(obs["confirmed_trim"]).strip()
         if obs.get("manufacture_year") is not None:
             passport_updates["manufacture_year"] = int(obs["manufacture_year"])
         if obs.get("manufacture_date_raw"):
@@ -1473,7 +1476,7 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             d_res = compute_desirability(
                 profile=profile,
                 year=lot.get("year"),
-                trim=lot.get("canonical_trim"),
+                trim=eff_trim,
                 engine=lot.get("canonical_engine"),
                 mileage_k=lot.get("mileage_k"),
                 confirmed_packages=eff_pkgs,

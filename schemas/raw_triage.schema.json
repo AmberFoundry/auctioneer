@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Auctioneer Passport Triage Observations",
+  "description": "Structured visual/door-jamb sticker passport verification inputs for tools/triage.py apply (TRIAGE.md).",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "lots"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "observed_at": { "type": "string", "description": "UTC ISO-8601 timestamp" },
+    "lots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "lot_id": { "type": ["string", "null"], "pattern": "^[01]-\\d+$" },
+          "vin": { "type": ["string", "null"], "pattern": "^[A-HJ-NPR-Z0-9]{17}$" },
+          "confirmed_trim": {
+            "type": ["string", "null"],
+            "description": "Canonical trim verified from door-jamb tire sticker and/or photos (e.g. SE R-Line Black, SE, SEL)."
+          },
+          "manufacture_year": {
+            "type": ["integer", "null"],
+            "minimum": 2010,
+            "maximum": 2035,
+            "description": "Actual manufacture year from Federal Certification Label (critical for MY2021 2020 vs 2021)."
+          },
+          "manufacture_date_raw": {
+            "type": ["string", "null"],
+            "description": "Raw month/year from B-pillar certification sticker (e.g. 03/21 or 11/20)."
+          },
+          "body": { "type": ["string", "null"] },
+          "drive": { "type": ["string", "null"] },
+          "evidence": {
+            "type": ["string", "null"],
+            "description": "Short factual note citing photo numbers, tire size sticker, and visual markers."
+          }
+        }
+      }
+    }
+  }
+}
