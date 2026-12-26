@@ -752,6 +752,69 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertIn("1-55555555", excl2["lots"])
         self.assertEqual(git(self.tmp, "status", "--porcelain").stdout.strip(), "")
 
+    def test_details_tsv_loss_type_preservation_and_dash_normalization(self) -> None:
+        raw_tsv = self.tmp / "raw_loss.tsv"
+        raw_tsv.write_text(
+            "# all=4 observed_at=2026-12-26T22:00:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            # 1) raw has "Collision | Front end"; details has loss_type="---", secondary_damage="---" -> preserves "Collision | Front end" & secondary_checked=True
+            "1-83000001\tWA1GAAFY5R2000801\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tCollision | Front end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
+            # 2) raw has "Front end"; details reveals loss_type="Rollover" -> MUST exclude as damage_loss:rollover!
+            "1-83000002\tWA1GAAFY5R2000802\t261HP\t19,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
+            # 3) raw has "Collision | Rear"; details leaves secondary_damage EMPTY -> secondary_checked stays False
+            "1-83000003\tWA1GAAFY5R2000803\t261HP\t20,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tCollision | Rear\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
+            # 4) raw has "Front end"; details supplies explicit loss_type="Collision" & secondary_damage="None"
+            "1-83000004\tWA1GAAFY5R2000804\t261HP\t21,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n",
+            encoding="utf-8",
+        )
+        det_tsv = self.tmp / "det_loss.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-83000001\tWA1GAAFY5R2000801\tGeico\tyes\tSalvage (OH)\tyes\t---\tFront end\t---\tRun and Drive\tIntact\tPresent\n"
+            "1-83000002\tWA1GAAFY5R2000802\tGeico\tyes\tSalvage (OH)\tyes\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
+            "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\t\tRun and Drive\tIntact\tPresent\n"
+            "1-83000004\tWA1GAAFY5R2000804\tGeico\tyes\tSalvage (OH)\tyes\tCollision\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_loss.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv), "--details", str(det_tsv), "--update-cache", "--out", str(build_out),
+            ]),
+            0,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["excluded_by_reason"].get("damage_loss:rollover"), 1)
+        by_id = {p["lot_id"]: p for p in rep["passing"]}
+        self.assertNotIn("1-83000002", by_id)
+
+        # 1-83000002 (excluded by detail loss_type=Rollover) is cached and excluded on repeat plan without re-opening!
+        plan_again = self.tmp / "plan_loss_again.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(raw_tsv), "--out", str(plan_again)]),
+            0,
+        )
+        plan_ag = json.loads(plan_again.read_text(encoding="utf-8"))
+        self.assertEqual(plan_ag["excluded_by_reason"].get("damage_loss:rollover"), 1)
+        self.assertNotIn("1-83000002", [d["lot_id"] for d in plan_ag["detail_urls"]])
+
+        # 1-83000001: preserved "Collision | Front end" & normalized "---" -> "None" (secondary_checked=True)
+        self.assertEqual(by_id["1-83000001"]["damage"], "Collision | Front end")
+        self.assertEqual(by_id["1-83000001"]["secondary_damage"], "None")
+        self.assertTrue(by_id["1-83000001"]["_meta"]["secondary_checked"])
+        self.assertNotIn("secondary_unchecked", by_id["1-83000001"]["_meta"]["flags"])
+
+        # 1-83000003: preserved "Collision | Rear", empty secondary_damage stays unchecked
+        self.assertEqual(by_id["1-83000003"]["damage"], "Collision | Rear")
+        self.assertFalse(by_id["1-83000003"]["_meta"]["secondary_checked"])
+        self.assertIn("secondary_unchecked", by_id["1-83000003"]["_meta"]["flags"])
+
+        # 1-83000004: explicit loss_type combined cleanly with primary_damage
+        self.assertEqual(by_id["1-83000004"]["damage"], "Collision | Front end")
+        self.assertEqual(by_id["1-83000004"]["secondary_damage"], "None")
+        self.assertTrue(by_id["1-83000004"]["_meta"]["secondary_checked"])
+
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
         if not js_test.exists() or not shutil.which("node"):

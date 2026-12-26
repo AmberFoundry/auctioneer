@@ -978,6 +978,20 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
     return raw
 
 
+_DASH_ONLY_RE = re.compile(r"^[-—]+$")
+
+
+def _normalize_detail_damage_placeholders(rec: dict[str, Any]) -> None:
+    sec = rec.get("secondary_damage")
+    if isinstance(sec, str) and _DASH_ONLY_RE.fullmatch(sec.strip()):
+        rec["secondary_damage"] = "None"
+    loss = rec.get("loss_type")
+    if isinstance(loss, str):
+        ls = loss.strip()
+        if _DASH_ONLY_RE.fullmatch(ls) or ls.lower() in ("none", "n/a"):
+            rec["loss_type"] = None
+
+
 def load_raw_details_input(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     stripped = text.lstrip()
@@ -988,6 +1002,7 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
         lots = []
         for r in rows:
             norm = _normalize_raw_lot_record(r, ref_dt=ref_dt)
+            _normalize_detail_damage_placeholders(norm)
             if "vehicle_status" not in norm and norm.get("status") not in ("ok", "blocked", "not_found", "layout_error", None):
                 norm["vehicle_status"] = norm.pop("status")
             norm.setdefault("status", "ok")
@@ -1015,6 +1030,7 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
                 continue
             status_val = r.get("status")
             nr = _normalize_raw_lot_record(r, ref_dt=ref_dt)
+            _normalize_detail_damage_placeholders(nr)
             if status_val is not None:
                 nr["status"] = status_val
             norm_lots.append(nr)
@@ -1264,7 +1280,12 @@ def evaluate_lots(
             funnel[veh_excl] += 1
             continue
 
-        loss_type = (detail or {}).get("loss_type") or item.get("loss_type")
+        loss_type = (detail or {}).get("loss_type") or item.get("loss_type") or (cached or {}).get("loss_type")
+        raw_damage = str(item.get("damage") or "").strip()
+        if not loss_type and detail and detail.get("primary_damage") and "|" in raw_damage:
+            raw_loss_prefix = raw_damage.split("|", 1)[0].strip()
+            if raw_loss_prefix:
+                loss_type = raw_loss_prefix
         primary_damage = (detail or {}).get("primary_damage") or item.get("damage")
         secondary_damage = (
             (detail or {}).get("secondary_damage")
@@ -1676,7 +1697,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         for lid, det in details_map.items():
             if det.get("status") != "ok" or lid in passing_ids:
                 continue
-            if det.get("seller") is not None or det.get("secondary_damage") is not None:
+            if det.get("seller") is not None or det.get("secondary_damage") is not None or det.get("loss_type") is not None:
                 existing = excl_lots.get(lid, {})
                 det_doc_class = classify_sale_doc(det.get("sale_doc") or existing.get("sale_doc"), common_rules)
                 det_seller_eval = evaluate_seller(det.get("seller"), det.get("seller_approved"), det_doc_class, common_rules)
@@ -1687,6 +1708,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                     "seller_status": det_seller_eval["seller_status"] if det.get("seller") is not None else existing.get("seller_status"),
                     "sale_doc": det.get("sale_doc") or existing.get("sale_doc"),
                     "export_ok": det.get("export_ok") if det.get("export_ok") is not None else existing.get("export_ok"),
+                    "loss_type": det.get("loss_type") if det.get("loss_type") is not None else existing.get("loss_type"),
                     "secondary_damage": det.get("secondary_damage") if det.get("secondary_damage") is not None else existing.get("secondary_damage"),
                     "secondary_checked": bool(det.get("secondary_damage") is not None or existing.get("secondary_checked")),
                     "checked_at": det.get("observed_at") or raw.get("observed_at"),

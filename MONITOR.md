@@ -14,15 +14,17 @@
 
 На практике `bid.cars` защищён Cloudflare, который часто блокирует облачные песочницы и встроенные webview/Chromium (из-за нестандартного `User-Agent` и списка брендов без `Google Chrome`).
 
-Общее правило для всех агентов: если появилась проверка Cloudflare/CAPTCHA — **не пытайтесь её обходить**, остановитесь и сообщите в отчёте (код `3`).
+**Общее правило по Cloudflare / CAPTCHA:** агент **никогда** не кликает, не решает и не обходит антибот-проверки.
+- **Фоновый / автономный запуск (расписание `agentapi`, облачные среды без пользователя):** при появлении проверки Cloudflare/CAPTCHA — **немедленно остановить весь запуск** (код `3`) и сообщить в отчёте, не переходя к `build`/`publish`.
+- **Интерактивный запуск с владельцем в чате (`This Computer` в Antigravity App / локальный Chrome):** допускается интерактивная пауза — оставить вкладку открытой, попросить владельца пройти проверку вручную и продолжить в **той же** браузерной сессии (`send_message`) после его подтверждения; при отказе, отсутствии ответа или зацикливании — немедленно остановить запуск (код `3`).
 
 ### Antigravity (Gemini) — маршрутизация модели
 
 - **Точка входа (всегда):** плановый запуск стартует на **`Gemini Helium (Medium)`** (в селекторе Antigravity App или `agy --model gemini-helium-medium "Выполни мониторинг по MONITOR.md"`). Выбор рабочего режима и эскалация effort выполняются автоматически на **Гейте `JS-eval`** в Шаге 0.
 - **`Remote` (облачная песочница):** встроенный браузер получает `HTTP 403` от Cloudflare на `bid.cars` (проверено 22.12.2026) — для сбора `bid.cars` не подходит.
-- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP проходит Cloudflare на `bid.cars` (`HTTP 200`; если окно теряет фокус и появляется проверка — доступна пауза и интерактивный перехват вкладки). **Ограничение:** встроенный браузер App не поддерживает выполнение произвольного JS (`page.evaluate`), поэтому гейт переводит запуск в **Режим A** (TSV) и делегирует его воркеру `self` на **`Gemini Neon (Medium)`**.
-- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается к обычному запущенному Google Chrome (v144+) через Chrome DevTools MCP (`--autoConnect`, `chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — гейт оставляет выполнение на **`Gemini Helium (Medium)`** (требует ручного подтверждения *Allow*, поэтому не подходит для фонового расписания).
-- **Ограничение standalone `chrome-devtools-mcp` (проверено 27.12.2026):** запуск Chrome самим `chrome-devtools-mcp` через Puppeteer (без `--autoConnect`) зацикливается на проверке Cloudflare Turnstile на `bid.cars` даже при ручном прохождении — для `bid.cars` не подходит; в фоновых автоматизациях на `This Computer` используется **Режим A** (встроенный браузер App).
+- **`This Computer` в Antigravity App (личный Google Account):** локальный встроенный браузер с домашнего IP проходит Cloudflare на `bid.cars` (`HTTP 200`; если окно теряет фокус и появляется проверка — в интерактивном запуске доступна пауза и ручной перехват вкладки, в фоновом — стоп с кодом `3`). **Ограничение:** встроенный браузер App не поддерживает выполнение произвольного JS (`page.evaluate`), поэтому гейт переводит запуск в **Режим A** (TSV) и делегирует его воркеру `self` на **`Gemini Neon (Medium)`**.
+- **`This Computer` в Antigravity CLI (`agy`) / Antigravity IDE + `/browser`:** подключается к обычному запущенному Google Chrome (v144+) через Chrome DevTools MCP (`--autoConnect`, `chrome://inspect/#remote-debugging` → *Allow remote debugging*). Настоящий Chrome + полный JS-eval (**Режим B**, `tools/bidcars_extract.js` с откалиброванными селекторами `tools/bidcars_selectors.json`) — гейт оставляет выполнение на **`Gemini Helium (Medium)`** (требует ручного подтверждения *Allow*, поэтому подходит только для интерактивных запусков, а не для фонового расписания).
+- **Ограничение standalone `chrome-devtools-mcp` (проверено 27.12.2026):** запуск Chrome самим `chrome-devtools-mcp` через Puppeteer (без `--autoConnect`) зацикливается на проверке Cloudflare Turnstile на `bid.cars` даже при ручном прохождении — для `bid.cars` не подходит; в фоновых автоматизациях на `This Computer` **всегда** используется **Режим A** (встроенный браузер App), даже если `chrome-devtools-mcp` подключён глобально.
 
 ### Claude
 
@@ -54,14 +56,18 @@
 
 Список активных поисков всегда берётся из CLI на Шаге 0 (не хардкодить список моделей). *(Поиски в статусе `suspended` и `retired` пропускаются автоматически; запуск `plan`/`build`/`publish` по ним блокируется без явного `--allow-suspended`. Поиски в `draft` можно собирать для разведки, но их лоты не попадают в рабочие секции `BOARD.md` до перевода в `active`.)*
 
-*(На Windows используйте установленный интерпретатор `python.exe` вместо заглушки `python3` из Microsoft Store, а временные файлы `raw_*` / `plan_*` / `details_*` / `build_*` сохраняйте в рабочую `scratch/`-директорию беседы или `%TEMP%` — никогда не кладите их в корень репозитория.)*
+**Порядок обхода нескольких поисков:** Шаги **1–5** выполняются **последовательно для каждого активного поиска (`1 → 2 → 3 → 4 → 5`)**. Не копите `build` от нескольких поисков до `publish`: каждый поиск завершается своим `publish` (один коммит в `main`), прежде чем переходить к следующему. При коде `2` (`incomplete`) пропустить только текущий поиск (без `build`/`publish`) и перейти к следующему; при коде `3` (`blocked`) или `4` (`layout_error`) — остановить весь запуск немедленно.
+
+*(На Windows в PowerShell 5.1 не используйте `&&` и bash-переносы `\`: разделяйте команды переносом строки или `;`, многострочные вызовы CLI пишите в одну строку либо с переносом `` ` ``; используйте установленный `python.exe` вместо заглушки `python3` из Microsoft Store, а временные файлы `raw_*` / `plan_*` / `details_*` / `build_*` сохраняйте в рабочую `scratch/`-директорию беседы или `%TEMP%` — никогда не кладите их в корень репозитория.)*
 
 ### Шаг 0. Синхронизация, самопроверка и гейт `JS-eval` (выбор модели)
 
 Выполняется стартовым агентом-координатором (при ручном запуске в Antigravity — **`Gemini Helium (Medium)`**):
 
 ```bash
-git fetch origin && git checkout main && git rebase origin/main
+git fetch origin
+git checkout main
+git rebase origin/main
 python3 tools/registry.py audit
 python3 tools/monitor.py audit --offline
 python3 tools/registry.py list-searches --status active
@@ -73,27 +79,33 @@ python3 tools/registry.py list-searches --status active
 
 *(Выполняет **только** верхнеуровневый координатор. Если агент уже запущен как делегированный воркер — пропустить гейт во избежание рекурсии и перейти сразу к Шагу 1.)*
 
-Проверить, есть ли в доступных инструментах текущей сессии прямое выполнение произвольного JS в обычном Chrome (`evaluate_script` через Chrome DevTools MCP с `--autoConnect` / расширение Chrome с JS-eval / Playwright без блокировки CF):
+Определить рабочий режим до открытия браузера:
+1. Если это **фоновая автоматизация (`agentapi`, без интерактивного пользователя)** → **всегда Исход A (Режим A)**, даже если в списке инструментов виден `evaluate_script` из глобального `chrome-devtools-mcp` (`--autoConnect` ждёт ручного *Allow*, а standalone Puppeteer зацикливается на Turnstile).
+2. В **интерактивном запуске** проверить, доступно ли выполнение произвольного JS в **обычном запущенном Google Chrome** (`evaluate_script` через Chrome DevTools MCP с `--autoConnect` или расширение *Claude in Chrome*, **не** standalone Puppeteer):
 
-- **Исход B — `JS-eval` доступен (Режим B):**
-  - Если сессия уже запущена на **`Gemini Helium (Medium)`**, координатор остаётся на ней и сам выполняет Шаги 1–5 по **Режиму B** (`tools/bidcars_extract.js` → JSON) по всем активным поискам, без запуска дочернего `self`-субагента.
-  - Если сессия запущена из фоновой автоматизации на дефолтной модели `agentapi`, координатор делегирует Шаги 1–5 воркеру `invoke_subagent(TypeName="self", Model="Gemini Helium (Medium)", Role="Monitor Mode-B Runner")` с запретом повторять Шаг 0 и гейт.
-- **Исход A — `JS-eval` недоступен (Режим A):**
+- **Исход B — `JS-eval` доступен в обычном Chrome (Режим B):**
+  - При ручном запуске (на `Gemini Helium (Medium)` или выбранной владельцем модели) координатор остаётся в текущей сессии и сам выполняет цикл Шагов 1–5 по **Режиму B** (`tools/bidcars_extract.js` → JSON) последовательно по всем активным поискам, без запуска дочернего `self`-субагента.
+  - Делегировать `invoke_subagent(TypeName="self", Model="Gemini Helium (Medium)", Role="Monitor Mode-B Runner")` (с запретом повторять Шаг 0 и гейт) требуется только если сессия стартовала на более лёгкой модели (`flash` / `flash_lite`).
+- **Исход A — `JS-eval` недоступен или запуск фоновый (Режим A):**
   - Координатор **не** собирает TSV сам, а запускает делегированного воркера через `invoke_subagent`:
     - `TypeName`: `"self"`
     - `Model`: `"Gemini Neon (Medium)"`
     - `Role`: `"Monitor Mode-A Runner"`
-    - `Prompt`: передать список активных поисков из `list-searches`, URL из `searches/<id>.yaml` (или путь к файлам) и явную инструкцию: *«Ты уже делегированный воркер Режима A (`Gemini Neon (Medium)`): Шаг 0 и гейт `JS-eval` не повторяй, сразу выполни Шаги 1–5 по `MONITOR.md` в Режиме A (TSV) для указанных активных поисков (встроенный субагент `browser` оставляй на `Model: "flash"`), затем верни готовую сводку по формату итогового отчёта»*.
+    - `Prompt`: передать список активных поисков из `list-searches`, URL из `searches/<id>.yaml` (или пути к файлам) и явную инструкцию: *«Ты уже делегированный воркер Режима A (`Gemini Neon (Medium)`): Шаг 0 и гейт `JS-eval` не повторяй, сразу выполни цикл Шагов 1–5 последовательно по одному активному поиску (`1 → 2 → 3 → 4 → 5`) по `MONITOR.md` в Режиме A (TSV); встроенный субагент `browser` запускай на `Model: "flash"`, не закрывай (`kill`) и переиспользуй его же через `send_message` между Шагом 1, Шагом 3 и всеми поисками; затем верни готовую сводку по формату итогового отчёта»*.
   - Дождаться ответа воркера (не поллить) и вывести его сводку пользователю.
   - *(Если среда не поддерживает `invoke_subagent` с выбором `Model`, например облачный Claude — продолжить выполнение Режима A напрямую в текущей сессии.)*
 
-### Шаг 1. Сбор сырой выдачи в браузере
+### Шаг 1. Сбор сырой выдачи в браузере *(начало цикла по `<id>`)*
 
-Открыть `site.url` из `searches/<id>.yaml`. Если видна проверка Cloudflare/CAPTCHA — остановиться и сообщить.
+Открыть `site.url` из `searches/<id>.yaml`. Если видна проверка Cloudflare/CAPTCHA — действовать по правилу из раздела «Выбор браузера» (в фоновом запуске — немедленный стоп с кодом `3`; в интерактивном — пауза для ручного прохождения владельцем во вкладке либо стоп с кодом `3`).
 
 #### Режим A — браузер БЕЗ запуска JS
 1. Прокрутить выдачу и нажать «Load More...» до загрузки всех карточек (сравнить число карточек со счётчиком `All (N)`).
-2. Записать все собранные карточки (без ручной фильтрации!) в компактный TSV `/tmp/raw_<id>.tsv`:
+2. **Протокол `Monitor Mode-A Runner` ↔ субагент `browser` (`Model: "flash"` в Antigravity):**
+   - Субагент `browser` не имеет shell и не может записать файл в `scratch/` или `%TEMP%`: в его промпте требовать вернуть сырой TSV текстом (`# all=<N> observed_at=<UTC ISO>`, строку заголовка и **все** `N` карточек без пропусков и `...`), а файл `raw_<id>.tsv` на диск записывает сам воркер `Monitor Mode-A Runner`.
+   - Для длинных выдач (`80–150+` карточек) допустим постраничный возврат чанками по 30–40 строк через последовательные `send_message` до полного совпадения с `All (N)`.
+   - После Шага 1 оставлять субагент `browser` открытым в ожидании (**не вызывать `kill`**) и переиспользовать **его же через `send_message`** для Шага 3 (`plan.detail_urls`) и для последующих поисков на `bid.cars`, чтобы сохранять прогретую Cloudflare-сессию.
+3. Записать все собранные карточки (без ручной фильтрации!) в компактный TSV `/tmp/raw_<id>.tsv`:
    ```tsv
    # all=68 observed_at=2026-12-22T20:50:00Z
    lot_id	vin	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
@@ -114,9 +126,11 @@ python3 tools/registry.py list-searches --status active
 ```bash
 python3 tools/monitor.py plan \
   --search <id> \
-  --raw /tmp/raw_<id>.tsv \   # или /tmp/raw_<id>.json
+  --raw /tmp/raw_<id>.tsv \
   --out /tmp/plan_<id>.json
 ```
+
+*(В Режиме B передать `--raw /tmp/raw_<id>.json`.)*
 
 Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` (подтверждённый паспорт `vehicle.trim` в `registry/vehicles/` перекрывает неоднозначный `unknown`-код VIN, включая повторные выставления этого `VIN`) и кэшем отсеянных `state/excluded_lots.json`.
 
@@ -136,11 +150,15 @@ python3 tools/monitor.py plan \
 
 Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
 
-- **Режим A:** открыть каждый URL из `plan.detail_urls`, прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv` (если на странице лота появилась проверка Cloudflare/CAPTCHA — немедленно остановить запуск с кодом `3`, не переходя к `build`):
+**Проверка Cloudflare / CAPTCHA на странице лота (общая для Режимов A и B):** при появлении проверки действовать по правилу из раздела «Выбор браузера» (в фоновом запуске — немедленно остановить весь запуск с кодом `3`, не открывая оставшиеся URL и не переходя к `build`; в Режиме B — останавливаться на первом `{ "status": "blocked" }` от `extractLotDetail`).
+
+- **Режим A:** открыть каждый URL из `plan.detail_urls` (в Antigravity — через `send_message` тому же субагенту `browser`), прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv`:
   ```tsv
-  lot_id	vin	seller	seller_approved	sale_doc	export_ok	primary_damage	secondary_damage	status	airbags	keys
-  1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Front end	None	Run and Drive	Intact	Present
+  lot_id	vin	seller	seller_approved	sale_doc	export_ok	loss_type	primary_damage	secondary_damage	status	airbags	keys
+  1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Collision	Front end	None	Run and Drive	Intact	Present
   ```
+  - В колонке `secondary_damage` при отсутствии вторичного повреждения (`---` / `None` на странице) **обязательно писать `None`**, а не оставлять ячейку пустой (пустая ячейка трактуется как `secondary_checked: false`, добавляет открытый вопрос и возвращает лот в `plan.detail_urls` на следующем прогоне; прочерк `---` CLI также нормализует в `None`).
+  - В колонке `loss_type` переносить поле `Loss` со страницы лота (если на странице `---` или поля нет — оставить ячейку пустой; при наличии составного `Loss | Primary` в сырой выдаче CLI сохранит префикс автоматически).
 - **Режим B:** на каждой странице выполнить `window.AuctioneerExtract.extractLotDetail({ selectors })` и сохранить массив результатов в `/tmp/details_<id>.json` в обёртке `{"schema_version": 1, "observed_at": "<UTC ISO>", "lots": [...]}` ([schemas/raw_lot_details.schema.json](schemas/raw_lot_details.schema.json)).
 
 ### Шаг 4. Сборка снапшота, расчёт diff и подготовка обновлений (`build`)
@@ -148,15 +166,15 @@ python3 tools/monitor.py plan \
 ```bash
 python3 tools/monitor.py build \
   --search <id> \
-  --raw /tmp/raw_<id>.tsv \          # или .json
-  --details /tmp/details_<id>.tsv \  # опустить, если шаг 3 не требовался
+  --raw /tmp/raw_<id>.tsv \
+  --details /tmp/details_<id>.tsv \
   --write-snapshot \
   --update-cache \
   --skip-unchanged \
   --out /tmp/build_<id>.json
 ```
 
-*(Опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV; по умолчанию берётся из `observed_at`.)*
+*(В Режиме B использовать `.json`; если Шаг 3 не требовался — опустить `--details`; опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV, по умолчанию берётся из `observed_at`.)*
 
 Что делает `build`:
 - применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** записи снапшота и реестра, сохраняя отсеянные лоты в `state/excluded_lots.json`);
@@ -164,7 +182,7 @@ python3 tools/monitor.py build \
 - определяет новые лоты (`new_lots`), ре-листы уже известных `VIN` (`relisted_lots` — с указанием предыдущих лотов этого `VIN`, их `decision` и `decision_reason`), пропавшие (`diff.disappeared_lots`) и изменившиеся (`diff.changed_lots`) лоты;
 - считает воронку отсева.
 
-### Шаг 5. Публикация в реестр и `main` (`publish`)
+### Шаг 5. Публикация в реестр и `main` (`publish`) *(конец цикла по `<id>`)*
 
 ```bash
 python3 tools/monitor.py publish --report /tmp/build_<id>.json
@@ -191,7 +209,7 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 | `0` | Успех | Продолжить пайплайн |
 | `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
 | `2` | Неполный сбор (`All (N)` не совпал) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» в отчёте |
-| `3` | Блокировка сайта / Cloudflare / CAPTCHA | **Немедленно остановить запуск**, не пытаться обходить, сообщить в отчёте |
+| `3` | Блокировка сайта / Cloudflare / CAPTCHA | Не обходить защиту; в фоновом запуске — **немедленно остановить весь запуск**, в интерактивном — пауза для ручного прохождения владельцем либо стоп |
 | `4` | Сломана вёрстка `bid.cars` или структура TSV (`layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
 | `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |
 
