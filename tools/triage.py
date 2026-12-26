@@ -555,11 +555,9 @@ def _git_commit_triage(repo_root: Path, report: dict[str, Any], *, push: bool) -
     def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(cmd, cwd=str(repo_root), text=True, capture_output=True, check=True)
 
-    _run(["git", "fetch", "origin"])
     cur_branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
     if cur_branch != "main":
         _run(["git", "checkout", "main"])
-    _run(["git", "rebase", "origin/main"])
     _run(["git", "add", "--", "registry/", "BOARD.md"])
     staged = _run(["git", "diff", "--cached", "--name-only"]).stdout.strip()
     if not staged:
@@ -569,6 +567,10 @@ def _git_commit_triage(repo_root: Path, report: dict[str, Any], *, push: bool) -
         f"(active: {report['kept_active_count']}, deactivated: {report['deactivated_count']})"
     )
     _run(["git", "commit", "-m", subject])
+    _run(["git", "fetch", "origin"])
+    behind = int(_run(["git", "rev-list", "--count", "HEAD..origin/main"]).stdout.strip() or "0")
+    if behind > 0:
+        _run(["git", "rebase", "origin/main"])
     if push:
         _run(["git", "push", "origin", "main"])
     return True
