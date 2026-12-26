@@ -327,6 +327,14 @@ def evaluate_seller(
         }
 
     if low in likely_names:
+        if seller_approved is None:
+            return {
+                "decision": "needs_detail",
+                "seller_status": "unverified",
+                "seller_normalized": "No information",
+                "flags": ["seller_unverified"],
+                "exclude_reason": None,
+            }
         if seller_approved is not True:
             return {
                 "decision": "exclude",
@@ -930,11 +938,21 @@ def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]
     return meta, rows
 
 
+def _extract_tsv_header_columns(text: str) -> list[str]:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return [c.strip() for c in next(csv.reader([line], delimiter="\t"))]
+    return []
+
+
 def load_raw_search_input(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     stripped = text.lstrip()
     if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
         meta, rows = _parse_tsv_with_meta(text)
+        tsv_columns = _extract_tsv_header_columns(text)
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
         obs_at = meta.get("observed_at") or reg.utc_now_iso()
         ref_dt = _parse_iso_ref_dt(obs_at)
@@ -944,6 +962,8 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
             "reason": meta.get("reason"),
             "calibrated": False,
             "source_mode": "tsv",
+            "tsv_columns": tsv_columns,
+            "layout_warnings": [],
             "search_url": meta.get("search_url", ""),
             "observed_at": obs_at,
             "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
@@ -1023,14 +1043,91 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
     if not isinstance(lots, list):
         return EXIT_LAYOUT, "Поле `lots` отсутствует или не является массивом."
 
+    layout_warnings = list(raw.get("layout_warnings") or [])
+    is_tsv = raw.get("source_mode") == "tsv"
     counter_after = raw.get("counter_after")
-    if raw.get("source_mode") == "tsv" and counter_after is None:
+    if is_tsv and counter_after is None:
         return (
             EXIT_INCOMPLETE,
             "В TSV-выгрузке не указан заголовок `# all=<N>` (или `# counter_after=<N>`) со счётчиком All (N).",
         )
+
+    if is_tsv and "tsv_columns" in raw:
+        tsv_cols = {str(c).strip() for c in (raw.get("tsv_columns") or []) if str(c).strip()}
+        if tsv_cols or (counter_after is not None and int(counter_after) > 0) or lots:
+            missing_cols: list[str] = []
+            for req in ("lot_id", "vin"):
+                if req not in tsv_cols:
+                    missing_cols.append(req)
+            if not (tsv_cols & {"mileage", "odometer_mi", "mileage_k"}):
+                missing_cols.append("mileage|odometer_mi|mileage_k")
+            if missing_cols:
+                msg = (
+                    f"TSV-заголовок не содержит обязательных колонок ({', '.join(missing_cols)}); "
+                    "проверьте разделитель Tab (`\\t`) и названия колонок."
+                )
+                layout_warnings.append(msg)
+                raw["layout_warnings"] = layout_warnings
+                return EXIT_LAYOUT, msg
+
+    total_rows = len(lots)
+    if total_rows > 0:
+        if any(not isinstance(l, dict) for l in lots):
+            msg = "Элементы поля `lots` должны быть объектами."
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
+        invalid_lot_ids = sum(
+            1 for l in lots if not LOT_ID_RE.fullmatch(str(l.get("lot_id") or "").strip())
+        )
+        invalid_vins = sum(
+            1 for l in lots if not VIN_RE.fullmatch(str(l.get("vin") or "").strip().upper())
+        )
+        missing_mileage = sum(
+            1 for l in lots if l.get("odometer_mi") is None and l.get("mileage_k") is None
+        )
+        missing_sale_doc = sum(
+            1 for l in lots if not str(l.get("sale_doc") or "").strip()
+        )
+
+        if invalid_lot_ids / total_rows > 0.4:
+            msg = (
+                f"У {invalid_lot_ids}/{total_rows} строк некорректный `lot_id` "
+                "(возможно, сдвинуты колонки TSV или изменилась вёрстка)."
+            )
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
+        if invalid_vins / total_rows > 0.4:
+            msg = (
+                f"У {invalid_vins}/{total_rows} строк отсутствует или некорректен `vin` "
+                "(возможно, сдвинуты колонки TSV или изменилась вёрстка)."
+            )
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
+        if total_rows >= 2 and (missing_mileage / total_rows > 0.5):
+            msg = (
+                f"У {missing_mileage}/{total_rows} строк не распознан пробег (`mileage`/`odometer_mi`/`mileage_k`) "
+                "(возможно, сдвинуты колонки TSV или изменилась вёрстка)."
+            )
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
+        if missing_sale_doc / total_rows > 0.5:
+            layout_warnings.append(f"У {missing_sale_doc}/{total_rows} строк не извлечён `sale_doc`.")
+            raw["layout_warnings"] = layout_warnings
+
     if counter_after is not None:
-        unique_ids = {l.get("lot_id") for l in lots if isinstance(l, dict) and l.get("lot_id")}
+        unique_ids = {
+            str(l.get("lot_id")).strip()
+            for l in lots
+            if isinstance(l, dict) and LOT_ID_RE.fullmatch(str(l.get("lot_id") or "").strip())
+        }
         if len(unique_ids) != int(counter_after):
             return (
                 EXIT_INCOMPLETE,
@@ -1540,7 +1637,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     raw = load_raw_search_input(Path(args.raw))
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
-        out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err}
+        out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err, "layout_warnings": raw.get("layout_warnings", [])}
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 
@@ -1701,6 +1798,20 @@ def cmd_publish(args: argparse.Namespace) -> int:
     ts_str = str(report.get("timestamp") or "")
     ts_human = re.sub(r"T(\d{2})(\d{2})Z$", r"T\1:\2Z", ts_str)
 
+    # Sync main with origin/main BEFORE loading registry cards so that:
+    #  1) modified tracked state files (state/excluded_lots.json, state/vpic_cache.json)
+    #     from plan/build never break `git rebase` (rebase runs only when behind > 0, with --autostash);
+    #  2) owner decisions pushed to origin/main during scraping are read fresh instead of overwritten.
+    if not args.dry_run and not args.no_git:
+        run_cmd(["git", "fetch", "origin"], repo_root)
+        cur_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root).stdout.strip()
+        if cur_branch != "main":
+            run_cmd(["git", "checkout", "main"], repo_root)
+        behind = int(run_cmd(["git", "rev-list", "--count", "HEAD..origin/main"], repo_root).stdout.strip() or "0")
+        if behind > 0:
+            run_cmd(["git", "rebase", "--autostash", "origin/main"], repo_root)
+            common_rules, search_cfg, model_rules = load_configs(repo_root, search_id)
+
     # Optional DESIRE auto-calculation
     scoring_profile = None
     sc_mod = None
@@ -1721,13 +1832,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
     lots_created: list[str] = []
     lots_updated: list[str] = []
     lots_marked_disappeared: list[str] = []
-
-    if not args.dry_run and not args.no_git:
-        run_cmd(["git", "fetch", "origin"], repo_root)
-        cur_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root).stdout.strip()
-        if cur_branch != "main":
-            run_cmd(["git", "checkout", "main"], repo_root)
-        run_cmd(["git", "rebase", "origin/main"], repo_root)
 
     passing_list = report.get("passing") or report.get("new_lots") or []
     for item in passing_list:
@@ -1851,12 +1955,15 @@ def cmd_publish(args: argparse.Namespace) -> int:
             old_start = str(old_lst.get("auction_start_gmt") or "")
             new_start = str(new_listing.get("auction_start_gmt") or "")
             has_new_future = bool(new_start and new_start > old_start and new_start[:10] >= observed_at[:10])
-            ldata["auction_state"] = reg.merge_auction_state(
+            merged_state = reg.merge_auction_state(
                 ldata.get("auction_state"),
                 incoming_state,
                 ldata.get("decision"),
                 has_new_future_round=has_new_future,
             )
+            ldata["auction_state"] = merged_state
+            if merged_state != "counteroffer" and ldata.get("counteroffer_usd") is not None:
+                ldata["counteroffer_usd"] = None
             ldata["open_questions"] = _build_listing_open_questions(item, common_rules)
             lots_updated.append(lid)
 
@@ -2145,6 +2252,10 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except FileNotFoundError as exc:
         print(f"[error] {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or str(exc)).strip()
+        print(f"[error] CalledProcessError: {detail}", file=sys.stderr)
         return EXIT_ERROR
     except Exception as exc:
         print(f"[error] {type(exc).__name__}: {exc}", file=sys.stderr)

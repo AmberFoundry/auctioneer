@@ -100,8 +100,9 @@ python3 tools/registry.py list-searches --status active
    0-46784995	WA1BAAFY5M2007295	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
    ```
    - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`). Если выдача пустая (`All (0)`), всё равно записать `# all=0 observed_at=...` и строку заголовка колонок, чтобы `build` корректно зафиксировал исчезнувшие лоты.
-   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`).
+   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`). Значение `?` (включая `seller: No information`) отправляет лот в `plan.detail_urls` на проверку страницы лота, а явное `no` отсекает лот.
    - `auction_start` и `sale_status`: `tools/monitor.py` автоматически нормализует сырые даты `bid.cars` (включая день недели и опущенный год относительно `observed_at`, например `Mon 28 Dec, 18:30 GMT+4` → `2026-12-28 14:30`) и текстовые статусы (`Opened auction` → `upcoming`, `On approval` → `on_approval`, `Not sold` → `ended`).
+   - Структурная защита TSV: `plan`/`build` проверяют наличие обязательных колонок (`lot_id`, `vin`, `mileage`/`odometer_mi`/`mileage_k`) с разделителем Tab (`\t`), долю валидных `lot_id`/`vin` (`<=40%` ошибок) и пробега (`<=50%` пропусков при `>=2` строках) — при сдвиге колонок или битой выгрузке возвращают код `4` (`layout_error`) с `layout_warnings` вместо пустого снапшота.
 
 #### Режим B — браузер С запуском JS (Chrome + расширение / Playwright / DevTools)
 1. Подгрузить [`tools/bidcars_extract.js`](tools/bidcars_extract.js) и прочитать `tools/bidcars_selectors.json`.
@@ -172,11 +173,11 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 *(Для предварительного просмотра используйте `--dry-run`; для отладки без git/push доступны `--no-git` и `--no-push`.)*
 
 Что делает `publish`:
-1. Обновляет `main` (`git fetch origin && git rebase origin/main`, без force push).
+1. **До чтения карточек `registry/`** синхронизирует `main` с `origin/main` (`git fetch origin` и, если `origin/main` ушёл вперёд, `git rebase --autostash origin/main`, без force push) — так изменённые в Шагах 2/4 `state/excluded_lots.json` и `state/vpic_cache.json` не ломают `rebase`, а решения владельца, попавшие в `origin/main` во время сбора, подхватываются без перезаписи.
 2. Для каждого прошедшего лота:
    - если `VIN` новый — создаёт статичную карточку `registry/vehicles/<line>/<VIN>.md`;
    - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
-   - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused`).
+   - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused` в рамках того же раунда; если у лота в `counteroffer`/`refused` открылась новая будущая дата торгов, `auction_state` переходит в `upcoming`/`live` с автоматическим сбросом `counteroffer_usd` в `null`).
 3. Для лотов из `diff.disappeared_lots`, которые **действительно отсутствуют в сырой выдаче (`raw_lot_ids`)** и имеют `auction_state` `upcoming`/`live`, выставляет `auction_state: disappeared` (лоты, оставшиеся на `bid.cars`, но отсеянные фильтрами или подтверждённым паспортом, а также статусы `sold`/`won`/`refused`/`counteroffer` не трогаются).
 4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), подтягивает миниатюры для лотов без `thumb_url` через [`tools/thumbs.py`](tools/thumbs.py) (`--thumbs-mode auto|off`: сначала `vinscan.ge` SSR HTML → чистый upstream `vis.iaai.com`/`cs.copart.com` + fallback `vinscan.ge/api/img`; при отсутствии на `vinscan.ge` — вторичный SSR `bid-rider.com`; если и там нет живого upstream — default fallback в локальный WebP `docs/thumbs/<lot_id>.webp` автоматически или через `--thumbs-fallback-dir` / `tools/thumbs.py import-webp`), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
 5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом (если записан), карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP), `state/excluded_lots.json` и `state/vpic_cache.json`, пушит `main`. *(При `--skip-unchanged` дублирующий `.csv` не создаётся, но обновления `last_seen_at` карточек и `BOARD.md` коммитятся штатно.)*
@@ -191,7 +192,7 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 | `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
 | `2` | Неполный сбор (`All (N)` не совпал) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» в отчёте |
 | `3` | Блокировка сайта / Cloudflare / CAPTCHA | **Немедленно остановить запуск**, не пытаться обходить, сообщить в отчёте |
-| `4` | Сломана вёрстка `bid.cars` (`layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
+| `4` | Сломана вёрстка `bid.cars` или структура TSV (`layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
 | `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |
 
 ---

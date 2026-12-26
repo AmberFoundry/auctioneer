@@ -166,6 +166,8 @@ class TestDomainRules(unittest.TestCase):
         self.assertIn("check_doc", ev["flags"])
 
         self.assertEqual(monitor.evaluate_seller("No information", True, "salvage", self.common)["seller_status"], "likely_insurance")
+        self.assertEqual(monitor.evaluate_seller("No information", None, "salvage", self.common)["decision"], "needs_detail")
+        self.assertEqual(monitor.evaluate_seller("No information", False, "salvage", self.common)["decision"], "exclude")
         self.assertEqual(monitor.evaluate_seller("No information", True, "clean", self.common)["decision"], "exclude")
         self.assertEqual(monitor.evaluate_seller("Progressive Casualty Insurance", False, "salvage", self.common)["decision"], "exclude")
         self.assertEqual(monitor.evaluate_seller("ABC Motors Auto Sales", True, "salvage", self.common)["decision"], "exclude")
@@ -434,6 +436,321 @@ class TestEndToEndPipeline(unittest.TestCase):
         loaded_det = monitor.load_raw_details_input(bare_det)
         self.assertEqual(len(loaded_det["lots"]), 1)
         self.assertEqual(loaded_det["lots"][0]["lot_id"], "1-81111111")
+
+    def test_mode_a_no_info_uncertain_badge_and_tsv_layout_error_guards(self) -> None:
+        # 1) No information + seller_approved=? goes to detail_urls instead of silent exclusion
+        raw_tsv = self.tmp / "raw_noinfo.tsv"
+        raw_tsv.write_text(
+            "# all=1 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-82222222\tWA1GAAFY5R2000777\t261HP\t18,000 mi Actual\tNo information\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n",
+            encoding="utf-8",
+        )
+        plan_out = self.tmp / "plan_noinfo.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(raw_tsv), "--out", str(plan_out)]),
+            0,
+        )
+        plan = json.loads(plan_out.read_text(encoding="utf-8"))
+        self.assertEqual(len(plan["detail_urls"]), 1)
+        self.assertEqual(plan["detail_urls"][0]["lot_id"], "1-82222222")
+        self.assertIn("seller_missing_or_unverified", plan["detail_urls"][0]["reasons"])
+
+        det_tsv = self.tmp / "det_noinfo.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-82222222\tWA1GAAFY5R2000777\tNo information\tyes\tSalvage (OH)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_noinfo.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv), "--details", str(det_tsv), "--out", str(build_out),
+            ]),
+            0,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["passed_count"], 1)
+        self.assertEqual(rep["passing"][0]["seller_status"], "likely_insurance")
+
+        # 2) Spaces instead of tabs -> missing required header columns -> EXIT_LAYOUT (4)
+        spaces_tsv = self.tmp / "spaces.tsv"
+        spaces_tsv.write_text(
+            "# all=1 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id vin hp mileage seller seller_approved sale_doc\n"
+            "1-82222222 WA1GAAFY5R2000777 261HP 18k Geico yes Salvage\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(spaces_tsv)]),
+            monitor.EXIT_LAYOUT,
+        )
+
+        # 3) Shifted/broken VINs (>40%) -> EXIT_LAYOUT (4) instead of writing an empty snapshot
+        bad_vin_tsv = self.tmp / "bad_vin.tsv"
+        bad_vin_tsv.write_text(
+            "# all=2 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-82222221\t261HP\t18k\tGeico\tyes\tSalvage (OH)\n"
+            "1-82222222\t261HP\t20k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(bad_vin_tsv)]),
+            monitor.EXIT_LAYOUT,
+        )
+
+        # 4) Shifted/invalid lot_ids (>40%) -> EXIT_LAYOUT (4)
+        bad_id_tsv = self.tmp / "bad_id.tsv"
+        bad_id_tsv.write_text(
+            "# all=2 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "WA1GAAFY5R2000777\tWA1GAAFY5R2000777\t18k\tGeico\tyes\tSalvage (OH)\n"
+            "WA1GAAFY5R2000778\tWA1GAAFY5R2000778\t20k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(bad_id_tsv)]),
+            monitor.EXIT_LAYOUT,
+        )
+
+        # 5) Missing mileage on >50% of >=2 rows -> EXIT_LAYOUT (4); 1/2 (50%) allowed without false positive
+        no_mi_tsv = self.tmp / "no_mi.tsv"
+        no_mi_tsv.write_text(
+            "# all=2 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-82222221\tWA1GAAFY5R2000777\t---\tGeico\tyes\tSalvage (OH)\n"
+            "1-82222222\tWA1GAAFY5R2000778\t---\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(no_mi_tsv)]),
+            monitor.EXIT_LAYOUT,
+        )
+        half_mi_tsv = self.tmp / "half_mi.tsv"
+        half_mi_tsv.write_text(
+            "# all=2 observed_at=2026-12-26T20:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-82222221\tWA1GAAFY5R2000777\t---\tGeico\tyes\tSalvage (OH)\n"
+            "1-82222222\tWA1GAAFY5R2000778\t20,000 mi Actual\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "plan", "--search", "audi-q5-2021-2024", "--raw", str(half_mi_tsv)]),
+            0,
+        )
+
+    def test_publish_clears_counteroffer_usd_when_new_future_round_opens(self) -> None:
+        # Put existing 0-46616776 into bidding + counteroffer ($15,500)
+        self.assertEqual(
+            reg.main([
+                "--repo-root", str(self.tmp), "decide",
+                "--lot", "0-46616776",
+                "--decision", "bidding",
+                "--auction-state", "counteroffer",
+                "--counteroffer", "15500",
+                "--reason", "Insurer countered",
+            ]),
+            0,
+        )
+
+        # Case A: Same auction date (2026-12-23 14:30) with on_approval -> counteroffer & amount MUST remain intact
+        raw_same = self.tmp / "raw_same_round.json"
+        raw_same.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-23T18:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
+                "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
+                "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 14500, "sale_status": "on_approval",
+            }],
+        }), encoding="utf-8")
+        rep_same = self.tmp / "build_same.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_same), "--out", str(rep_same)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_same), "--no-git", "--thumbs-mode", "off"]), 0)
+        lot_same = reg.load_all_lots(self.tmp)["0-46616776"]
+        self.assertEqual(lot_same["auction_state"], "counteroffer")
+        self.assertEqual(lot_same["counteroffer_usd"], 15500)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+        # Case B: New future auction date (2026-12-30 14:30) -> transitions to upcoming AND clears counteroffer_usd so audit stays 0!
+        raw_next = self.tmp / "raw_next_round.json"
+        raw_next.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-26T20:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
+                "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
+                "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-30 14:30", "current_bid_usd": 500, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        rep_next = self.tmp / "build_next.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_next), "--out", str(rep_next)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_next), "--no-git", "--thumbs-mode", "off"]), 0)
+        lot_next = reg.load_all_lots(self.tmp)["0-46616776"]
+        self.assertEqual(lot_next["decision"], "bidding")
+        self.assertEqual(lot_next["auction_state"], "upcoming")
+        self.assertIsNone(lot_next["counteroffer_usd"])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_publish_git_rebase_autostash_and_preserves_concurrent_owner_decision(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+
+        def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
+
+        # Initialize bare origin + working repo on `main` with tracked state/excluded_lots.json
+        origin = Path(tempfile.mkdtemp(prefix="auctioneer-origin-"))
+        other = Path(tempfile.mkdtemp(prefix="auctioneer-other-"))
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer-scratch-"))
+        self.addCleanup(lambda: shutil.rmtree(origin, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+
+        git(origin, "init", "--bare", "-b", "main")
+        (self.tmp / "state").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "state" / "excluded_lots.json").write_text(
+            json.dumps({"schema_version": 1, "updated_at": "2026-12-22T07:06:00Z", "lots": {}}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        reg.write_board(self.tmp)
+
+        git(self.tmp, "init", "-b", "main")
+        git(self.tmp, "config", "user.name", "Test Bot")
+        git(self.tmp, "config", "user.email", "test@example.com")
+        git(self.tmp, "remote", "add", "origin", str(origin))
+        git(self.tmp, "add", ".")
+        git(self.tmp, "commit", "-m", "Initial seed")
+        git(self.tmp, "push", "-u", "origin", "main")
+
+        # Clone a separate copy simulating concurrent owner decision via GitHub Pages (apply_decision.yml)
+        git(other, "clone", str(origin), ".")
+        git(other, "config", "user.name", "Owner")
+        git(other, "config", "user.email", "owner@example.com")
+
+        # Run build --write-snapshot --update-cache in self.tmp -> dirties tracked state/excluded_lots.json!
+        raw_p = scratch / "raw.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-26T21:00:00Z", "counter_after": 2,
+            "lots": [
+                {
+                    "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                    "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
+                    "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
+                    "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 14:30", "current_bid_usd": 4200, "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-66666666", "vin": "WA1EAAFY4R2000444", "year": 2024, "horsepower": 261,
+                    "mileage_k": 20, "seller": "---", "seller_approved": None,
+                    "sale_doc": "Salvage (TX)", "export_ok": True, "location": "Dallas (TX)",
+                    "damage": "Rear", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 0, "sale_status": "upcoming",
+                },
+            ],
+        }), encoding="utf-8")
+        det_p = scratch / "details.json"
+        det_p.write_text(json.dumps({
+            "schema_version": 1, "observed_at": "2026-12-26T21:01:00Z",
+            "lots": [
+                {"lot_id": "1-66666666", "status": "ok", "vin": "WA1EAAFY4R2000444", "seller": "Lone Star Motors", "seller_approved": False, "sale_doc": "Salvage (TX)", "export_ok": True, "primary_damage": "Rear", "secondary_damage": "None"},
+            ],
+        }), encoding="utf-8")
+        rep_p = scratch / "build.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_p), "--details", str(det_p),
+                "--write-snapshot", "--update-cache", "--out", str(rep_p),
+            ]),
+            0,
+        )
+        # Confirm state/excluded_lots.json is dirty before publish!
+        self.assertIn("state/excluded_lots.json", git(self.tmp, "status", "--porcelain").stdout)
+
+        # While build just finished and BEFORE publish runs, owner pushes a decision to origin/main!
+        self.assertEqual(
+            reg.main([
+                "--repo-root", str(other), "decide",
+                "--lot", "0-46616776",
+                "--decision", "bidding",
+                "--v-limit", "14500",
+                "--reason", "Owner picked on web board",
+                "--commit", "--push",
+            ]),
+            0,
+        )
+
+        # Publish WITH real git sync/commit/push MUST succeed (autostash + reload fresh registry before mutating!)
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]),
+            0,
+        )
+
+        # Verify concurrent owner decision was PRESERVED and live bid + excluded cache were published cleanly
+        lots_after = reg.load_all_lots(self.tmp)
+        self.assertEqual(lots_after["0-46616776"]["decision"], "bidding")
+        self.assertEqual(lots_after["0-46616776"]["v_limit_usd"], 14500)
+        self.assertEqual(lots_after["0-46616776"]["decision_reason"], "Owner picked on web board")
+        self.assertEqual(lots_after["0-46616776"]["listing"]["current_bid_usd"], 4200)
+        excl = json.loads((self.tmp / "state" / "excluded_lots.json").read_text(encoding="utf-8"))
+        self.assertIn("1-66666666", excl["lots"])
+        self.assertEqual(git(self.tmp, "status", "--porcelain").stdout.strip(), "")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+        # Also verify the behind == 0 dirty-tree path (another excluded lot updated when origin/main did NOT advance)
+        raw_p2 = scratch / "raw2.json"
+        raw_p2.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-26T22:00:00Z", "counter_after": 2,
+            "lots": [
+                {
+                    "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                    "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
+                    "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
+                    "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 14:30", "current_bid_usd": 4500, "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-55555555", "vin": "WA1EAAFY4R2000555", "year": 2024, "horsepower": 261,
+                    "mileage_k": 21, "seller": "---", "seller_approved": None,
+                    "sale_doc": "Salvage (TX)", "export_ok": True, "location": "Dallas (TX)",
+                    "damage": "Rear", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 0, "sale_status": "upcoming",
+                },
+            ],
+        }), encoding="utf-8")
+        det_p2 = scratch / "details2.json"
+        det_p2.write_text(json.dumps({
+            "schema_version": 1, "observed_at": "2026-12-26T22:01:00Z",
+            "lots": [
+                {"lot_id": "1-55555555", "status": "ok", "vin": "WA1EAAFY4R2000555", "seller": "Metro Auto Sales", "seller_approved": False, "sale_doc": "Salvage (TX)", "export_ok": True, "primary_damage": "Rear", "secondary_damage": "None"},
+            ],
+        }), encoding="utf-8")
+        rep_p2 = scratch / "build2.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_p2), "--details", str(det_p2),
+                "--write-snapshot", "--update-cache", "--out", str(rep_p2),
+            ]),
+            0,
+        )
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p2), "--thumbs-mode", "off"]),
+            0,
+        )
+        excl2 = json.loads((self.tmp / "state" / "excluded_lots.json").read_text(encoding="utf-8"))
+        self.assertIn("1-55555555", excl2["lots"])
+        self.assertEqual(git(self.tmp, "status", "--porcelain").stdout.strip(), "")
 
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
