@@ -41,8 +41,9 @@
 | `registry/lots/<line>/<lot_id>.md` | SSOT-карточки лотов (`auction_state`, `decision`, факты выставления, торги, `D`/`R`/`V`) |
 | `BOARD.md` | Автогенерируемая сводная доска всех активных поисков и лотов |
 | `state/excluded_lots.json` | Кэш отсеянных со страниц лотов (дилеры, скрытые `Rollover/Water/Flood/Fire/Burn`), не попавших в `registry/` |
+| `state/vpic_cache.json` | VDS-кэш (`<VIN[:8]>:<ModelYear>`) ответов NHTSA vPIC для fallback-валидации неизвестных/низкоуверенных VIN |
 | `tools/bidcars_extract.js`, `tools/bidcars_selectors.json` | Браузерные экстракторы (`extractSearch`, `extractLotDetail`, `inspectDom`) и откалиброванные CSS-селекторы для Режима B |
-| `tools/monitor.py`, `tools/registry.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`) |
+| `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`, `decode`, `check-rules`) |
 | `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт для Режима B |
 
 ---
@@ -97,6 +98,8 @@ python3 tools/monitor.py plan \
 ```
 
 Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` и кэшем отсеянных `state/excluded_lots.json`.
+
+**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
 
 Проверить код выхода:
 - `0` — перейти к шагу 3;
@@ -187,4 +190,4 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 3. **Ре-листы известных `VIN` (`relisted_lots`):** новый `lot_id` + ссылка на прошлые лоты этого `VIN` и их решения (`rejected` + причина, `sold` и т. д.).
 4. **Исчезнувшие лоты (`diff.disappeared_lots`):** особенно отмечать `watching` / `bidding` — кандидаты на проверку `sold` / `not_sold` по [HISTORY.md](HISTORY.md).
 5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
-6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `unverified_sellers`, ошибки кодов `2`/`3`/`4`.
+6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, ошибки кодов `2`/`3`/`4`.

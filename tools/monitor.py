@@ -38,6 +38,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from mini_yaml import load_yaml_file  # noqa: E402
 import registry as reg  # noqa: E402
+import vin_validator  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -161,6 +162,10 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             "year_from_vin": None,
             "formatted_trim": "unknown",
             "confidence": "unknown",
+            "decode_source": "invalid",
+            "rule_matched": False,
+            "has_possible_trims": False,
+            "year_out_of_rule_years": False,
             "unknown_vin": True,
             "vin_power_mismatch": False,
             "warnings": [f"Некорректный формат VIN: {vin!r}"],
@@ -190,6 +195,9 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
 
     low_as_unknown = bool(model_rules.get("low_confidence_as_unknown", True))
     trim_fmt = str(model_rules.get("trim_format", "{trim}"))
+    has_possible_trims = bool(entry and entry.get("possible_trims"))
+    rule_years = [int(y) for y in (entry.get("years") or [])] if isinstance(entry, dict) else []
+    year_out_of_rule_years = bool(entry and rule_years and year_from_vin is not None and year_from_vin not in rule_years)
 
     if not entry:
         trim = "unknown"
@@ -242,6 +250,10 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         "year_from_vin": year_from_vin,
         "formatted_trim": formatted_trim,
         "confidence": confidence,
+        "decode_source": "rules",
+        "rule_matched": bool(entry),
+        "has_possible_trims": has_possible_trims,
+        "year_out_of_rule_years": year_out_of_rule_years,
         "unknown_vin": unknown_vin,
         "vin_power_mismatch": vin_power_mismatch,
         "warnings": warnings,
@@ -842,6 +854,11 @@ def evaluate_lots(
     model_rules: dict[str, Any],
     registry_index: dict[str, Any],
     details_map: dict[str, dict[str, Any]] | None = None,
+    *,
+    vpic_mode: str = "off",
+    vpic_cache_path: Path | None = None,
+    vpic_refresh: bool = False,
+    vpic_fetcher: Any = None,
 ) -> dict[str, Any]:
     details_map = details_map or {}
     facts_map = registry_index.get("facts") or {}
@@ -865,6 +882,9 @@ def evaluate_lots(
     vin_power_mismatches: list[dict[str, Any]] = []
     unverified_sellers: list[str] = []
 
+    # Pass 1: local VIN decoding + collection of fallback candidates for NHTSA vPIC
+    prepared: list[dict[str, Any]] = []
+    vpic_candidates: list[dict[str, Any]] = []
     for lot_id in sorted(dedup_raw.keys()):
         item = dedup_raw[lot_id]
         detail = details_map.get(lot_id) if details_map.get(lot_id, {}).get("status") == "ok" else None
@@ -881,6 +901,55 @@ def evaluate_lots(
             continue
 
         year = item.get("year") or decoded.get("year_from_vin")
+        need_vpic, trigger_reason = vin_validator.needs_vpic_fallback(decoded)
+        if need_vpic and vpic_mode != "off":
+            vpic_candidates.append({
+                "lot_id": lot_id,
+                "vin": vin,
+                "year": year,
+                "horsepower": hp,
+                "decoded": decoded,
+                "trigger_reason": trigger_reason,
+            })
+
+        prepared.append({
+            "lot_id": lot_id,
+            "item": item,
+            "detail": detail,
+            "cached": cached,
+            "vin": vin,
+            "auction": auction,
+            "url": url,
+            "hp": hp,
+            "year": year,
+            "decoded": decoded,
+        })
+
+    # Pass 2: batched NHTSA vPIC fallback (cache-first, zero calls for known high/medium rules)
+    vpic_out = vin_validator.resolve_batch_for_lots(
+        vpic_candidates,
+        model_rules,
+        mode=vpic_mode,
+        cache_path=vpic_cache_path,
+        refresh=vpic_refresh,
+        save_cache=(vpic_mode == "auto"),
+        fetcher=vpic_fetcher,
+    )
+    resolved_by_lot = vpic_out["resolved_by_lot"]
+
+    # Pass 3: full filtering & enrichment using merged VIN decodes
+    for entry in prepared:
+        lot_id = entry["lot_id"]
+        item = entry["item"]
+        detail = entry["detail"]
+        cached = entry["cached"]
+        vin = entry["vin"]
+        auction = entry["auction"]
+        url = entry["url"]
+        hp = entry["hp"]
+        year = entry["year"]
+        decoded = resolved_by_lot.get(lot_id, entry["decoded"])
+
         mileage_k = normalize_mileage_k(
             (detail or {}).get("odometer_mi") if detail and detail.get("odometer_mi") is not None else item.get("odometer_mi"),
             item.get("mileage_k"),
@@ -1075,6 +1144,7 @@ def evaluate_lots(
                 "canonical_engine": decoded["engine"],
                 "body": decoded["body"],
                 "drive": decoded["drive"],
+                "decode_source": decoded.get("decode_source", "rules"),
             },
         })
 
@@ -1089,6 +1159,11 @@ def evaluate_lots(
         "unknown_vin_codes": unknown_vin_codes,
         "vin_power_mismatches": vin_power_mismatches,
         "unverified_sellers": unverified_sellers,
+        "vpic_cache_hits": vpic_out["cache_hits"],
+        "vpic_fetched_count": vpic_out["fetched_count"],
+        "vpic_resolutions": vpic_out["vpic_resolutions"],
+        "vpic_rule_suggestions": vpic_out["vpic_rule_suggestions"],
+        "vpic_warnings": vpic_out["vpic_warnings"],
     }
 
 
@@ -1207,7 +1282,17 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return code
 
     reg_idx = load_registry_index(repo_root)
-    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, reg_idx)
+    vpic_mode = getattr(args, "vpic_mode", "auto")
+    ev = evaluate_lots(
+        raw,
+        common_rules,
+        search_cfg,
+        model_rules,
+        reg_idx,
+        vpic_mode=vpic_mode,
+        vpic_cache_path=repo_root / "state" / "vpic_cache.json",
+        vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
+    )
 
     plan = {
         "status": "ok",
@@ -1217,6 +1302,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "observed_at": raw.get("observed_at"),
         "source_mode": raw.get("source_mode", "json"),
         "calibrated": bool(raw.get("calibrated", False)),
+        "vpic_mode": vpic_mode,
+        "vpic_cache_hits": ev["vpic_cache_hits"],
+        "vpic_fetched_count": ev["vpic_fetched_count"],
         "total_raw": ev["total_raw"],
         "candidates_count": ev["passed_count"],
         "cached_hits": ev["cached_hits"],
@@ -1226,6 +1314,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "relisted_lots": ev["relisted_lots"],
         "unknown_vin_codes": ev["unknown_vin_codes"],
         "vin_power_mismatches": ev["vin_power_mismatches"],
+        "vpic_resolutions": ev["vpic_resolutions"],
+        "vpic_rule_suggestions": ev["vpic_rule_suggestions"],
+        "vpic_warnings": ev["vpic_warnings"],
     }
     payload = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
     if args.out:
@@ -1261,7 +1352,18 @@ def cmd_build(args: argparse.Namespace) -> int:
                 details_map[str(entry["lot_id"])] = entry
 
     reg_idx = load_registry_index(repo_root)
-    ev = evaluate_lots(raw, common_rules, search_cfg, model_rules, reg_idx, details_map=details_map)
+    vpic_mode = getattr(args, "vpic_mode", "auto")
+    ev = evaluate_lots(
+        raw,
+        common_rules,
+        search_cfg,
+        model_rules,
+        reg_idx,
+        details_map=details_map,
+        vpic_mode=vpic_mode,
+        vpic_cache_path=repo_root / "state" / "vpic_cache.json",
+        vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
+    )
 
     # Cache ONLY excluded detail-verified lots in state/excluded_lots.json (passing lots live in registry/lots/)
     cache_updated = False
@@ -1354,6 +1456,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         "unverified_sellers": ev["unverified_sellers"],
         "unknown_vin_codes": ev["unknown_vin_codes"],
         "vin_power_mismatches": ev["vin_power_mismatches"],
+        "vpic_mode": vpic_mode,
+        "vpic_cache_hits": ev["vpic_cache_hits"],
+        "vpic_fetched_count": ev["vpic_fetched_count"],
+        "vpic_resolutions": ev["vpic_resolutions"],
+        "vpic_rule_suggestions": ev["vpic_rule_suggestions"],
+        "vpic_warnings": ev["vpic_warnings"],
         "relisted_lots": ev["relisted_lots"],
         "diff": diff,
         "new_lots_count": len(new_lots),
@@ -1602,6 +1710,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
             files_to_stage.append(snap_rel)
         if (repo_root / "state" / "excluded_lots.json").exists():
             files_to_stage.append("state/excluded_lots.json")
+        if (repo_root / "state" / "vpic_cache.json").exists():
+            files_to_stage.append("state/vpic_cache.json")
         run_cmd(["git", "add", "--", *files_to_stage], repo_root)
         staged = run_cmd(["git", "diff", "--cached", "--name-only"], repo_root).stdout.strip()
         if staged:
@@ -1725,6 +1835,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_plan.add_argument("--search", required=True, help="Search id (matches searches/<id>.yaml)")
     sp_plan.add_argument("--raw", required=True, help="Path to raw search JSON or TSV")
     sp_plan.add_argument("--out", help="Optional output path for plan JSON")
+    sp_plan.add_argument("--vpic-mode", choices=vin_validator.VPIC_MODES, default="auto", help="NHTSA vPIC fallback mode (default: auto)")
+    sp_plan.add_argument("--refresh-vpic", action="store_true", help="Ignore VDS cache and re-query NHTSA vPIC")
     sp_plan.add_argument("--allow-suspended", action="store_true", help="Allow running on suspended/retired search")
     sp_plan.set_defaults(func=cmd_plan)
 
@@ -1736,6 +1848,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_build.add_argument("--write-snapshot", action="store_true", help="Write CSV snapshot into snapshots/<line>/")
     sp_build.add_argument("--skip-unchanged", action="store_true", help="Skip writing snapshot if identical to latest CSV")
     sp_build.add_argument("--update-cache", action="store_true", help="Persist excluded detail-verified lots to state/excluded_lots.json")
+    sp_build.add_argument("--vpic-mode", choices=vin_validator.VPIC_MODES, default="auto", help="NHTSA vPIC fallback mode (default: auto)")
+    sp_build.add_argument("--refresh-vpic", action="store_true", help="Ignore VDS cache and re-query NHTSA vPIC")
     sp_build.add_argument("--allow-suspended", action="store_true")
     sp_build.add_argument("--out", help="Output path for build_report.json")
     sp_build.set_defaults(func=cmd_build)

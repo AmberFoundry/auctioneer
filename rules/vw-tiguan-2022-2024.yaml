@@ -26,12 +26,18 @@ low_confidence_as_unknown: true
 unknown_trim_policy: keep_with_flag
 
 vin_map:
+  "1":
+    trim: S
+    engine: 2.0 TSI
+    body: SUV
+    drive: FWD
+    confidence: high
   R:
     trim: S
     engine: 2.0 TSI
     body: SUV
     drive: FWD
-    confidence: medium
+    confidence: high
   "0":
     trim: S
     engine: 2.0 TSI
@@ -86,29 +92,46 @@ vin_map:
     body: SUV
     drive: AWD
     confidence: high
+  "5":
+    trim: Wolfsburg Edition
+    engine: 2.0 TSI
+    body: SUV
+    drive: AWD
+    confidence: high
   A:
     trim: Wolfsburg Edition
     engine: 2.0 TSI
     body: SUV
     drive: AWD
-    confidence: medium
-  "5":
+    confidence: high
+  "6":
     trim: Wolfsburg Edition
     engine: 2.0 TSI
     body: SUV
-    drive: unknown
-    confidence: low
-  "1":
-    trim: unknown
+    drive: FWD
+    confidence: high
+  T:
+    trim: Wolfsburg Edition
     engine: 2.0 TSI
     body: SUV
-    drive: unknown
-    confidence: unknown
+    drive: FWD
+    confidence: high
 
 power_hp_to_engine:
   184: 2.0 TSI
 
 trim_aliases:
   SEL R-Line Black: SEL R-Line
+  SEL Premium R-Line: SEL R-Line
   2.0T Wolfsburg: Wolfsburg Edition
   Wolfsburg: Wolfsburg Edition
+
+# Настройки fallback-валидатора NHTSA vPIC (tools/vin_validator.py)
+vpic:
+  expected_make: Volkswagen
+  expected_models: [Tiguan]
+  known_trims: [S, SE, SE R-Line Black, SEL R-Line, Wolfsburg Edition]
+  strip_prefixes: ["4Motion", "2.0T"]
+  trim_aliases:
+    SEL R-Line Black: SEL R-Line
+    SEL Premium R-Line: SEL R-Line

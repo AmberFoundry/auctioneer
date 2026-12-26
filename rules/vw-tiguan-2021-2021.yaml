@@ -68,3 +68,10 @@ trim_aliases:
   2.0T SEL Premium R-Line: SEL Premium R-Line
   SEL Prem R-Line: SEL Premium R-Line
   2.0T SE R-Line Black: SE R-Line Black
+
+# Настройки fallback-валидатора NHTSA vPIC (tools/vin_validator.py)
+vpic:
+  expected_make: Volkswagen
+  expected_models: [Tiguan]
+  known_trims: [S, SE, SE R-Line Black, SEL, SEL Premium R-Line]
+  strip_prefixes: ["4Motion", "2.0T"]

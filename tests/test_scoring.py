@@ -98,8 +98,13 @@ class TestDesirabilityCalibration(unittest.TestCase):
         self.assertAlmostEqual(d_tig_sel["d_raw"] - d_tig_wolf["d_raw"], 0.55 * 40.0, places=5)
 
     def test_unknown_trim_from_low_confidence_vin_emits_provisional_interval(self) -> None:
-        # WA1BBAFY5R2035022 -> Q5 code BB (low confidence -> trim=unknown, engine=40 TFSI)
-        te = sc.extract_trim_and_engine("WA1BBAFY5R2035022", "unknown", self.q5_rules, self.q5)
+        # WA1BBAFY5R2035022 -> Q5 code BB is now confirmed via NHTSA vPIC (Premium Plus 40 TFSI)
+        te_bb = sc.extract_trim_and_engine("WA1BBAFY5R2035022", "unknown", self.q5_rules, self.q5)
+        self.assertEqual(te_bb["trim"], "Premium Plus")
+        self.assertEqual(te_bb["engine"], "40 TFSI")
+
+        # Unmapped Q5 VIN code with known engine -> trim=None, engine=40 TFSI -> provisional [D_min, D_max]
+        te = sc.extract_trim_and_engine("WA1ZZAFY5R2035022", "unknown (40 TFSI)", self.q5_rules, self.q5)
         self.assertIsNone(te["trim"])
         self.assertEqual(te["engine"], "40 TFSI")
         d = sc.compute_desirability(self.q5, 2024, te["trim"], te["engine"], 60)

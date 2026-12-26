@@ -19,6 +19,16 @@
 
 ---
 
+## 2026-12-26 (UTC)
+
+- **Встроенный fallback-валидатор NHTSA vPIC и полная сверка VIN-таблиц (`rules/*.yaml`):**
+  - добавлен stdlib-модуль [`tools/vin_validator.py`](tools/vin_validator.py) (VDS-кэш `state/vpic_cache.json` по ключу `<VIN[:8]>:<ModelYear>`, batch POST к NHTSA vPIC, строгая нормализация по allowlist `known_trims` и `series_to_body`, защита от составных строк, не-US комплектаций и ошибок `ErrorCode 14`, CLI `decode` и `check-rules`) и встроен в [`tools/monitor.py`](tools/monitor.py) (`plan`/`build` с флагами `--vpic-mode auto|cache-only|off` и `--refresh-vpic`, graceful degradation при недоступности сети, генерация `vpic_resolutions` и `vpic_rule_suggestions`, стейджинг `state/vpic_cache.json` в `publish`);
+  - все четыре модели сверены с официальным NHTSA vPIC API и обновлены с декларативным блоком `vpic:`:
+    - [`rules/audi-q5-2021-2024.yaml`](rules/audi-q5-2021-2024.yaml) / [`.md`](rules/audi-q5-2021-2024.md): повышены до `high` и уточнены по годам `BB` (`Premium Plus 40 TFSI`), `E2`/`F2` (`55 TFSI e`), `CA`/`FA` (`Prestige 45 TFSI`), добавлены `G2` (`Premium 55 TFSI e`), `CB` (`Prestige 40 TFSI`) и полная линейка `Sportback` `4A`/`5A`/`6A` (`body: Sportback`);
+    - [`rules/audi-q3-2021-2024.yaml`](rules/audi-q3-2021-2024.yaml) / [`.md`](rules/audi-q3-2021-2024.md): повышены до `high` `AU`/`BU` (2021–2024), расширен `EE` на 2021, добавлены `AE`/`BE` (2021);
+    - [`rules/vw-tiguan-2022-2024.yaml`](rules/vw-tiguan-2022-2024.yaml) / [`.md`](rules/vw-tiguan-2022-2024.md): расшифрованы и повышены до `high` `1` (`S FWD`), `R` (`S FWD`), `5` (`Wolfsburg Edition AWD`), `A` (`Wolfsburg Edition AWD`), добавлены `6`/`T` (`Wolfsburg Edition FWD`), добавлен блок `vpic:` в [`rules/vw-tiguan-2021-2021.yaml`](rules/vw-tiguan-2021-2021.yaml);
+  - обновлены [`MONITOR.md`](MONITOR.md), [`tests/test_vin_validator.py`](tests/test_vin_validator.py), [`tests/test_monitor.py`](tests/test_monitor.py) и [`tests/test_scoring.py`](tests/test_scoring.py).
+
 ## 2026-12-25 (UTC)
 
 - **Новая гипотеза `vw-tiguan-2021-2021` (VW Tiguan MY2021 AWD — `SE R-Line Black` и `SEL Premium R-Line`):**

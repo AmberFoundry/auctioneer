@@ -32,15 +32,29 @@ vin_map:
     engine: 40 TFSI
     body: SUV
     drive: AWD
-    years: [2021, 2022]
-    confidence: medium
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
   BU:
     trim: Premium Plus
     engine: 40 TFSI
     body: SUV
     drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  AE:
+    trim: Premium
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
     years: [2021]
-    confidence: medium
+    confidence: high
+  BE:
+    trim: Premium Plus
+    engine: 45 TFSI
+    body: SUV
+    drive: AWD
+    years: [2021]
+    confidence: high
   DE:
     trim: Premium
     engine: 45 TFSI
@@ -53,7 +67,7 @@ vin_map:
     engine: 45 TFSI
     body: SUV
     drive: AWD
-    years: [2022, 2023, 2024]
+    years: [2021, 2022, 2023, 2024]
     confidence: high
 
 # Перекрёстная проверка мотора по мощности из выдачи bid.cars (HP -> engine)
@@ -63,3 +77,12 @@ power_hp_to_engine:
 
 trim_aliases:
   Prm Pls: Premium Plus
+
+# Настройки fallback-валидатора NHTSA vPIC (tools/vin_validator.py)
+vpic:
+  expected_make: Audi
+  expected_models: [Q3]
+  known_trims: [Premium, Premium Plus]
+  strip_prefixes: ["S Line", "quattro"]
+  series_to_body:
+    SUV: SUV

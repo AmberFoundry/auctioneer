@@ -32,7 +32,7 @@ vin_map:
     engine: 45 TFSI
     body: SUV
     drive: AWD
-    years: [2021]
+    years: [2021, 2022, 2023, 2024]
     confidence: high
   GA:
     trim: Premium
@@ -46,7 +46,7 @@ vin_map:
     engine: 45 TFSI
     body: SUV
     drive: AWD
-    years: [2021]
+    years: [2021, 2022, 2023, 2024]
     confidence: high
   EA:
     trim: Premium Plus
@@ -60,50 +60,78 @@ vin_map:
     engine: 45 TFSI
     body: SUV
     drive: AWD
-    years: [2021]
-    confidence: medium
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
   FA:
     trim: Prestige
     engine: 45 TFSI
     body: SUV
     drive: AWD
     years: [2022, 2023, 2024]
-    confidence: medium
+    confidence: high
   AB:
     trim: Premium
     engine: 40 TFSI
     body: SUV
     drive: AWD
-    years: [2023, 2024]
+    years: [2022, 2023, 2024]
     confidence: high
   BB:
     trim: Premium Plus
     engine: 40 TFSI
     body: SUV
     drive: AWD
-    years: [2024]
-    confidence: low
+    years: [2022, 2023, 2024]
+    confidence: high
+  CB:
+    trim: Prestige
+    engine: 40 TFSI
+    body: SUV
+    drive: AWD
+    years: [2022, 2023, 2024]
+    confidence: high
+  G2:
+    trim: Premium
+    engine: 55 TFSI e
+    body: SUV
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
   E2:
     trim: Premium Plus
     engine: 55 TFSI e
     body: SUV
     drive: AWD
-    years: [2022]
-    confidence: low
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
   F2:
     trim: Prestige
     engine: 55 TFSI e
     body: SUV
     drive: AWD
-    years: [2021, 2024]
-    confidence: medium
-  5A:
-    trim: unknown
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  4A:
+    trim: Premium
     engine: 45 TFSI
     body: Sportback
     drive: AWD
-    years: [2023, 2024]
-    confidence: medium
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  5A:
+    trim: Premium Plus
+    engine: 45 TFSI
+    body: Sportback
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  6A:
+    trim: Prestige
+    engine: 45 TFSI
+    body: Sportback
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
 
 # Перекрёстная проверка мотора по мощности из выдачи bid.cars (HP -> engine)
 power_hp_to_engine:
@@ -113,3 +141,15 @@ power_hp_to_engine:
 
 trim_aliases:
   Prm Pls: Premium Plus
+
+# Настройки fallback-валидатора NHTSA vPIC (tools/vin_validator.py)
+vpic:
+  expected_make: Audi
+  expected_models: [Q5, Q5 e]
+  known_trims: [Premium, Premium Plus, Prestige]
+  strip_prefixes: ["S Line", "e", "quattro"]
+  series_to_body:
+    Sportback: Sportback
+    SUV: SUV
+  electrification_engine_overrides:
+    PHEV: 55 TFSI e

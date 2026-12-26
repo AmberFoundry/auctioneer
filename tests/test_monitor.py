@@ -92,12 +92,18 @@ class TestDomainRules(unittest.TestCase):
         d_mis = monitor.decode_vin("WA1EAAFY0R2054190", self.q5_rules, horsepower=201)
         self.assertTrue(d_mis["vin_power_mismatch"])
 
-        d_low = monitor.decode_vin("WA1BBAFY0R2000001", self.q5_rules, horsepower=201)
-        self.assertTrue(d_low["unknown_vin"])
-        self.assertEqual(d_low["formatted_trim"], "unknown")
+        # BB, E2, G2, 4A, 5A, 6A verified via NHTSA vPIC (2026-12-26)
+        d_bb = monitor.decode_vin("WA1BBAFY5R2035022", self.q5_rules, horsepower=201)
+        self.assertFalse(d_bb["unknown_vin"])
+        self.assertEqual(d_bb["formatted_trim"], "Premium Plus 40 TFSI")
 
-        d_sb = monitor.decode_vin("WA15AAFY0R2000002", self.q5_rules, horsepower=261)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_sb, self.q5_search, 2024, 15), "body_excluded:Sportback")
+        d_g2 = monitor.decode_vin("WA1G2AFY9R2108818", self.q5_rules, horsepower=362)
+        self.assertFalse(d_g2["unknown_vin"])
+        self.assertEqual(d_g2["formatted_trim"], "Premium 55 TFSI e")
+
+        for sb_vin in ("WA14AAFY3N2047305", "WA15AAFY0R2000002", "WA16AAFY8P2190293"):
+            d_sb = monitor.decode_vin(sb_vin, self.q5_rules, horsepower=261)
+            self.assertEqual(monitor.check_search_vehicle_filters(d_sb, self.q5_search, 2023, 15), "body_excluded:Sportback")
 
         d_hyb = monitor.decode_vin("WA1F2AFY0R2000003", self.q5_rules, horsepower=362)
         self.assertEqual(d_hyb["formatted_trim"], "Prestige 55 TFSI e")
@@ -109,6 +115,15 @@ class TestDomainRules(unittest.TestCase):
         d_tig_ok = monitor.decode_vin("3VV8B7AX0RM227198", self.tig_rules, horsepower=184)
         self.assertEqual(d_tig_ok["formatted_trim"], "SE R-Line Black")
         self.assertIsNone(monitor.check_search_vehicle_filters(d_tig_ok, self.tig_search, 2024, 14))
+
+        d_tig_w5 = monitor.decode_vin("3VV5B7AX0RM000001", self.tig_rules, horsepower=184)
+        self.assertFalse(d_tig_w5["unknown_vin"])
+        self.assertEqual(d_tig_w5["formatted_trim"], "Wolfsburg Edition")
+        self.assertEqual(d_tig_w5["drive"], "AWD")
+        self.assertIsNone(monitor.check_search_vehicle_filters(d_tig_w5, self.tig_search, 2024, 14))
+
+        d_tig_s1 = monitor.decode_vin("3VV1B7AX0NM000001", self.tig_rules, horsepower=184)
+        self.assertEqual(monitor.check_search_vehicle_filters(d_tig_s1, self.tig_search, 2022, 20), "drive_excluded:FWD")
 
         d_tig_fwd = monitor.decode_vin("3VV3B7AX0PM000001", self.tig_rules, horsepower=184)
         self.assertEqual(monitor.check_search_vehicle_filters(d_tig_fwd, self.tig_search, 2023, 20), "drive_excluded:FWD")
