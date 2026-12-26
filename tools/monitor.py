@@ -1595,6 +1595,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
             "auction_start_gmt": item.get("auction_start_gmt") or None,
             "current_bid_usd": cur_bid,
             "buy_now_usd": buy_now,
+            "thumb_url": None,
+            "thumb_fallback_url": None,
         }
 
         existing_lot = lots.get(lid)
@@ -1633,8 +1635,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
             if item.get("url"):
                 ldata["url"] = item["url"]
             old_lst = ldata.get("listing") or {}
-            # Preserve already-verified detail fields if current listing lacked them
-            for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage"):
+            # Preserve already-verified detail & thumbnail fields if current listing lacked them
+            for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage", "thumb_url", "thumb_fallback_url"):
                 if new_listing.get(keep_k) is None and old_lst.get(keep_k) is not None:
                     new_listing[keep_k] = old_lst[keep_k]
             if old_lst.get("secondary_checked"):
@@ -1677,6 +1679,60 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 dlot["auction_state"] = new_st
                 lots_marked_disappeared.append(dlid)
 
+    # 3b. Resolve missing thumbnails for active passing lots (VinScan.ge primary + local WebP fallback)
+    thumbs_mode = getattr(args, "thumbs_mode", "auto")
+    thumbs_fallback_dir_arg = getattr(args, "thumbs_fallback_dir", None)
+    thumbs_fallback_dir = Path(thumbs_fallback_dir_arg).resolve() if thumbs_fallback_dir_arg else None
+    thumbs_resolved: list[str] = []
+    thumbs_fallback_local: list[str] = []
+    thumbs_missing: list[str] = []
+    if thumbs_mode == "auto":
+        import thumbs as thumbs_mod  # noqa: WPS433
+
+        for item in passing_list:
+            lid = str(item["lot_id"])
+            ldata = lots.get(lid)
+            if not ldata:
+                continue
+            lst = ldata.setdefault("listing", {})
+            if lst.get("thumb_url"):
+                continue
+            tres = thumbs_mod.resolve_lot_thumb(lid, str(ldata["vin"]), verify=True)
+            if tres["status"] == "ok" and tres.get("thumb_url"):
+                lst["thumb_url"] = tres["thumb_url"]
+                lst["thumb_fallback_url"] = tres.get("thumb_fallback_url")
+                thumbs_resolved.append(lid)
+            else:
+                fb_file = thumbs_mod._find_fallback_file(thumbs_fallback_dir, lid)
+                existing_local = repo_root / "docs" / "thumbs" / f"{lid}.webp"
+                if fb_file is not None:
+                    if not args.dry_run:
+                        rel_ref, _sz = thumbs_mod.save_local_webp_fallback(repo_root, lid, fb_file)
+                    else:
+                        rel_ref = f"thumbs/{lid}.webp"
+                    lst["thumb_url"] = rel_ref
+                    lst["thumb_fallback_url"] = None
+                    thumbs_fallback_local.append(lid)
+                elif existing_local.is_file():
+                    lst["thumb_url"] = f"thumbs/{lid}.webp"
+                    lst["thumb_fallback_url"] = None
+                    thumbs_fallback_local.append(lid)
+                elif tres.get("download_url"):
+                    try:
+                        if not args.dry_run:
+                            raw_img = thumbs_mod.default_fetch_bytes(str(tres["download_url"]))
+                            ext = "webp" if str(tres["download_url"]).lower().endswith(".webp") else "jpg"
+                            rel_ref, _sz = thumbs_mod.save_local_webp_from_bytes(repo_root, lid, raw_img, ext=ext)
+                        else:
+                            rel_ref = f"thumbs/{lid}.webp"
+                        lst["thumb_url"] = rel_ref
+                        lst["thumb_fallback_url"] = None
+                        thumbs_fallback_local.append(lid)
+                    except Exception:
+                        thumbs_missing.append(lid)
+                else:
+                    thumbs_missing.append(lid)
+
     results: dict[str, Any] = {
         "search": search_id,
         "line": line,
@@ -1685,6 +1741,9 @@ def cmd_publish(args: argparse.Namespace) -> int:
         "lots_created": sorted(lots_created),
         "lots_updated_count": len(lots_updated),
         "lots_marked_disappeared": sorted(lots_marked_disappeared),
+        "thumbs_resolved": sorted(thumbs_resolved),
+        "thumbs_fallback_local": sorted(thumbs_fallback_local),
+        "thumbs_missing": sorted(thumbs_missing),
         "committed": False,
     }
 
@@ -1712,6 +1771,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
             files_to_stage.append("state/excluded_lots.json")
         if (repo_root / "state" / "vpic_cache.json").exists():
             files_to_stage.append("state/vpic_cache.json")
+        if (repo_root / "docs" / "thumbs").exists():
+            files_to_stage.append("docs/thumbs/")
         run_cmd(["git", "add", "--", *files_to_stage], repo_root)
         staged = run_cmd(["git", "diff", "--cached", "--name-only"], repo_root).stdout.strip()
         if staged:
@@ -1859,6 +1920,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_pub.add_argument("--dry-run", action="store_true", help="Preview registry actions without modifying files or git")
     sp_pub.add_argument("--no-git", action="store_true", help="Write registry/ and BOARD.md without running git commands")
     sp_pub.add_argument("--no-push", action="store_true", help="Commit to main locally without pushing")
+    sp_pub.add_argument("--thumbs-mode", choices=("auto", "off"), default="auto", help="Thumbnail resolution via VinScan.ge (default: auto)")
+    sp_pub.add_argument("--thumbs-fallback-dir", default=None, help="Optional dir with fallback <lot_id>.(jpg|png|webp) images")
     sp_pub.add_argument("--allow-suspended", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)
 

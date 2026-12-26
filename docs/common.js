@@ -51,6 +51,82 @@ export const trimName = (car, full) => String((full ? car.trim_display : car.tri
 export const range = (o, k) => !o ? '—' : o[k + '_display'] != null ? o[k + '_display'].toFixed(1) : o[k + '_min'] != null ? `${o[k + '_min']}–${o[k + '_max']}` : '—';
 export const lotHref = (id) => `lot.html?id=${encodeURIComponent(id)}`;
 
+const THUMB_HOSTS = new Set(['vis.iaai.com', 'cs.copart.com', 'vinscan.ge']);
+const LOCAL_THUMB = /^thumbs\/[01]-\d+\.webp$/;
+
+function isSafeThumb(u) {
+  if (!u || typeof u !== 'string') return false;
+  if (LOCAL_THUMB.test(u)) return true;
+  try {
+    const p = new URL(u);
+    return p.protocol === 'https:' && THUMB_HOSTS.has(p.hostname.toLowerCase());
+  } catch { return false; }
+}
+
+function vinscanWidth(u, w) {
+  try {
+    const p = new URL(u);
+    if (p.hostname.toLowerCase() === 'vinscan.ge' && p.pathname.startsWith('/api/img/')) {
+      p.searchParams.set('w', String(w));
+      return p.href;
+    }
+  } catch { /* ignore */ }
+  return u;
+}
+
+export function thumbCandidates(lot, size = 'sm') {
+  const L = lot?.listing || {};
+  const out = [];
+  const push = (u) => { if (isSafeThumb(u) && !out.includes(u)) out.push(u); };
+  const primary = L.thumb_url;
+  const fallback = L.thumb_fallback_url;
+  if (primary && LOCAL_THUMB.test(primary)) {
+    push(primary);
+    return out;
+  }
+  if (primary && size === 'sm') {
+    if (/^https:\/\/cs\.copart\.com\/.+_ful\.jpg(\?.*)?$/i.test(primary)) {
+      push(primary.replace(/_ful\.jpg(\?.*)?$/i, '_thb.jpg$1'));
+    } else if (/^https:\/\/vis\.iaai\.com\/resizer\?/i.test(primary)) {
+      try {
+        const p = new URL(primary);
+        p.searchParams.set('width', '200');
+        p.searchParams.set('height', '150');
+        push(p.href);
+      } catch { /* ignore */ }
+    } else {
+      push(vinscanWidth(primary, 264));
+    }
+    push(primary);
+  } else if (primary) {
+    push(size === 'lg' ? vinscanWidth(primary, 660) : primary);
+  }
+  if (fallback) push(vinscanWidth(fallback, size === 'sm' ? 264 : 660));
+  return out;
+}
+
+export function thumbEl(lot, size = 'sm', alt = '') {
+  const urls = thumbCandidates(lot, size);
+  const wrap = h('span', {class: `thumb-box thumb-${size}`});
+  if (!urls.length) { wrap.classList.add('empty'); return wrap; }
+  let idx = 0;
+  const img = h('img', {
+    class: 'thumb-img',
+    src: urls[0],
+    alt,
+    loading: size === 'sm' ? 'lazy' : 'eager',
+    decoding: 'async',
+    referrerpolicy: 'no-referrer',
+  });
+  img.addEventListener('error', () => {
+    idx += 1;
+    if (idx < urls.length) img.src = urls[idx];
+    else { img.remove(); wrap.classList.add('empty'); }
+  });
+  wrap.append(img);
+  return wrap;
+}
+
 // Место прокрутки своё у доски и у каждой карточки, живёт в пределах вкладки
 export function keepScroll(name) {
   const key = 'auctioneer_scroll:' + name;

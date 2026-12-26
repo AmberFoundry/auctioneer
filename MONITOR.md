@@ -43,7 +43,7 @@
 | `state/excluded_lots.json` | Кэш отсеянных со страниц лотов (дилеры, скрытые `Rollover/Water/Flood/Fire/Burn`), не попавших в `registry/` |
 | `state/vpic_cache.json` | VDS-кэш (`<VIN[:8]>:<ModelYear>`) ответов NHTSA vPIC для fallback-валидации неизвестных/низкоуверенных VIN |
 | `tools/bidcars_extract.js`, `tools/bidcars_selectors.json` | Браузерные экстракторы (`extractSearch`, `extractLotDetail`, `inspectDom`) и откалиброванные CSS-селекторы для Режима B |
-| `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`, `decode`, `check-rules`) |
+| `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py`, `tools/thumbs.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`, `decode`, `check-rules`, `resolve`, `import-webp`) |
 | `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт для Режима B |
 
 ---
@@ -156,8 +156,8 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
    - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
    - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused`).
 3. Для лотов из `diff.disappeared_lots`, чей текущий `auction_state` был `upcoming`/`live`, выставляет `auction_state: disappeared` (не трогая `sold`/`won`/`refused`/`counteroffer`).
-4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
-5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом, карточками `registry/`, `BOARD.md` и `state/excluded_lots.json`, пушит `main`.
+4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), подтягивает миниатюры для лотов без `thumb_url` через [`tools/thumbs.py`](tools/thumbs.py) (`--thumbs-mode auto|off`: сначала `vinscan.ge` SSR HTML → чистый upstream `vis.iaai.com`/`cs.copart.com` + fallback `vinscan.ge/api/img`; при отсутствии на `vinscan.ge` — вторичный SSR `bid-rider.com`; если и там нет живого upstream — default fallback в локальный WebP `docs/thumbs/<lot_id>.webp` автоматически или через `--thumbs-fallback-dir` / `tools/thumbs.py import-webp`), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
+5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом, карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP) и `state/excluded_lots.json`, пушит `main`.
 
 ---
 

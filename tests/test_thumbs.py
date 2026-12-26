@@ -1,0 +1,308 @@
+"""Unit and integration tests for tools/thumbs.py (VinScan.ge SSR + local WebP fallback)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import registry as reg  # noqa: E402
+import thumbs  # noqa: E402
+
+
+# Minimal valid 1x1 lossless WebP image (VP8L)
+TINY_WEBP_BYTES = base64.b64decode(
+    "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+)
+
+SAMPLE_IAAI_HTML = """<!doctype html>
+<html><head>
+<meta name="description" content="2022 Audi Q5, VIN WA1EAAFY8N2064749: IAAI ლოტი 46506882, აუქციონი 2026-12-28">
+<meta property="og:image" content="https://vinscan.ge/api/img/2022-audi-q5-wa1eaafy8n2064749-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D47007303~SID~B669~S0~I1~RW2576~H1932~TH0%26level%3D12&amp;w=1200">
+</head><body>ok</body></html>"""
+
+SAMPLE_COPART_HTML = """<!doctype html>
+<html><head>
+<meta name="description" content="2021 Audi Q5 e, VIN WA1E2AFY3M2125209: Copart ლოტი 78157156, აუქციონი 2026-12-28">
+<meta property="og:image" content="https://vinscan.ge/api/img/2021-audi-q5-e-wa1e2afy3m2125209-1.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2FAUTH_svc.pdoc00001%2Fids-c-prod-lpp%2F1126%2F183c39e7b9f04ee98c028c6f50265e45_hrs.jpg&amp;w=1200">
+</head><body>ok</body></html>"""
+
+SAMPLE_EMPTY_HTML = """<!doctype html>
+<html><head><title>VinScan.ge</title><meta property="og:image" content="https://vinscan.ge/og-default.png"></head><body>Not found</body></html>"""
+
+SAMPLE_SKELETON_HTML = """<!doctype html>
+<html><head>
+<meta name="description" content="2023 Audi Q5 - უფასო VIN შემოწმება: Copart და IAAI აუქციონების ისტორია">
+</head><body></body></html>"""
+
+SAMPLE_BID_RIDER_HTML = """<!doctype html>
+<html><head>
+<meta property="og:image" content="https://i1.carstat.dev/copart/volkswagen/tiguan/2021/75455756/3VV4B7AX2MM155900-1-b2fc8d9612cb-e27a38260121.webp">
+</head><body>
+<img src="https://cs.copart.com/v1/AUTH_svc.pdoc00001/ids-c-prod-lpp/1126/e8c4508cfe274afba0abd4ed6b2ccd6c_hrs.jpg">
+</body></html>"""
+
+SAMPLE_BID_RIDER_ARCHIVE_ONLY_HTML = """<!doctype html>
+<html><head>
+<meta property="og:image" content="https://i1.carstat.dev/copart/volkswagen/tiguan/2021/99999999/WA1GAAFY1R2000111-1-abcdef123456-111122223333.webp">
+</head><body></body></html>"""
+
+
+class TestVinscanParsingAndValidation(unittest.TestCase):
+    def test_parse_iaai_derives_resizer_and_vinscan_fallback(self) -> None:
+        res = thumbs.parse_vinscan_html(
+            SAMPLE_IAAI_HTML,
+            expected_vin="WA1EAAFY8N2064749",
+            expected_lot_id="0-46506882",
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["thumb_url"].startswith("https://vis.iaai.com/resizer?"))
+        self.assertIn("47007303", res["thumb_url"])
+        self.assertIn("width=400", res["thumb_url"])
+        self.assertTrue(res["thumb_fallback_url"].startswith("https://vinscan.ge/api/img/"))
+        self.assertIn("w=400", res["thumb_fallback_url"])
+
+    def test_parse_copart_derives_ful_jpg_and_vinscan_fallback(self) -> None:
+        res = thumbs.parse_vinscan_html(
+            SAMPLE_COPART_HTML,
+            expected_vin="WA1E2AFY3M2125209",
+            expected_lot_id="1-78157156",
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(
+            res["thumb_url"],
+            "https://cs.copart.com/v1/AUTH_svc.pdoc00001/ids-c-prod-lpp/1126/183c39e7b9f04ee98c028c6f50265e45_ful.jpg",
+        )
+        self.assertTrue(res["thumb_fallback_url"].startswith("https://vinscan.ge/api/img/"))
+        self.assertIn("w=400", res["thumb_fallback_url"])
+
+    def test_parse_rejects_relist_lot_mismatch(self) -> None:
+        res = thumbs.parse_vinscan_html(
+            SAMPLE_IAAI_HTML,
+            expected_vin="WA1EAAFY8N2064749",
+            expected_lot_id="0-99999999",
+        )
+        self.assertEqual(res["status"], "lot_mismatch")
+        self.assertEqual(res["found_lot_id"], "0-46506882")
+        self.assertIsNone(res["thumb_url"])
+
+    def test_parse_rejects_vin_mismatch_and_missing_photo(self) -> None:
+        res = thumbs.parse_vinscan_html(
+            SAMPLE_IAAI_HTML,
+            expected_vin="WA1GAAFY0R2000001",
+            expected_lot_id="0-46506882",
+        )
+        self.assertEqual(res["status"], "vin_mismatch")
+
+        res2 = thumbs.parse_vinscan_html(
+            SAMPLE_EMPTY_HTML,
+            expected_vin="WA1GAAFY0R2000001",
+            expected_lot_id="0-46506882",
+        )
+        self.assertEqual(res2["status"], "not_found")
+
+        res3 = thumbs.parse_vinscan_html(
+            SAMPLE_SKELETON_HTML,
+            expected_vin="WA1GAAFY0R2000001",
+            expected_lot_id="0-46506882",
+        )
+        self.assertEqual(res3["status"], "skeleton_or_rate_limited")
+
+    def test_bid_rider_secondary_source_and_lot_mismatch(self) -> None:
+        ok = thumbs.parse_bid_rider_html(
+            SAMPLE_BID_RIDER_HTML,
+            expected_vin="3VV4B7AX2MM155900",
+            expected_lot_id="1-75455756",
+        )
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual(
+            ok["thumb_url"],
+            "https://cs.copart.com/v1/AUTH_svc.pdoc00001/ids-c-prod-lpp/1126/e8c4508cfe274afba0abd4ed6b2ccd6c_ful.jpg",
+        )
+
+        mis = thumbs.parse_bid_rider_html(
+            SAMPLE_BID_RIDER_HTML,
+            expected_vin="3VV4B7AX2MM155900",
+            expected_lot_id="1-88888888",
+        )
+        self.assertEqual(mis["status"], "lot_mismatch")
+
+        # Full cascade: VinScan skeleton -> falls back to Bid Rider upstream URL
+        res = thumbs.resolve_lot_thumb(
+            "1-75455756",
+            "3VV4B7AX2MM155900",
+            verify=True,
+            fetcher=lambda _v: (200, SAMPLE_SKELETON_HTML),
+            bid_rider_fetcher=lambda _v: (200, SAMPLE_BID_RIDER_HTML),
+            verifier=lambda _u: True,
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["source"], "bid_rider")
+        self.assertTrue(res["thumb_url"].endswith("_ful.jpg"))
+
+    def test_resolve_promotes_vinscan_fallback_when_upstream_expired(self) -> None:
+        def fake_fetch(_vin: str) -> tuple[int, str]:
+            return 200, SAMPLE_IAAI_HTML
+
+        def fake_verify(url: str) -> bool:
+            return url.startswith("https://vinscan.ge/")
+
+        res = thumbs.resolve_lot_thumb(
+            "0-46506882",
+            "WA1EAAFY8N2064749",
+            verify=True,
+            fetcher=fake_fetch,
+            verifier=fake_verify,
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["thumb_url"].startswith("https://vinscan.ge/api/img/"))
+        self.assertIsNone(res["thumb_fallback_url"])
+        self.assertTrue(res.get("promoted_fallback"))
+
+    def test_validate_thumb_ref_enforces_allowlist_and_local_pattern(self) -> None:
+        self.assertIsNone(thumbs.validate_thumb_ref(None))
+        self.assertIsNone(thumbs.validate_thumb_ref("https://vis.iaai.com/resizer?imageKeys=abc&width=400&height=300"))
+        self.assertIsNone(thumbs.validate_thumb_ref("https://cs.copart.com/v1/abc_ful.jpg"))
+        self.assertIsNone(thumbs.validate_thumb_ref("https://vinscan.ge/api/img/test.webp?src=x&w=400"))
+        self.assertIsNone(thumbs.validate_thumb_ref("thumbs/0-46506882.webp"))
+
+        self.assertIsNotNone(thumbs.validate_thumb_ref("https://evil.example.com/x.jpg"))
+        self.assertIsNotNone(thumbs.validate_thumb_ref("http://vis.iaai.com/x.jpg"))
+        self.assertIsNotNone(thumbs.validate_thumb_ref("../secret.webp"))
+        self.assertIsNotNone(thumbs.validate_thumb_ref("thumbs/not-a-lot.jpg"))
+
+
+class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-thumbs-test-"))
+        for sub in ("rules", "searches"):
+            shutil.copytree(REPO_ROOT / sub, self.tmp / sub)
+        for sf in (self.tmp / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
+        # Seed 2 lots: one resolvable via VinScan, one missing (triggers local WebP fallback)
+        for vin, lid in [
+            ("WA1EAAFY8N2064749", "0-46506882"),
+            ("WA1GAAFY1R2000111", "1-99999999"),
+        ]:
+            v = {
+                "schema_version": 2, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
+                "vehicle": {"make": "Audi", "model": "Q5", "year": 2022, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-26T00:00:00Z"},
+                "external_history_rounds": [],
+            }
+            l = {
+                "schema_version": 2, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                "platform": "IAAI" if lid.startswith("0-") else "Copart",
+                "url": f"https://bid.cars/en/lot/{lid}", "iaai_item_id": None,
+                "first_seen_at": "2026-12-26T00:00:00Z", "last_seen_at": "2026-12-26T00:00:00Z",
+                "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-26T0000Z.csv",
+                "auction_state": "upcoming", "decision": "new", "decision_reason": None, "decision_at": None,
+                "v_limit_usd": None, "counteroffer_usd": None,
+                "listing": {"mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 0, "buy_now_usd": None},
+                "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+            }
+            reg.save_vehicle_card(self.tmp, v, [l])
+            reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_resolve_with_local_webp_fallback_and_audit(self) -> None:
+        fb_dir = self.tmp / "raw_thumbs"
+        fb_dir.mkdir()
+        (fb_dir / "1-99999999.webp").write_bytes(TINY_WEBP_BYTES)
+
+        def fake_fetch(vin: str) -> tuple[int, str]:
+            if vin == "WA1EAAFY8N2064749":
+                return 200, SAMPLE_IAAI_HTML
+            return 404, SAMPLE_EMPTY_HTML
+
+        rep = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            fallback_dir=fb_dir,
+            write=True,
+            fetcher=fake_fetch,
+            bid_rider_fetcher=lambda _v: (404, ""),
+            verifier=lambda _u: True,
+        )
+        self.assertEqual(rep["resolved_count"], 1)
+        self.assertEqual(rep["fallback_local_count"], 1)
+        self.assertEqual(rep["missing_count"], 0)
+
+        lots = reg.load_all_lots(self.tmp)
+        self.assertTrue(lots["0-46506882"]["listing"]["thumb_url"].startswith("https://vis.iaai.com/resizer?"))
+        self.assertTrue(lots["0-46506882"]["listing"]["thumb_fallback_url"].startswith("https://vinscan.ge/api/img/"))
+        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
+
+        # Both registry audit and thumbs audit pass
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+        self.assertEqual(thumbs.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+        # Exported JSON carries thumb_url + thumb_fallback_url
+        bundle = reg.build_board_json(self.tmp, commit_sha="deadbeef")
+        by_id = {x["lot_id"]: x for x in bundle["lots"]}
+        self.assertEqual(by_id["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue(by_id["0-46506882"]["listing"]["thumb_url"].startswith("https://vis.iaai.com/"))
+
+        # Deleting the local WebP file causes registry audit to fail!
+        (self.tmp / "docs" / "thumbs" / "1-99999999.webp").unlink()
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
+
+    def test_auto_download_archive_image_to_local_webp_fallback(self) -> None:
+        rep = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=["1-99999999"],
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (404, SAMPLE_EMPTY_HTML),
+            bid_rider_fetcher=lambda _v: (200, SAMPLE_BID_RIDER_ARCHIVE_ONLY_HTML),
+            verifier=lambda _u: False,
+            bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+        )
+        self.assertEqual(rep["fallback_local_count"], 1)
+        self.assertEqual(rep["missing_count"], 0)
+        lots = reg.load_all_lots(self.tmp)
+        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
+
+    def test_import_webp_manifest_data_url(self) -> None:
+        manifest = self.tmp / "thumbs.json"
+        b64 = base64.b64encode(TINY_WEBP_BYTES).decode("ascii")
+        manifest.write_text(json.dumps({"1-99999999": f"data:image/webp;base64,{b64}"}), encoding="utf-8")
+        rc = thumbs.main(["--repo-root", str(self.tmp), "import-webp", "--manifest", str(manifest), "--write"])
+        self.assertEqual(rc, 0)
+        lots = reg.load_all_lots(self.tmp)
+        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
+
+    def test_convert_raster_to_webp_via_encoder_if_available(self) -> None:
+        if not (shutil.which("ffmpeg") or shutil.which("cwebp")):
+            self.skipTest("no external WebP encoder (ffmpeg/cwebp) in PATH")
+        # Minimal valid 2x2 binary PPM raster image
+        ppm = self.tmp / "sample.ppm"
+        ppm.write_bytes(b"P6\n2 2\n255\n" + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]))
+        out = self.tmp / "out.webp"
+        thumbs.convert_to_webp(ppm, out, max_width=400, quality=78)
+        self.assertTrue(out.is_file())
+        self.assertTrue(thumbs._is_webp_bytes(out.read_bytes()))
+
+
+if __name__ == "__main__":
+    unittest.main()

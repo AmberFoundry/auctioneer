@@ -580,6 +580,8 @@ def render_lot_card(
             "auction_start_gmt": lst.get("auction_start_gmt"),
             "current_bid_usd": lst.get("current_bid_usd"),
             "buy_now_usd": lst.get("buy_now_usd"),
+            "thumb_url": lst.get("thumb_url"),
+            "thumb_fallback_url": lst.get("thumb_fallback_url"),
         },
         "history": clean.get("history"),
         "desire": clean.get("desire"),
@@ -2066,6 +2068,18 @@ def cmd_audit(args: argparse.Namespace) -> int:
                             errors.append(f"{md.relative_to(repo_root)}: duplicate history.sources id `{sid}`")
                         else:
                             seen_sids.add(sid)
+            lst_blk = data.get("listing")
+            if isinstance(lst_blk, dict):
+                import thumbs as thumbs_mod  # noqa: WPS433
+
+                for tfld in ("thumb_url", "thumb_fallback_url"):
+                    terr = thumbs_mod.validate_thumb_ref(
+                        lst_blk.get(tfld),
+                        repo_root=repo_root,
+                        check_local_exists=True,
+                    )
+                    if terr:
+                        errors.append(f"{md.relative_to(repo_root)}: listing.{tfld}: {terr}")
             if lid in lots:
                 errors.append(f"Duplicate lot_id `{lid}`")
             lots[lid] = data

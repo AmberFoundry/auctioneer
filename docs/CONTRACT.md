@@ -61,7 +61,7 @@ const data = await res.json();
 | `sibling_lot_ids` | `string[]` | Другие `lot_id` того же `VIN` (признак `relist`) |
 | `effective` | `object` | Объединённые актуальные показатели (`history` приоритетнее `listing`): `current_bid_usd`, `seller_reserve_usd`, `buy_now_usd`, `sale_type`, `live_at_gmt`, `timed_at_gmt` |
 | `signals` | `string[]` | Машиночитаемые коды сигналов: `counteroffer`, `bidding_refused`, `bidding_not_sold`, `disappeared`, `search_suspended`, `out_of_criteria`, `relist`, `likely_insurance`, `no_export`, `check_2020_mfg`, `no_keys`, `srs_check` |
-| `listing` | `object` | Полный блок `listing` из YAML frontmatter карточки |
+| `listing` | `object` | Полный блок `listing` из YAML frontmatter карточки (включая `thumb_url` — чистый URL первоисточника `vis.iaai.com`/`cs.copart.com`, URL `vinscan.ge/api/img` или локальный WebP fallback `thumbs/<lot_id>.webp` — и `thumb_fallback_url`) |
 | `history` | `object \| null` | Полный блок `history` (включая `rounds[]`, `unresolved_conflicts[]`, `coverage` и **`sources[]`** — массив `[{ id, name, url }]` строго подтверждённых `Data found` источников, см. [LOTS.md](../LOTS.md) §2.2) |
 | `desire`, `repair`, `value` | `object \| null` | Полные блоки независимых осей `D`, `R`, `V` из YAML frontmatter |
 | `open_questions` | `string[]` | Открытые вопросы карточки |

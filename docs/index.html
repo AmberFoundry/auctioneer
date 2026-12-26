@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="same-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://vis.iaai.com https://cs.copart.com https://vinscan.ge; font-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
   <title>Доска auctioneer</title>
   <link rel="stylesheet" href="style.css">
   <!-- D3 v7.9.2, официальная минимизированная сборка: https://d3js.org -->
@@ -33,7 +33,7 @@
     <h2>В работе: торги и наблюдение</h2>
     <p class="muted">Сравните резерв с предельной ставкой: это максимум, при котором машина в Грузии обойдётся на 15% дешевле рынка.</p>
     <div class="scroll"><table>
-      <thead><tr><th>Лот</th><th>Авто</th><th>Решение</th><th class="r">Пробег, тыс. миль</th><th class="r">D</th><th class="r">R</th><th class="r">Резерв</th><th class="r">Пред. ставка</th><th class="r">Под ключ</th><th class="r">Выгода к рынку</th><th>Торги</th></tr></thead>
+      <thead><tr><th>Фото</th><th>Лот</th><th>Авто</th><th>Решение</th><th class="r">Пробег, тыс. миль</th><th class="r">D</th><th class="r">R</th><th class="r">Резерв</th><th class="r">Пред. ставка</th><th class="r">Под ключ</th><th class="r">Выгода к рынку</th><th>Торги</th></tr></thead>
       <tbody id="focus"></tbody>
     </table></div>
   </section>
@@ -60,7 +60,7 @@
       <span class="muted">Показано: <span id="shown">—</span></span>
     </div>
     <div class="scroll"><table>
-      <thead><tr><th>Торги</th><th>Лот</th><th>Модель</th><th>Авто</th><th class="r">D</th><th class="r">Пробег, тыс. миль</th><th class="r">Ставка</th><th class="r">Резерв</th><th class="r">Buy Now</th><th>Сигналы</th></tr></thead>
+      <thead><tr><th>Фото</th><th>Торги</th><th>Лот</th><th>Модель</th><th>Авто</th><th class="r">D</th><th class="r">Пробег, тыс. миль</th><th class="r">Ставка</th><th class="r">Резерв</th><th class="r">Buy Now</th><th>Сигналы</th></tr></thead>
       <tbody id="new"></tbody>
     </table></div>
   </section>

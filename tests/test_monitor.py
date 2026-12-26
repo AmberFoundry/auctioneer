@@ -217,7 +217,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-22T0706Z.csv",
                 "auction_state": "upcoming", "decision": dec, "decision_reason": reas, "decision_at": None,
                 "v_limit_usd": None, "counteroffer_usd": None,
-                "listing": {"mileage_k": 15, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Arbella Insurance Company", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston (MA)", "damage": "Front end", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 18000, "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 0, "buy_now_usd": None},
+                "listing": {"mileage_k": 15, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Arbella Insurance Company", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston (MA)", "damage": "Front end", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 18000, "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 0, "buy_now_usd": None, "thumb_url": "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300" if lid == "0-46616776" else None, "thumb_fallback_url": "https://vinscan.ge/api/img/test.webp?src=x&w=400" if lid == "0-46616776" else None},
                 "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
             }
             reg.save_vehicle_card(self.tmp, v, [l])
@@ -327,12 +327,14 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(rep["new_lots_count"], 2)  # 1-88888888 + relist 1-99999999
         self.assertEqual([d["lot_id"] for d in rep["diff"]["disappeared_lots"]], ["0-46473155"])
 
-        # Publish writes registry/vehicles + registry/lots + BOARD.md (no git)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--no-git"]), 0)
+        # Publish writes registry/vehicles + registry/lots + BOARD.md (no git, offline thumbs)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--no-git", "--thumbs-mode", "off"]), 0)
 
         lots_after = reg.load_all_lots(self.tmp)
         vehicles_after = reg.load_all_vehicles(self.tmp)
         self.assertEqual(lots_after["0-46616776"]["decision"], "watching")  # preserved!
+        self.assertEqual(lots_after["0-46616776"]["listing"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300")  # preserved!
+        self.assertEqual(lots_after["0-46616776"]["listing"]["thumb_fallback_url"], "https://vinscan.ge/api/img/test.webp?src=x&w=400")  # preserved!
         self.assertEqual(lots_after["0-46473155"]["auction_state"], "disappeared")
         self.assertIn("1-88888888", lots_after)
         self.assertIn("1-99999999", lots_after)

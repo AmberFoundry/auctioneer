@@ -1,4 +1,4 @@
-import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, keepScroll} from './common.js';
+import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js';
 /* global d3 */
 
 const restoreScroll = keepScroll('board');
@@ -15,6 +15,7 @@ const series = (line) => 's' + Math.min(3, Math.max(0, lines.indexOf(line)));
 const car = (l) => cars[l.vin] || {};
 const signals = (l) => l.signals.map((s) => s === 'srs_check' ? (l.listing.airbags === '---' ? 'подушки: нет данных' : 'проверить подушки') : SIGNAL[s] || s).join('; ') || '—';
 const link = (l) => h('a', {href: lotHref(l.lot_id)}, l.lot_id);
+const thumbLink = (l, label) => h('a', {class: 'thumb-link', href: lotHref(l.lot_id), 'aria-label': `Открыть лот ${l.lot_id}${label ? `: ${label}` : ''}`}, thumbEl(l, 'sm', label || l.lot_id));
 const row = (cells) => h('tr', null, cells.map(([v, c]) => h('td', {class: c}, v)));
 const fill = (id, rows, cols, empty) => $(id).replaceChildren(...(rows.length ? rows : [h('tr', null, h('td', {colspan: cols}, empty))]));
 const set = (id, v) => { $(id).textContent = v ?? '—'; };
@@ -35,9 +36,9 @@ function render(data) {
   $('f-line').replaceChildren(new Option('Все модели', ''), ...withNew.map((l) => new Option(lineName(l), l)));
   $('f-line').value = ui.line; $('f-state').value = ui.state; $('f-sort').value = ui.sort; $('f-exp').checked = ui.exp;
   fill('focus', lots.filter((l) => ['bidding', 'watching', 'won'].includes(l.board_bucket)).map((l) => {
-    const c = car(l), v = l.value, sc = v?.scenarios?.expected;
-    return row([[link(l)], [`${c.year} ${c.model} ${trimName(c, true)}`], [l.board_bucket === 'won' ? STATE.won : l.auction_state === 'upcoming' ? DECISION[l.decision] : `${DECISION[l.decision]}. ${STATE[l.auction_state]}`], [l.listing.mileage_k ?? '—', 'r'], [range(l.desire, 'd'), 'r'], [range(l.repair, 'r'), 'r'], [usd(l.effective.seller_reserve_usd), 'r'], [usd(v?.b_max?.expected?.discount_15pct), 'r'], [usd(sc?.total_cost_at_ref_bid_usd), 'r'], [pct(sc?.discount_pct), 'r'], [when(auctionAt(l), 'не назначены')]]);
-  }), 11, 'Сейчас нет лотов в торгах или наблюдении');
+    const c = car(l), v = l.value, sc = v?.scenarios?.expected, title = `${c.year} ${c.model} ${trimName(c, true)}`;
+    return row([[thumbLink(l, title), 'thumb-cell'], [link(l)], [title], [l.board_bucket === 'won' ? STATE.won : l.auction_state === 'upcoming' ? DECISION[l.decision] : `${DECISION[l.decision]}. ${STATE[l.auction_state]}`], [l.listing.mileage_k ?? '—', 'r'], [range(l.desire, 'd'), 'r'], [range(l.repair, 'r'), 'r'], [usd(l.effective.seller_reserve_usd), 'r'], [usd(v?.b_max?.expected?.discount_15pct), 'r'], [usd(sc?.total_cost_at_ref_bid_usd), 'r'], [pct(sc?.discount_pct), 'r'], [when(auctionAt(l), 'не назначены')]]);
+  }), 12, 'Сейчас нет лотов в торгах или наблюдении');
   drawCharts(); table();
 }
 
@@ -46,7 +47,10 @@ function table() {
   const by = {time: (a, b) => d3.ascending(t(a), t(b)) || d(b) - d(a), d: (a, b) => d(b) - d(a), price: (a, b) => d3.ascending(p(a), p(b)) || d(b) - d(a), miles: (a, b) => d3.ascending(m(a), m(b))};
   const rows = lots.filter((l) => isNew(l) && (!ui.line || l.line === ui.line) && (!ui.state || l.auction_state === ui.state) && (!ui.exp || !l.signals.includes('no_export'))).sort(by[ui.sort] || by.time);
   set('shown', rows.length);
-  fill('new', rows.map((l) => row([[when(auctionAt(l), 'не назначены')], [link(l)], [lineName(l.line)], [`${car(l).year} ${trimName(car(l), true)}`], [range(l.desire, 'd'), 'r'], [l.listing.mileage_k ?? '—', 'r'], [usd(l.effective.current_bid_usd), 'r'], [usd(l.effective.seller_reserve_usd), 'r'], [usd(l.effective.buy_now_usd), 'r'], [signals(l), 'wrap muted']])), 10, 'Под эти фильтры лотов нет');
+  fill('new', rows.map((l) => {
+    const title = `${car(l).year} ${trimName(car(l), true)}`;
+    return row([[thumbLink(l, `${lineName(l.line)} ${title}`), 'thumb-cell'], [when(auctionAt(l), 'не назначены')], [link(l)], [lineName(l.line)], [title], [range(l.desire, 'd'), 'r'], [l.listing.mileage_k ?? '—', 'r'], [usd(l.effective.current_bid_usd), 'r'], [usd(l.effective.seller_reserve_usd), 'r'], [usd(l.effective.buy_now_usd), 'r'], [signals(l), 'wrap muted']]);
+  }), 11, 'Под эти фильтры лотов нет');
 }
 
 function tooltip(box) {

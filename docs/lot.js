@@ -1,4 +1,4 @@
-import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, keepScroll} from './common.js';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js';
 import {decisionCard} from './decision.js';
 import {token} from './token.js';
 
@@ -129,9 +129,18 @@ function render(data) {
   $('chips').replaceChildren(...links(lot).map(chip));
   const search = data.searches.filter((s) => s.line === lot.line), reason = search.map((s) => s.suspended_reason || s.retired_reason).find(Boolean);
   const price = (label, v) => h('div', {class: 'card'}, h('span', {class: 'price'}, v), h('span', {class: 'muted'}, label));
+  const kpis = h('section', {class: 'kpis', 'aria-label': 'Цены и оценки'}, price('торги, GMT', when(auctionAt(lot))), price('ставка', usd(e.current_bid_usd)), price('резерв продавца', usd(e.seller_reserve_usd)), price('Buy Now', usd(e.buy_now_usd)), price('D, больше лучше', range(lot.desire, 'd')), price('R, меньше лучше', range(lot.repair, 'r')));
+  const hasThumb = thumbCandidates(lot, 'lg').length > 0;
+  const hero = hasThumb
+    ? h('div', {class: 'lot-hero'},
+        isWeb(lot.url)
+          ? h('a', {class: 'lot-photo', href: lot.url, target: '_blank', rel: 'noopener noreferrer', title: 'Открыть галерею на bid.cars'}, thumbEl(lot, 'lg', name))
+          : h('div', {class: 'lot-photo'}, thumbEl(lot, 'lg', name)),
+        kpis)
+    : kpis;
   $('body').replaceChildren(...[
     lot.search_suspended && h('p', {class: 'intro note'}, `Поиск по модели ${lineName(lot.line)} сейчас не активен, поэтому новые лоты скрыты с доски.${reason ? ` Причина: ${text(reason)}` : ''}`),
-    h('section', {class: 'kpis', 'aria-label': 'Цены и оценки'}, price('торги, GMT', when(auctionAt(lot))), price('ставка', usd(e.current_bid_usd)), price('резерв продавца', usd(e.seller_reserve_usd)), price('Buy Now', usd(e.buy_now_usd)), price('D, больше лучше', range(lot.desire, 'd')), price('R, меньше лучше', range(lot.repair, 'r'))),
+    hero,
     decisionCard(data, lot, render),
     h('div', {class: 'two'},
       h('section', {class: 'card'}, copyHead('Лот', lot.lot_id), facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],

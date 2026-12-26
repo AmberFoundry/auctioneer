@@ -56,7 +56,19 @@ button:disabled,select:disabled,input:not([type=radio]):disabled,textarea:disabl
 .scroll{overflow-x:auto;margin-top:12px}
 table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 th{text-align:left;font-weight:500;color:var(--muted);border-bottom:1px solid var(--line);padding:6px 12px 6px 0;white-space:nowrap;vertical-align:bottom}
-td{border-bottom:1px solid var(--line);padding:8px 12px 8px 0;white-space:nowrap}
+td{border-bottom:1px solid var(--line);padding:8px 12px 8px 0;white-space:nowrap;vertical-align:middle}
+td.thumb-cell{width:84px;padding:5px 12px 5px 0}
+.thumb-link{display:inline-block;line-height:0;border-radius:6px}
+.thumb-box{display:block;position:relative;overflow:hidden;background:var(--grid);border:1px solid var(--line);border-radius:6px;aspect-ratio:4/3}
+.thumb-sm{width:72px;height:54px}
+.thumb-lg{width:100%;border-radius:10px}
+.thumb-img{display:block;width:100%;height:100%;object-fit:cover}
+.thumb-link:hover .thumb-box{border-color:var(--fg)}
+.thumb-box.empty::after{content:"—";position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:12px}
+.lot-hero{display:grid;grid-template-columns:minmax(240px,320px) minmax(0,1fr);gap:14px;align-items:stretch}
+.lot-hero .kpis{grid-template-columns:repeat(3,minmax(130px,1fr));align-content:stretch}
+.lot-photo{display:block;border-radius:10px;line-height:0}
+.lot-photo:hover .thumb-box{border-color:var(--fg)}
 .r{text-align:right}
 td.wrap{white-space:normal;min-width:180px}
 td.wide{white-space:normal;min-width:240px}
@@ -127,4 +139,6 @@ legend,.field>span{display:block;padding:0;font-size:13px;color:var(--muted);mar
 .actions input{flex:1 1 240px}
 .status{margin-top:12px;font-size:13px}
 .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
+@media (max-width:960px){.lot-hero .kpis{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}
+@media (max-width:760px){.lot-hero{grid-template-columns:1fr}.lot-photo{max-width:420px}}
 @media (max-width:640px){main.page{padding:16px 14px 40px}.chips{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none}}
