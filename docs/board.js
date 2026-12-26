@@ -1,4 +1,4 @@
-import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js';
+import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20261227-1';
 /* global d3 */
 
 const restoreScroll = keepScroll('board');
