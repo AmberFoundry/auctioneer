@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T22:45:44Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T23:12:05Z`.
 > Всего автомобилей (VIN): **155** | Лотов: **155** | В торгах (`bidding`): **1** | В наблюдении (`watching`): **2** | Выиграно (`won`): **0** | Отклонено (`rejected`): **2** | Продано (`sold`): **48**.
 
 ---
@@ -18,7 +18,7 @@
 
 | Лот | VIN | Авто | `mi` | `D` | `R` | `V` (Грузия) | Статус торгов | Ставка / Резерв / BN | Лимит | Торги (GMT) | Сигналы |
 |---|---|---|---:|---:|---|---|---|---|---:|---|---|
-| [`1-75455756`](registry/lots/vw-tiguan-2021-2021/1-75455756.md) | [`155900`](registry/vehicles/vw-tiguan-2021-2021/3VV4B7AX2MM155900.md) | 2021 Tiguan SEL Premium R-Line 2.0 TSI | 49k | **87.5** | — | — | `upcoming` | Bid $1,200 | $11,000 | `2026-12-28 15:00` | — |
+| [`1-75455756`](registry/lots/vw-tiguan-2021-2021/1-75455756.md) | [`155900`](registry/vehicles/vw-tiguan-2021-2021/3VV4B7AX2MM155900.md) | 2021 Tiguan SEL Premium R-Line 2.0 TSI | 49k | **87.5** | — | — | `upcoming` | Bid $4,100 | $11,000 | `2026-12-28 15:00` | — |
 
 ## 3. В наблюдении (`decision: watching`)
 
