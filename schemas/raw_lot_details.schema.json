@@ -6,6 +6,15 @@
   "required": ["schema_version", "lots"],
   "properties": {
     "schema_version": { "type": "integer", "const": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "blocked", "incomplete", "layout_error"]
+    },
+    "reason": { "type": ["string", "null"] },
+    "layout_warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "observed_at": { "type": ["string", "null"] },
     "lots": {
       "type": "array",
@@ -29,7 +38,9 @@
           "loss_type": { "type": ["string", "null"] },
           "primary_damage": { "type": ["string", "null"] },
           "secondary_damage": { "type": ["string", "null"] },
+          "odometer": { "type": ["string", "number", "null"] },
           "odometer_mi": { "type": ["integer", "null"] },
+          "mileage_k": { "type": ["number", "null"] },
           "odometer_status": { "type": ["string", "null"] },
           "vehicle_status": { "type": ["string", "null"] },
           "airbags": { "type": ["string", "null"] },

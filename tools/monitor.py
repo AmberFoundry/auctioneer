@@ -10,7 +10,7 @@ Subcommands:
 Exit codes:
   0  Success
   1  Configuration, argument, suspended-search, or runtime error
-  2  Incomplete search collection (All (N) mismatch)
+  2  Incomplete search or lot details collection (All (N) or detail_urls mismatch)
   3  Site blocked / Cloudflare / CAPTCHA challenge (stop immediately)
   4  Site layout error / invalid raw payload
   5  Audit found policy or data errors
@@ -50,6 +50,27 @@ EXIT_AUDIT_FAIL = 5
 LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")
+
+DETAIL_ALLOWED_COLUMNS: set[str] = {
+    "lot_id", "vin", "status", "vehicle_status", "reason", "url", "observed_at",
+    "seller", "seller_approved", "sale_doc", "export_ok",
+    "loss_type", "primary_damage", "secondary_damage",
+    "odometer", "odometer_mi", "mileage", "mileage_k", "odometer_status",
+    "airbags", "keys",
+    "current_bid_usd", "bid", "buy_now_usd", "buy_now",
+    "sale_status", "auction_start", "auction_start_gmt",
+}
+
+DETAIL_PAYLOAD_COLUMNS: set[str] = {
+    "seller", "seller_approved", "sale_doc", "export_ok",
+    "loss_type", "primary_damage", "secondary_damage",
+    "odometer", "odometer_mi", "mileage", "mileage_k", "odometer_status",
+    "vehicle_status", "airbags", "keys",
+    "current_bid_usd", "bid", "buy_now_usd", "buy_now",
+    "sale_status", "auction_start", "auction_start_gmt",
+}
+
+DETAIL_ROW_STATUSES: set[str] = {"ok", "blocked", "not_found", "layout_error"}
 
 # Standard ISO 3779 10th-char VIN model-year fallback (2010–2039 cycle; model_rules.year_codes takes priority)
 ISO3779_VIN_YEAR_CODES: dict[str, int] = {
@@ -1032,7 +1053,7 @@ def _normalize_raw_lot_record(rec: dict[str, Any], *, ref_dt: datetime | None = 
     return out
 
 
-def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
+def _parse_tsv_with_meta_detailed(text: str) -> tuple[dict[str, str], list[dict[str, str]], dict[str, Any]]:
     meta: dict[str, str] = {}
     data_lines: list[str] = []
     for line in text.splitlines():
@@ -1040,14 +1061,38 @@ def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]
         if not stripped:
             continue
         if stripped.startswith("#"):
-            for m in re.finditer(r"(\w+)=([^\s#]+)", stripped[1:]):
-                meta[m.group(1)] = m.group(2)
+            for m in re.finditer(r'(\w+)=(?:"([^"]*)"|\'([^\']*)\'|([^\s#]+))', stripped[1:]):
+                val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
+                meta[m.group(1)] = val
             continue
         data_lines.append(line)
     if not data_lines:
-        return meta, []
+        return meta, [], {"extra_column_rows": []}
     reader = csv.DictReader(data_lines, delimiter="\t")
-    rows = [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in reader]
+    rows: list[dict[str, str]] = []
+    extra_column_rows: list[int] = []
+    for row_idx, row in enumerate(reader, start=2):
+        cleaned: dict[str, str] = {}
+        has_extra = False
+        for k, v in row.items():
+            if k is None:
+                has_extra = True
+                continue
+            key = str(k).strip()
+            if isinstance(v, list):
+                has_extra = True
+                val = "\t".join(str(x or "") for x in v).strip()
+            else:
+                val = (v or "").strip()
+            cleaned[key] = val
+        if has_extra:
+            extra_column_rows.append(row_idx)
+        rows.append(cleaned)
+    return meta, rows, {"extra_column_rows": extra_column_rows}
+
+
+def _parse_tsv_with_meta(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
+    meta, rows, _ = _parse_tsv_with_meta_detailed(text)
     return meta, rows
 
 
@@ -1064,11 +1109,18 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     stripped = text.lstrip()
     if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
-        meta, rows = _parse_tsv_with_meta(text)
+        meta, rows, tsv_meta = _parse_tsv_with_meta_detailed(text)
         tsv_columns = _extract_tsv_header_columns(text)
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
         obs_at = meta.get("observed_at") or reg.utc_now_iso()
         ref_dt = _parse_iso_ref_dt(obs_at)
+        layout_warnings: list[str] = []
+        extra_rows = tsv_meta["extra_column_rows"]
+        if extra_rows:
+            layout_warnings.append(
+                "В TSV обнаружены строки с лишними табуляциями "
+                f"(выход за число колонок заголовка): строки {', '.join(str(x) for x in extra_rows)}."
+            )
         return {
             "schema_version": 1,
             "status": meta.get("status", "ok"),
@@ -1076,7 +1128,8 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
             "calibrated": False,
             "source_mode": "tsv",
             "tsv_columns": tsv_columns,
-            "layout_warnings": [],
+            "tsv_extra_column_rows": extra_rows,
+            "layout_warnings": layout_warnings,
             "search_url": meta.get("search_url", ""),
             "observed_at": obs_at,
             "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
@@ -1116,32 +1169,65 @@ def _apply_detail_odometer_field(rec: dict[str, Any]) -> None:
             rec["odometer_status"] = ost
 
 
-def load_raw_details_input(path: Path) -> dict[str, Any]:
+def load_raw_details_input(path: Path) -> Any:
     text = path.read_text(encoding="utf-8")
     stripped = text.lstrip()
-    if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
-        meta, rows = _parse_tsv_with_meta(text)
+    is_tsv = (
+        path.suffix.lower() == ".tsv"
+        or (path.suffix.lower() != ".json" and not stripped.startswith("{") and not stripped.startswith("["))
+    )
+    if is_tsv:
+        meta, rows, tsv_meta = _parse_tsv_with_meta_detailed(text)
+        tsv_columns = _extract_tsv_header_columns(text)
         obs_at = meta.get("observed_at") or reg.utc_now_iso()
         ref_dt = _parse_iso_ref_dt(obs_at)
         lots = []
         for r in rows:
             norm = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             _normalize_detail_damage_placeholders(norm)
-            if "vehicle_status" not in norm and norm.get("status") not in ("ok", "blocked", "not_found", "layout_error", None):
+            raw_st = norm.get("status")
+            if isinstance(raw_st, str) and raw_st.strip() == "":
+                norm.pop("status", None)
+                raw_st = None
+            if "vehicle_status" not in norm and raw_st not in DETAIL_ROW_STATUSES and raw_st is not None:
                 norm["vehicle_status"] = norm.pop("status")
             norm.setdefault("status", "ok")
             _apply_detail_odometer_field(norm)
             lots.append(norm)
         return {
             "schema_version": 1,
+            "status": meta.get("status", "ok"),
+            "reason": meta.get("reason"),
+            "source_mode": "tsv",
+            "tsv_columns": tsv_columns,
+            "tsv_extra_column_rows": tsv_meta["extra_column_rows"],
+            "layout_warnings": [],
             "observed_at": obs_at,
             "lots": lots,
         }
 
+    if not stripped:
+        return None
     det = json.loads(text)
     if isinstance(det, list):
-        det = {"schema_version": 1, "observed_at": reg.utc_now_iso(), "lots": det}
-    if isinstance(det, dict) and isinstance(det.get("lots"), list):
+        det = {
+            "schema_version": 1,
+            "status": "ok",
+            "source_mode": "json",
+            "layout_warnings": [],
+            "observed_at": reg.utc_now_iso(),
+            "lots": det,
+        }
+    elif isinstance(det, dict):
+        det["source_mode"] = "json"
+        if "status" not in det:
+            det["status"] = "ok"
+        raw_lw = det.get("layout_warnings")
+        det["layout_warnings"] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
+    else:
+        return det
+
+    if isinstance(det.get("lots"), list):
         ref_dt = _parse_iso_ref_dt(det.get("observed_at"))
         norm_lots = []
         for r in det["lots"]:
@@ -1271,6 +1357,185 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
                 f"Неполный сбор: уникальных карточек {len(unique_ids)}, счётчик All ({counter_after}).",
             )
     return EXIT_OK, None
+
+
+def _has_detail_payload(entry: dict[str, Any]) -> bool:
+    for col in DETAIL_PAYLOAD_COLUMNS:
+        val = entry.get(col)
+        if val is None:
+            continue
+        if isinstance(val, str) and not val.strip():
+            continue
+        return True
+    return False
+
+
+def validate_raw_details(
+    det: Any,
+    *,
+    raw_lot_ids: set[str] | None = None,
+) -> tuple[int, str | None, list[str]]:
+    # 1. Root type & top-level status
+    if not isinstance(det, dict):
+        msg = "Вход --details должен быть JSON-объектом, массивом или TSV."
+        return EXIT_LAYOUT, msg, [msg]
+
+    raw_lw = det.get("layout_warnings")
+    layout_warnings: list[str] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
+
+    status = det.get("status")
+    if status == "blocked":
+        reason = str(det.get("reason") or "Сайт заблокировал доступ на странице лота / обнаружена капча.")
+        return EXIT_BLOCKED, reason, layout_warnings
+    if status == "layout_error":
+        reason = str(det.get("reason") or "Ошибка разметки страниц лотов (layout_error).")
+        if reason not in layout_warnings:
+            layout_warnings.append(reason)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, reason, layout_warnings
+    if status == "incomplete":
+        reason = str(det.get("reason") or "Неполный сбор страниц лотов (incomplete).")
+        return EXIT_INCOMPLETE, reason, layout_warnings
+    if status != "ok":
+        msg = f"Неожиданный верхнеуровневый статус файла --details: {status!r}."
+        layout_warnings.append(msg)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg, layout_warnings
+
+    lots = det.get("lots")
+    if not isinstance(lots, list):
+        msg = "Поле `lots` в --details отсутствует или не является массивом."
+        layout_warnings.append(msg)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg, layout_warnings
+
+    # 2. TSV header & column-alignment structure
+    if det.get("source_mode") == "tsv":
+        tsv_cols = [str(c).strip() for c in (det.get("tsv_columns") or []) if str(c).strip()]
+        tsv_col_set = set(tsv_cols)
+        unknown_cols = sorted(tsv_col_set - DETAIL_ALLOWED_COLUMNS)
+
+        if not tsv_cols or "lot_id" not in tsv_col_set:
+            msg = (
+                "TSV-заголовок --details пуст или не содержит обязательной колонки `lot_id`; "
+                "проверьте разделитель Tab (`\\t`) и названия колонок."
+            )
+            layout_warnings.append(msg)
+            if len(tsv_cols) > 1 and unknown_cols:
+                layout_warnings.append(
+                    f"TSV-заголовок --details содержит неизвестные колонки: {', '.join(unknown_cols)}."
+                )
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+        if unknown_cols:
+            msg = f"TSV-заголовок --details содержит неизвестные колонки: {', '.join(unknown_cols)}."
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+        if not (tsv_col_set & (DETAIL_PAYLOAD_COLUMNS | {"status"})):
+            msg = (
+                "TSV-заголовок --details не содержит ни одной содержательной колонки или `status`; "
+                "проверьте разделитель Tab (`\\t`) и названия колонок."
+            )
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+        dup_cols = sorted(c for c, cnt in Counter(tsv_cols).items() if cnt > 1)
+        if dup_cols:
+            msg = f"TSV-заголовок --details содержит дублирующиеся колонки: {', '.join(dup_cols)}."
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+        extra_rows = det.get("tsv_extra_column_rows")
+        if extra_rows:
+            if isinstance(extra_rows, (list, tuple)):
+                rows_desc = ", ".join(str(x) for x in extra_rows)
+                msg = (
+                    "В TSV --details обнаружены строки с лишними табуляциями "
+                    f"(выход за число колонок заголовка): строки {rows_desc}."
+                )
+            else:
+                msg = (
+                    "В TSV --details обнаружены строки с лишними табуляциями "
+                    f"(выход за число колонок заголовка): {extra_rows}."
+                )
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+    # 3. Non-empty explicitly passed --details
+    if len(lots) == 0:
+        msg = "Файл --details не содержит ни одной строки лотов."
+        layout_warnings.append(msg)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg, layout_warnings
+
+    # 4. Per-row validation (priority: blocked -> layout_error / structural row checks)
+    for entry in lots:
+        if isinstance(entry, dict) and entry.get("status") == "blocked":
+            reason = str(entry.get("reason") or "Blocked on lot detail page")
+            return EXIT_BLOCKED, reason, layout_warnings
+
+    row_errors: list[str] = []
+    seen_lot_ids: set[str] = set()
+    for idx, entry in enumerate(lots, start=1):
+        if not isinstance(entry, dict):
+            row_errors.append(f"Строка #{idx} в --details не является объектом.")
+            continue
+
+        st = entry.get("status")
+        lid = str(entry.get("lot_id") or "").strip()
+
+        if st == "layout_error":
+            reason = entry.get("reason") or f"Failed to parse detail page for lot `{lid or '?'}`"
+            row_errors.append(f"{lid}: {reason}" if lid else str(reason))
+            continue
+
+        if st not in DETAIL_ROW_STATUSES:
+            row_errors.append(
+                f"Строка #{idx} ({lid or '?'}): недопустимый статус `{st}` "
+                f"(ожидалось одно из: {', '.join(sorted(DETAIL_ROW_STATUSES))})."
+            )
+
+        if not LOT_ID_RE.fullmatch(lid):
+            row_errors.append(
+                f"Строка #{idx}: некорректный или отсутствующий `lot_id` `{lid}` "
+                "(возможно, сдвинуты колонки TSV)."
+            )
+        elif lid in seen_lot_ids:
+            row_errors.append(f"Строка #{idx}: дубликат `lot_id` `{lid}` в --details.")
+        else:
+            seen_lot_ids.add(lid)
+
+        vin_val = str(entry.get("vin") or "").strip().upper()
+        if vin_val and not VIN_RE.fullmatch(vin_val):
+            row_errors.append(
+                f"Строка #{idx} ({lid or '?'}): некорректный формат `vin` `{vin_val}` "
+                "(возможно, сдвинуты колонки TSV)."
+            )
+
+        if st == "ok" and not _has_detail_payload(entry):
+            row_errors.append(
+                f"Строка #{idx} ({lid or '?'}): статус `ok`, но не заполнено ни одно содержательное поле."
+            )
+
+    if row_errors:
+        layout_warnings.extend(row_errors)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, row_errors[0], layout_warnings
+
+    # 5. Overlap with --raw (guard against mixing up details file from another search)
+    if raw_lot_ids and not (seen_lot_ids & raw_lot_ids):
+        msg = "Ни один lot_id из --details не совпадает с --raw; возможно, передан файл от другого поиска."
+        layout_warnings.append(msg)
+        det["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg, layout_warnings
+
+    return EXIT_OK, None, layout_warnings
 
 
 def format_damage_combined(loss_type: str | None, primary_damage: str | None) -> str:
@@ -1794,37 +2059,38 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 
+    raw_lot_ids = {
+        str(x.get("lot_id") or "").strip()
+        for x in (raw.get("lots") or [])
+        if isinstance(x, dict) and str(x.get("lot_id") or "").strip()
+    }
+
     details_map: dict[str, dict[str, Any]] = {}
     details_not_found: list[str] = []
     if args.details:
         det_raw = load_raw_details_input(Path(args.details))
-        layout_detail_errors: list[str] = []
+        det_code, det_err, det_warnings = validate_raw_details(det_raw, raw_lot_ids=raw_lot_ids)
+        if det_code != EXIT_OK:
+            status_label = {
+                EXIT_BLOCKED: "blocked",
+                EXIT_INCOMPLETE: "incomplete",
+                EXIT_LAYOUT: "layout_error",
+            }.get(det_code, "error")
+            out = {
+                "status": status_label,
+                "exit_code": det_code,
+                "reason": det_err,
+                "layout_warnings": det_warnings,
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return det_code
         for entry in det_raw.get("lots") or []:
             st = entry.get("status")
             lid = str(entry.get("lot_id") or "").strip()
-            if st == "blocked":
-                out = {"status": "blocked", "exit_code": EXIT_BLOCKED, "reason": entry.get("reason") or "Blocked on lot detail page"}
-                print(json.dumps(out, ensure_ascii=False, indent=2))
-                return EXIT_BLOCKED
-            if st == "layout_error":
-                reason = entry.get("reason") or f"Failed to parse detail page for lot `{lid or '?'}`"
-                layout_detail_errors.append(f"{lid}: {reason}" if lid else reason)
-                continue
             if st == "not_found":
-                if lid:
-                    details_not_found.append(lid)
-                continue
-            if lid:
+                details_not_found.append(lid)
+            elif st == "ok":
                 details_map[lid] = entry
-        if layout_detail_errors:
-            out = {
-                "status": "layout_error",
-                "exit_code": EXIT_LAYOUT,
-                "reason": layout_detail_errors[0],
-                "layout_warnings": layout_detail_errors,
-            }
-            print(json.dumps(out, ensure_ascii=False, indent=2))
-            return EXIT_LAYOUT
 
     reg_idx = load_registry_index(repo_root)
     vpic_mode = getattr(args, "vpic_mode", "auto")
@@ -1839,6 +2105,26 @@ def cmd_build(args: argparse.Namespace) -> int:
         vpic_cache_path=repo_root / "state" / "vpic_cache.json",
         vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
     )
+
+    if args.details:
+        covered_detail_ids = set(details_map.keys()) | set(details_not_found)
+        missing_detail_ids = sorted({
+            d["lot_id"]
+            for d in ev["detail_urls"]
+            if d["lot_id"] not in covered_detail_ids
+        })
+        if missing_detail_ids:
+            out = {
+                "status": "incomplete",
+                "exit_code": EXIT_INCOMPLETE,
+                "reason": (
+                    "Файл --details не покрывает все лоты из plan.detail_urls "
+                    f"(пропущено {len(missing_detail_ids)}: {', '.join(missing_detail_ids)})."
+                ),
+                "missing_detail_ids": missing_detail_ids,
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return EXIT_INCOMPLETE
 
     # Cache ONLY excluded detail-verified lots in state/excluded_lots.json (passing lots live in registry/lots/)
     cache_updated = False

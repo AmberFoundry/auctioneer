@@ -1352,6 +1352,297 @@ class TestEndToEndPipeline(unittest.TestCase):
         rep_json = json.loads(build_json_out.read_text(encoding="utf-8"))
         self.assertEqual(rep_json["passing"][0]["mileage_k"], 44)
 
+    def test_details_structural_and_completeness_validation(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        # Base raw TSV requiring 2 lots in plan.detail_urls (both new, seller=---)
+        raw_tsv = self.tmp / "raw_val.tsv"
+        raw_tsv.write_text(
+            "# all=2 observed_at=2026-12-27T22:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-91000001\tWA1CAAFY5R2001001\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-91000002\tWA1CAAFY7R2001002\t2024\t261HP\t22,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tRear\tRun and Drive\t$11,000 - $16,000\t2026-12-30 15:00 GMT\t$700\t\tupcoming\n",
+            encoding="utf-8",
+        )
+
+        # Sanity-check plan.detail_urls requires both lots
+        plan_out = self.tmp / "plan_val.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "plan",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_tsv),
+                "--vpic-mode", "off", "--out", str(plan_out),
+            ]),
+            monitor.EXIT_OK,
+        )
+        plan = json.loads(plan_out.read_text(encoding="utf-8"))
+        self.assertEqual([d["lot_id"] for d in plan["detail_urls"]], ["1-91000001", "1-91000002"])
+
+        snap_dir = self.tmp / "snapshots" / "audi-q5-2021-2024"
+        initial_snaps = sorted(p.name for p in snap_dir.glob("*.csv"))
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        self.assertFalse(excl_path.exists())
+
+        def run_build(det_path: Path, *, write_side_effects: bool = False, raw_path: Path = raw_tsv) -> tuple[int, dict]:
+            argv = [
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_path),
+                "--details", str(det_path),
+                "--vpic-mode", "off",
+            ]
+            if write_side_effects:
+                argv.extend(["--write-snapshot", "--update-cache"])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        # 1) Spaces instead of Tab -> EXIT_LAYOUT (4), fail-fast before evaluate_lots, no snapshot/cache side effects
+        det_spaces = self.tmp / "det_spaces.tsv"
+        det_spaces.write_text(
+            "lot_id vin seller seller_approved secondary_damage\n"
+            "1-91000001 WA1CAAFY5R2001001 Geico yes None\n"
+            "1-91000002 WA1CAAFY7R2001002 Geico yes None\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(monitor, "evaluate_lots", side_effect=AssertionError("evaluate_lots must not run on invalid --details")):
+            rc, out = run_build(det_spaces, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # 2) Typo in column name (`sec_damage`) -> EXIT_LAYOUT (4) with `sec_damage` in layout_warnings
+        for fname, header in [
+            ("det_typo_min.tsv", "lot_id\tvin\tsec_damage\n1-91000001\tWA1CAAFY5R2001001\tNone\n"),
+            ("det_typo_full.tsv", "lot_id\tvin\tseller\tsec_damage\n1-91000001\tWA1CAAFY5R2001001\tGeico\tNone\n"),
+        ]:
+            det_typo = self.tmp / fname
+            det_typo.write_text(header, encoding="utf-8")
+            rc, out = run_build(det_typo)
+            self.assertEqual(rc, monitor.EXIT_LAYOUT, fname)
+            self.assertTrue(any("sec_damage" in w for w in out.get("layout_warnings", [])), out)
+
+        # 3) Empty details.tsv (0 bytes & header-only) and empty JSON list -> EXIT_LAYOUT (4)
+        det_zero = self.tmp / "det_zero.tsv"
+        det_zero.write_text("", encoding="utf-8")
+        rc, out = run_build(det_zero)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        det_hdr_only = self.tmp / "det_hdr_only.tsv"
+        det_hdr_only.write_text("lot_id\tvin\tseller\tsecondary_damage\n", encoding="utf-8")
+        rc, out = run_build(det_hdr_only)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertIn("ни одной строки", out["reason"])
+
+        det_empty_json = self.tmp / "det_empty.json"
+        det_empty_json.write_text("[]", encoding="utf-8")
+        rc, out = run_build(det_empty_json)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        det_scalar_json = self.tmp / "det_scalar.json"
+        det_scalar_json.write_text('"not-an-object"', encoding="utf-8")
+        rc, out = run_build(det_scalar_json)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        # 4) Top-level blocked in TSV header and JSON -> EXIT_BLOCKED (3)
+        det_blk_tsv = self.tmp / "det_blk.tsv"
+        det_blk_tsv.write_text("# status=blocked reason=Cloudflare\n", encoding="utf-8")
+        rc, out = run_build(det_blk_tsv)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["status"], "blocked")
+        self.assertEqual(out["reason"], "Cloudflare")
+
+        det_blk_json = self.tmp / "det_blk.json"
+        det_blk_json.write_text(json.dumps({"status": "blocked", "lots": []}), encoding="utf-8")
+        rc, out = run_build(det_blk_json)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["status"], "blocked")
+
+        # Row-level blocked takes priority over an earlier row's layout_error
+        det_blk_prio = self.tmp / "det_blk_prio.json"
+        det_blk_prio.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [
+                {"lot_id": "1-91000001", "status": "layout_error", "reason": "broken card"},
+                {"lot_id": "1-91000002", "status": "blocked", "reason": "Turnstile challenge"},
+            ],
+        }), encoding="utf-8")
+        rc, out = run_build(det_blk_prio)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["reason"], "Turnstile challenge")
+
+        # 5) Top-level layout_error (and incomplete) in TSV header -> EXIT_LAYOUT (4) / EXIT_INCOMPLETE (2)
+        det_le_tsv = self.tmp / "det_le.tsv"
+        det_le_tsv.write_text('# status=layout_error reason="DOM changed"\n', encoding="utf-8")
+        rc, out = run_build(det_le_tsv)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["reason"], "DOM changed")
+
+        det_inc_tsv = self.tmp / "det_inc.tsv"
+        det_inc_tsv.write_text("# status=incomplete reason=Timeout\n", encoding="utf-8")
+        rc, out = run_build(det_inc_tsv)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["reason"], "Timeout")
+
+        # 6) Shifted columns: lot_id contains VIN, or vin fails VIN_RE -> EXIT_LAYOUT (4)
+        det_shift_lid = self.tmp / "det_shift_lid.tsv"
+        det_shift_lid.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\n"
+            "WA1CAAFY5R2001001\tGeico\tyes\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_shift_lid)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        det_shift_vin = self.tmp / "det_shift_vin.tsv"
+        det_shift_vin.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\n"
+            "1-91000001\tGeico\tSalvage (OH)\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_shift_vin)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        # 7) Extra tab in TSV row -> EXIT_LAYOUT (4) without AttributeError; duplicate header column -> EXIT_LAYOUT (4)
+        det_extra_tab = self.tmp / "det_extra_tab.tsv"
+        det_extra_tab.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\n"
+            "1-91000001\tWA1CAAFY5R2001001\tGeico\tNone\tEXTRA_COL\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_extra_tab)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+
+        det_dup_col = self.tmp / "det_dup_col.tsv"
+        det_dup_col.write_text(
+            "lot_id\tvin\tsecondary_damage\tsecondary_damage\n"
+            "1-91000001\tWA1CAAFY5R2001001\tNone\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_dup_col)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        # 8) status=ok with all payload fields empty -> EXIT_LAYOUT (4), while status=not_found with empty fields -> EXIT_OK (0)
+        det_empty_ok = self.tmp / "det_empty_ok.tsv"
+        det_empty_ok.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "1-91000001\tWA1CAAFY5R2001001\t\t\t\t\tok\n"
+            "1-91000002\tWA1CAAFY7R2001002\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_empty_ok)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        det_empty_ok_blank_st = self.tmp / "det_empty_ok_blank_st.tsv"
+        det_empty_ok_blank_st.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "1-91000001\tWA1CAAFY5R2001001\t\t\t\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_empty_ok_blank_st)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        det_bad_row_st = self.tmp / "det_bad_row_st.json"
+        det_bad_row_st.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [{"lot_id": "1-91000001", "status": "weird_status", "seller": "Geico"}],
+        }), encoding="utf-8")
+        rc, out = run_build(det_bad_row_st)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        # 9) Duplicate lot_id in details.tsv -> EXIT_LAYOUT (4)
+        det_dup_id = self.tmp / "det_dup_id.tsv"
+        det_dup_id.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsecondary_damage\n"
+            "1-91000001\tWA1CAAFY5R2001001\tGeico\tyes\tNone\n"
+            "1-91000001\tWA1CAAFY5R2001001\tGeico\tyes\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_dup_id)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        # 10) Wrong-search file (zero overlap with --raw) -> EXIT_LAYOUT (4)
+        det_other = self.tmp / "det_other.tsv"
+        det_other.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsecondary_damage\n"
+            "0-99999991\tWA1CAAFY5R2009991\tGeico\tyes\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_other)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertIn("не совпадает с --raw", out["reason"])
+
+        # 11) Partial coverage (2 required, only 1 in details.tsv — even a dealer that would trigger cache write)
+        #     -> EXIT_INCOMPLETE (2) with missing_detail_ids, NO snapshot and NO state/excluded_lots.json written!
+        det_partial = self.tmp / "det_partial.tsv"
+        det_partial.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tstatus\n"
+            "1-91000001\tWA1CAAFY5R2001001\tLone Star Motors\tno\tSalvage (OH)\tyes\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_partial, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["missing_detail_ids"], ["1-91000002"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # 12) Valid edge cases -> EXIT_OK (0):
+        # 12a) status=not_found covers missing lot with empty payload fields -> EXIT_OK (0)
+        det_mix_404 = self.tmp / "det_mix_404.tsv"
+        det_mix_404.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tstatus\n"
+            "1-91000001\tWA1CAAFY5R2001001\tGeico\tyes\tSalvage (OH)\tyes\tNone\tRun and Drive\n"
+            "1-91000002\tWA1CAAFY7R2001002\t\t\t\t\t\tnot_found\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_mix_404)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["details_not_found"], ["1-91000002"])
+
+        # 12b) Bare JSON list `[...]` covering all required lots -> EXIT_OK (0)
+        det_bare_list = self.tmp / "det_bare_list.json"
+        det_bare_list.write_text(json.dumps([
+            {"lot_id": "1-91000001", "status": "ok", "seller": "Geico", "seller_approved": True, "secondary_damage": "None"},
+            {"lot_id": "1-91000002", "status": "ok", "seller": "Progressive", "seller_approved": True, "secondary_damage": "None"},
+        ]), encoding="utf-8")
+        rc, out = run_build(det_bare_list)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["passed_count"], 2)
+
+        # 12c) Minimal valid subsets of columns (`lot_id\tvin\tsecondary_damage\tsale_status` and `lot_id\tvin\todometer\tsecondary_damage`)
+        raw_insurer_tsv = self.tmp / "raw_val_insurer.tsv"
+        raw_insurer_tsv.write_text(
+            "# all=1 observed_at=2026-12-27T22:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-91000003\tWA1CAAFY9R2001003\t2024\t261HP\t18k\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_sub1 = self.tmp / "det_sub1.tsv"
+        det_sub1.write_text(
+            "lot_id\tvin\tsecondary_damage\tsale_status\n"
+            "1-91000003\tWA1CAAFY9R2001003\tNone\tlive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_sub1, raw_path=raw_insurer_tsv)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["passing"][0]["sale_status"], "live")
+
+        det_sub2 = self.tmp / "det_sub2.tsv"
+        det_sub2.write_text(
+            "lot_id\tvin\todometer\tsecondary_damage\n"
+            "1-91000003\tWA1CAAFY9R2001003\t17,400 mi Actual\tNone\n",
+            encoding="utf-8",
+        )
+        rc, out = run_build(det_sub2, raw_path=raw_insurer_tsv)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["passing"][0]["mileage_k"], 17)
+
 
 if __name__ == "__main__":
     unittest.main()
