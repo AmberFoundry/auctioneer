@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T23:12:05Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T23:14:24Z`.
 > Всего автомобилей (VIN): **155** | Лотов: **155** | В торгах (`bidding`): **1** | В наблюдении (`watching`): **2** | Выиграно (`won`): **0** | Отклонено (`rejected`): **2** | Продано (`sold`): **48**.
 
 ---
@@ -129,7 +129,7 @@
 | [`0-46687062`](registry/lots/vw-tiguan-2022-2024/0-46687062.md) | [`108875`](registry/vehicles/vw-tiguan-2022-2024/3VV4B7AX4RM108875.md) | 2024 SEL R-Line 2.0 TSI | 45k | **90.3** | `upcoming` | Bid $0 / Res $9,900 | `2026-12-30T17:00:00Z` | srs:--- |
 | [`0-46643321`](registry/lots/vw-tiguan-2022-2024/0-46643321.md) | [`049008`](registry/vehicles/vw-tiguan-2022-2024/3VV4B7AX1RM049008.md) | 2024 SEL R-Line 2.0 TSI | 46k | **89.6** | `upcoming` | Bid $0 / Res $7,750 / BN $7,750 | `2026-12-30T14:30:00Z` | — |
 | [`0-46549808`](registry/lots/vw-tiguan-2022-2024/0-46549808.md) | [`178114`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX7RM178114.md) | 2024 SE R-Line Black 2.0 TSI | 29k | **89.1** | `upcoming` | Bid $1,050 | `2026-12-28T14:30:00Z` | — |
-| [`0-46458534`](registry/lots/vw-tiguan-2022-2024/0-46458534.md) | [`006900`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AXXNM006900.md) | 2022 SE R-Line Black 2.0 TSI | 33k | **87.9** | `upcoming` | Bid $475 | `2026-12-29T15:30:00Z` | — |
+| [`0-46458534`](registry/lots/vw-tiguan-2022-2024/0-46458534.md) | [`006900`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AXXNM006900.md) | 2022 SE R-Line Black 2.0 TSI | 33k | **87.9** | `upcoming` | Bid $4,550 | `2026-12-29T15:30:00Z` | — |
 | [`1-75581576`](registry/lots/vw-tiguan-2022-2024/1-75581576.md) | [`093294`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX1NM093294.md) | 2022 SE R-Line Black 2.0 TSI | 33k | **87.9** | `upcoming` | Bid $0 | `2027-01-04 20:00` | — |
 | [`0-46400364`](registry/lots/vw-tiguan-2022-2024/0-46400364.md) | [`059528`](registry/vehicles/vw-tiguan-2022-2024/3VV4B7AX0RM059528.md) | 2024 SEL R-Line 2.0 TSI | 52k | **85.0** | `upcoming` | Bid $25 / Res $4,925 / BN $4,925 | `2026-12-30T14:30:00Z` | — |
 | [`0-46577307`](registry/lots/vw-tiguan-2022-2024/0-46577307.md) | [`031254`](registry/vehicles/vw-tiguan-2022-2024/3VV8B7AX5PM031254.md) | 2023 SE R-Line Black 2.0 TSI | 45k | **82.0** | `upcoming` | Bid $0 | `2026-12-30T14:30:00Z` | — |
