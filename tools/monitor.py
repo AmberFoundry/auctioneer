@@ -2138,11 +2138,22 @@ def cmd_publish(args: argparse.Namespace) -> int:
 
         for lid in sorted(touched_lids):
             ldata = lots[lid]
+            if str(ldata["vin"]).upper() in vehicles_updated:
+                continue
             reg.save_lot_card(
                 repo_root,
                 ldata,
                 vehicles.get(ldata["vin"]),
                 sibling_lots=lots_by_vin.get(ldata["vin"], []),
+                scoring_cfg=scoring_cfg,
+            )
+
+        for vin in sorted(vehicles_updated):
+            reg.rerender_lots_for_vin(
+                repo_root,
+                vin,
+                vehicles=vehicles,
+                lots_by_vin=lots_by_vin,
                 scoring_cfg=scoring_cfg,
             )
 

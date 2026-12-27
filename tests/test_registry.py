@@ -536,6 +536,25 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(rep2["lots_already_v3"], 1)
         self.assertEqual(reg.main(["--repo-root", str(mig_root), "audit"]), 0)
 
+    def test_decode_source_to_provenance_vpic_fallback_and_non_resolved_guards(self) -> None:
+        # Clean vPIC fallback resolution maps to `vpic` (rank 20)
+        self.assertEqual(reg.decode_source_to_provenance("vpic", "vpic"), "vpic")
+        self.assertEqual(reg.decode_source_to_provenance("vpic_fallback", "vpic"), "vpic")
+        self.assertEqual(reg.decode_source_to_provenance("vpic_fallback", "low"), "vpic")
+        self.assertEqual(reg.decode_source_to_provenance("rules", "vpic"), "vpic")
+
+        # Non-resolved vPIC statuses MUST stay `vin_rules_low` (rank 10), never promoted to `vpic`
+        self.assertEqual(reg.decode_source_to_provenance("vpic_unmapped", "unknown"), "vin_rules_low")
+        self.assertEqual(reg.decode_source_to_provenance("vpic_ambiguous", "unknown"), "vin_rules_low")
+        self.assertEqual(reg.decode_source_to_provenance("vpic_mismatch", "low"), "vin_rules_low")
+        self.assertEqual(reg.decode_source_to_provenance("vpic_error", "high"), "vin_rules_low")
+
+        # Local rules mapping unchanged
+        self.assertEqual(reg.decode_source_to_provenance("rules", "high"), "vin_rules_high")
+        self.assertEqual(reg.decode_source_to_provenance("rules", "medium"), "vin_rules_medium")
+        self.assertEqual(reg.decode_source_to_provenance("rules", "low"), "vin_rules_low")
+        self.assertEqual(reg.decode_source_to_provenance("rules", "unknown"), "vin_rules_low")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -597,8 +597,10 @@ def decode_source_to_provenance(decode_source: str | None, confidence: str | Non
     """Map monitor VIN decode metadata to canonical `VEHICLE_SOURCE_RANK` source code."""
     ds = str(decode_source or "rules").strip().lower()
     conf = str(confidence or "unknown").strip().lower()
-    if ds == "vpic":
+    if ds in ("vpic", "vpic_fallback") or conf == "vpic":
         return "vpic"
+    if ds.startswith("vpic_"):
+        return "vin_rules_low"
     if conf == "high":
         return "vin_rules_high"
     if conf == "medium":
@@ -2095,8 +2097,12 @@ def rerender_lots_for_vin(
     for lot in siblings:
         lid = str(lot["lot_id"])
         path = lot_card_path(repo_root, str(lot["line"]), lid)
-        new_text = render_lot_card(lot, vdata, sibling_lots=siblings, notes=lot.get("_notes"), scoring_cfg=scfg)
         old_text = path.read_text(encoding="utf-8") if path.exists() else ""
+        notes = lot.get("_notes")
+        if notes is None and old_text:
+            _, old_body = parse_card_text(old_text)
+            notes = _extract_manual_notes(old_body)
+        new_text = render_lot_card(lot, vdata, sibling_lots=siblings, notes=notes, scoring_cfg=scfg)
         if new_text != old_text:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(new_text, encoding="utf-8", newline="\n")

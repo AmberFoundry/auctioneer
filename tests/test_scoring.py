@@ -459,6 +459,114 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertEqual(reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]["vehicle"]["trim"], "Prestige")
             self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
 
+    def test_apply_report_to_registry_is_atomic_and_preserves_notes(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        with tempfile.TemporaryDirectory(prefix="auctioneer_score_atomic_") as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            shutil.copytree(REPO_ROOT / "rules", root / "rules")
+            shutil.copytree(REPO_ROOT / "searches", root / "searches")
+            for sf in (root / "searches").glob("*.yaml"):
+                sf.write_text(
+                    re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            seed = [
+                ("WA1BAAFY1M2137977", "1-78334576", "Заметка авто 1", "Заметка лота 1"),
+                ("WA1BAAFY2M2137978", "1-78334577", "Заметка авто 2", "Заметка лота 2"),
+            ]
+            for vin, lid, v_note, l_note in seed:
+                v = {
+                    "schema_version": 3, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
+                    "vehicle": {"make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                    "provenance": {"trim": {"source": "vin_rules_high", "actor": "monitor", "lot_id": lid, "verified_at": "2026-12-22T07:06:00Z", "evidence": None}},
+                    "external_history_rounds": [],
+                    "_notes": f"## Заметки\n\n{v_note}",
+                }
+                l = {
+                    "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                    "platform": "Copart", "url": f"https://bid.cars/en/lot/{lid}",
+                    "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+                    "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+                    "v_limit_usd": None, "counteroffer_usd": None,
+                    "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-30 15:00", "current_bid_usd": 2400, "buy_now_usd": None, "open_questions": []},
+                    "media": None, "history": None, "repair": None, "value": None,
+                    "_notes": f"## Заметки\n\n{l_note}",
+                }
+                reg.save_vehicle_card(root, v, [l])
+                reg.save_lot_card(root, l, v, sibling_lots=[l])
+            reg.write_board(root)
+
+            lot1_path = root / "registry" / "lots" / "audi-q5-2021-2024" / "1-78334576.md"
+            veh1_path = root / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1BAAFY1M2137977.md"
+            board_path = root / "BOARD.md"
+            lot1_before = lot1_path.read_text(encoding="utf-8")
+            veh1_before = veh1_path.read_text(encoding="utf-8")
+            board_before = board_path.read_text(encoding="utf-8")
+
+            # Batch where lot #1 is valid (repair + manufacture_year) and lot #2 fails validation (missing evidence on confirmed_trim)
+            bad_obs = Path(tmp) / "bad_batch.json"
+            bad_obs.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-27T14:00:00Z",
+                "lots": [
+                    {
+                        "lot_id": "1-78334576",
+                        "manufacture_year": 2021,
+                        "manufacture_date_raw": "04/21",
+                        "evidence": "Photo 10: B-pillar label 04/21",
+                        "restoration_risk": {
+                            "dashboard": {"ignition_state": "engine_running", "warnings": []},
+                            "body_map": {"front_bumper": "deformed"},
+                            "scores": {
+                                "structure": {"score": 25, "reason": "OK"},
+                                "srs": {"score": 0, "reason": "OK"},
+                                "powertrain": {"score": 0, "reason": "OK"},
+                                "suspension_steering": {"score": 0, "reason": "OK"},
+                                "electronics_adas": {"score": 25, "reason": "OK"},
+                            },
+                        },
+                    },
+                    {
+                        "lot_id": "1-78334577",
+                        "confirmed_trim": "Prestige",
+                        # Missing evidence -> apply_vehicle_facts raises ValueError on 2nd lot!
+                    },
+                ],
+            }), encoding="utf-8")
+            self.assertEqual(
+                sc.main(["--repo-root", str(root), "repair", "--obs", str(bad_obs), "--lots", "1-78334576,1-78334577", "--write"]),
+                sc.EXIT_ERROR,
+            )
+
+            # ZERO partial writes on disk: lot #1, vehicle #1, and BOARD.md must be byte-for-byte identical!
+            self.assertEqual(lot1_path.read_text(encoding="utf-8"), lot1_before)
+            self.assertEqual(veh1_path.read_text(encoding="utf-8"), veh1_before)
+            self.assertEqual(board_path.read_text(encoding="utf-8"), board_before)
+
+            # Fix lot #2 by providing valid evidence -> full batch succeeds AND preserves all ## Заметки on vehicles & lots!
+            good_obs = Path(tmp) / "good_batch.json"
+            payload = json.loads(bad_obs.read_text(encoding="utf-8"))
+            payload["lots"][1]["evidence"] = "Photo 4: HUD + matrix headlights"
+            good_obs.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertEqual(
+                sc.main(["--repo-root", str(root), "repair", "--obs", str(good_obs), "--lots", "1-78334576,1-78334577", "--write"]),
+                0,
+            )
+
+            lots_after = reg.load_all_lots(root)
+            vehs_after = reg.load_all_vehicles(root)
+            self.assertEqual(lots_after["1-78334576"]["repair"]["r_display"], 10.0)
+            self.assertEqual(vehs_after["WA1BAAFY1M2137977"]["vehicle"]["manufacture_year"], 2021)
+            self.assertEqual(vehs_after["WA1BAAFY2M2137978"]["vehicle"]["trim"], "Prestige")
+            self.assertIn("Заметка авто 1", veh1_path.read_text(encoding="utf-8"))
+            self.assertIn("Заметка лота 1", lot1_path.read_text(encoding="utf-8"))
+            self.assertIn("Заметка авто 2", (root / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1BAAFY2M2137978.md").read_text(encoding="utf-8"))
+            self.assertIn("Заметка лота 2", (root / "registry" / "lots" / "audi-q5-2021-2024" / "1-78334577.md").read_text(encoding="utf-8"))
+            self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

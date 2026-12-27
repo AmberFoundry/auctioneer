@@ -1008,6 +1008,105 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
         self.assertEqual(thumbs.main(["--repo-root", str(self.tmp), "audit"]), thumbs.EXIT_AUDIT_FAIL)
 
+    def test_vpic_fallback_provenance_and_sibling_lot_rerender_on_vehicle_update(self) -> None:
+        # Seed an existing VIN with low-confidence unknown trim + older sibling lot carrying manual ## Заметки
+        vin_up = "WA1ZZAFY5R2099001"
+        old_lid = "0-40000001"
+        new_lid = "0-40000002"
+        v_old = reg.create_vehicle(
+            vin=vin_up, line="audi-q5-2021-2024", make="Audi", model="Q5", year=2024,
+            trim="unknown", engine="45 TFSI", body="SUV", drive="AWD",
+            observed_at="2026-12-25T10:00:00Z", source="vin_rules_low", actor="monitor", lot_id=old_lid,
+        )
+        v_old["_notes"] = "## Заметки\n\nРучная заметка на VIN."
+        l_old = {
+            "schema_version": 3, "entity": "lot", "lot_id": old_lid, "vin": vin_up, "line": "audi-q5-2021-2024",
+            "platform": "IAAI", "url": f"https://bid.cars/en/lot/{old_lid}",
+            "first_seen_at": "2026-12-25T10:00:00Z", "last_seen_at": "2026-12-25T10:00:00Z", "first_snapshot": None,
+            "auction_state": "not_sold", "decision": "watching", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {"mileage_k": 25, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-26 14:30", "current_bid_usd": 0, "buy_now_usd": None, "open_questions": []},
+            "media": None, "history": None, "repair": None, "value": None,
+            "_notes": "## Заметки\n\nРучная заметка на старом сиблинг-лоте.",
+        }
+        reg.save_vehicle_card(self.tmp, v_old, [l_old])
+        reg.save_lot_card(self.tmp, l_old, v_old, sibling_lots=[l_old])
+
+        # Verify old sibling lot starts with provisional D and unknown_vin warning
+        old_lot_path = self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / f"{old_lid}.md"
+        self.assertIn("provisional", old_lot_path.read_text(encoding="utf-8"))
+
+        # Publish a monitor report with:
+        # 1) relist `0-40000002` for `vin_up` resolved by vPIC (`vpic_fallback` / `vpic`) -> upgrades vehicle + rerenders old sibling `0-40000001`!
+        # 2) brand-new VIN `WA1ZZAFY9R2099002` with `vpic_unmapped` / `unknown` -> MUST stay `vin_rules_low`!
+        rep_path = self.tmp / "build_vpic_prov.json"
+        rep_path.write_text(json.dumps({
+            "schema_version": 2,
+            "status": "ok",
+            "search": "audi-q5-2021-2024",
+            "line": "audi-q5-2021-2024",
+            "observed_at": "2026-12-27T15:00:00Z",
+            "snapshot_path": "snapshots/audi-q5-2021-2024/2026-12-27T1500Z.csv",
+            "raw_lot_ids": [new_lid, "0-40000003"],
+            "diff": {"new_in_snapshot": [new_lid, "0-40000003"], "disappeared_lots": [], "changed_lots": []},
+            "passing": [
+                {
+                    "lot_id": new_lid, "auction": "IAAI", "year": 2024, "trim": "Premium Plus 45 TFSI",
+                    "vin": vin_up, "mileage_k": 25, "mileage_conf": 100, "seller": "Geico",
+                    "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": "yes",
+                    "location": "Columbus (OH)", "damage": "Front end", "status": "Run and Drive",
+                    "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-30 14:30",
+                    "current_bid_usd": 0, "buy_now_usd": "", "url": f"https://bid.cars/en/lot/{new_lid}",
+                    "secondary_damage": "None", "sale_status": "upcoming",
+                    "_meta": {
+                        "secondary_checked": True, "airbags": "Intact", "keys": "Present",
+                        "odometer_status": "Actual", "flags": [], "vin_warnings": [],
+                        "doc_class": "salvage", "seller_approved": True,
+                        "canonical_trim": "Premium Plus", "canonical_engine": "45 TFSI",
+                        "body": "SUV", "drive": "AWD",
+                        "decode_source": "vpic_fallback", "decode_confidence": "vpic",
+                    },
+                },
+                {
+                    "lot_id": "0-40000003", "auction": "IAAI", "year": 2024, "trim": "unknown",
+                    "vin": "WA1ZZAFY9R2099002", "mileage_k": 30, "mileage_conf": 100, "seller": "Geico",
+                    "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": "yes",
+                    "location": "Columbus (OH)", "damage": "Front end", "status": "Run and Drive",
+                    "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-30 14:30",
+                    "current_bid_usd": 0, "buy_now_usd": "", "url": "https://bid.cars/en/lot/0-40000003",
+                    "secondary_damage": "None", "sale_status": "upcoming",
+                    "_meta": {
+                        "secondary_checked": True, "airbags": "Intact", "keys": "Present",
+                        "odometer_status": "Actual", "flags": ["unknown_vin"], "vin_warnings": [],
+                        "doc_class": "salvage", "seller_approved": True,
+                        "canonical_trim": "unknown", "canonical_engine": "45 TFSI",
+                        "body": "SUV", "drive": "AWD",
+                        "decode_source": "vpic_unmapped", "decode_confidence": "unknown",
+                    },
+                },
+            ],
+        }), encoding="utf-8")
+
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_path), "--no-git", "--thumbs-mode", "off"]),
+            0,
+        )
+
+        vehs = reg.load_all_vehicles(self.tmp)
+        # 1) vpic_fallback upgraded trim AND recorded provenance source = `vpic` (rank 20)
+        self.assertEqual(vehs[vin_up]["vehicle"]["trim"], "Premium Plus")
+        self.assertEqual(vehs[vin_up]["provenance"]["trim"]["source"], "vpic")
+        self.assertIn("Ручная заметка на VIN.", (self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / f"{vin_up}.md").read_text(encoding="utf-8"))
+        # 2) vpic_unmapped stayed `vin_rules_low` (rank 10)
+        self.assertEqual(vehs["WA1ZZAFY9R2099002"]["provenance"]["trim"]["source"], "vin_rules_low")
+        # 3) Older untouched sibling lot `0-40000001` WAS re-rendered with exact D & no unknown_vin, keeping ## Заметки!
+        old_md_after = old_lot_path.read_text(encoding="utf-8")
+        self.assertNotIn("provisional", old_md_after)
+        self.assertNotIn("trim: unknown", old_md_after)
+        self.assertIn("Premium Plus", old_md_after)
+        self.assertIn("Ручная заметка на старом сиблинг-лоте.", old_md_after)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
         if not js_test.exists() or not shutil.which("node"):

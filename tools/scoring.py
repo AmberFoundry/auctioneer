@@ -22,6 +22,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import re
@@ -1239,12 +1240,13 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
 
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
-    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for lobj in lots.values():
-        lots_by_vin[str(lobj["vin"]).upper()].append(lobj)
 
-    updated_lots: list[str] = []
-    updated_vehicles: list[str] = []
+    # Phase 1: Atomically validate and apply ALL mutations onto deep working copies in memory (ZERO disk writes!)
+    working_vehicles: dict[str, dict[str, Any]] = {}
+    working_lots: dict[str, dict[str, Any]] = {}
+    mutated_lids: set[str] = set()
+    updated_vehicles_set: set[str] = set()
+    report_lids_present: list[str] = []
     skipped: list[dict[str, Any]] = []
 
     for item in (report.get("lots") or []):
@@ -1252,14 +1254,15 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
         if lid not in lots:
             skipped.append({"lot_id": lid, "reason": "lot_not_in_registry"})
             continue
-        lot = lots[lid]
-        vin = str(lot["vin"]).upper()
-        line = str(lot.get("line") or "")
-        vobj = vehicles.get(vin)
+        report_lids_present.append(str(lid))
+        w_lot = working_lots.setdefault(lid, copy.deepcopy(lots[lid]))
+        vin = str(w_lot["vin"]).upper()
+        line = str(w_lot.get("line") or "")
+        w_veh = working_vehicles.setdefault(vin, copy.deepcopy(vehicles[vin])) if vin in vehicles else None
 
         # Permanent vehicle passport updates via single core gatekeeper (validated + provenance tracked!)
         p_upd = item.get("vehicle_passport_updates") or {}
-        if vobj is not None and p_upd:
+        if w_veh is not None and p_upd:
             v_facts: dict[str, Any] = {}
             for pk in ("trim", "manufacture_year", "manufacture_date_raw", "confirmed_packages", "window_sticker_source"):
                 if p_upd.get(pk) is not None:
@@ -1284,7 +1287,7 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
                     field_sources["manufacture_year"] = mfg_src
                     field_sources["manufacture_date_raw"] = mfg_src
                 vres = reg.apply_vehicle_facts(
-                    vobj,
+                    w_veh,
                     facts=v_facts,
                     source=base_src,
                     actor="scoring",
@@ -1297,37 +1300,59 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
                     field_sources=field_sources,
                 )
                 if vres["changed"]:
-                    updated_vehicles.append(vin)
+                    updated_vehicles_set.add(vin)
 
         # Granularly update ONLY stored axis blocks (`repair` / `value`); `desire` is a pure derived projection
         lot_mutated = False
         if "repair" in axes and item.get("repair") is not None:
             r_blk = dict(item["repair"])
             r_blk["evaluated_at"] = scored_at
-            lot["repair"] = r_blk
+            w_lot["repair"] = r_blk
             lot_mutated = True
         if "value" in axes and item.get("value") is not None:
             v_blk = dict(item["value"])
             v_blk["evaluated_at"] = scored_at
-            lot["value"] = v_blk
+            w_lot["value"] = v_blk
             lot_mutated = True
 
-        if lot_mutated or vin in updated_vehicles:
-            reg.save_lot_card(repo_root, lot, vobj, sibling_lots=lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
-            updated_lots.append(lid)
+        if lot_mutated:
+            mutated_lids.add(str(lid))
 
-    # Sync vehicle backlinks, re-render sibling lots for updated vehicles, & regenerate BOARD.md
-    affected_vins = {lots[lid]["vin"] for lid in updated_lots} | set(updated_vehicles)
+    # Phase 2: All items passed validation — commit working copies (preserving `_notes`) to disk
+    for vin, v_copy in working_vehicles.items():
+        v_copy["_notes"] = vehicles[vin].get("_notes")
+        vehicles[vin] = v_copy
+    for lid, l_copy in working_lots.items():
+        l_copy["_notes"] = lots[lid].get("_notes")
+        lots[lid] = l_copy
+
+    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lobj in lots.values():
+        lots_by_vin[str(lobj["vin"]).upper()].append(lobj)
+
+    updated_lots_set = set(mutated_lids) | {
+        lid for lid in report_lids_present if str(lots[lid]["vin"]).upper() in updated_vehicles_set
+    }
+
+    for lid in sorted(mutated_lids):
+        lot = lots[lid]
+        vin = str(lot["vin"]).upper()
+        if vin in updated_vehicles_set:
+            continue
+        reg.save_lot_card(repo_root, lot, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+
+    # Sync vehicle backlinks, re-render all lots (mutated + sibling) for updated vehicles, & regenerate BOARD.md
+    affected_vins = {str(lots[lid]["vin"]).upper() for lid in updated_lots_set} | updated_vehicles_set
     for vin in sorted(affected_vins):
         if vin in vehicles:
             reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
-            if vin in updated_vehicles:
+            if vin in updated_vehicles_set:
                 reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
 
     reg.write_board(repo_root, generated_at=scored_at, sync_vehicles=False)
     return {
-        "updated_lots": sorted(updated_lots),
-        "updated_vehicles": sorted(set(updated_vehicles)),
+        "updated_lots": sorted(updated_lots_set),
+        "updated_vehicles": sorted(updated_vehicles_set),
         "skipped": skipped,
     }
 
