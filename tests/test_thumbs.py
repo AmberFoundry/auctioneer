@@ -308,5 +308,82 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertTrue(thumbs._is_webp_bytes(out.read_bytes()))
 
 
+class TestGalleryParsing(unittest.TestCase):
+    def test_parse_vinscan_gallery_copart_preserves_vhrs_dedupes_and_filters_other_vin(self) -> None:
+        html_doc = """<!doctype html><html><head>
+        <meta name="description" content="2021 VW Tiguan, VIN 3VV2B7AX9MM026947: Copart ლოტი 79184546">
+        <meta property="og:image" content="https://vinscan.ge/api/img/2021-vw-tiguan-3vv2b7ax9mm026947-1.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Fids%2F1226%2Faaa_hrs.jpg&amp;w=1200">
+        </head><body>
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax9mm026947-1.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Fids%2F1226%2Faaa_hrs.jpg&amp;w=264">
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax9mm026947-13.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Fids%2F1226%2Fsticker_vhrs.jpg&amp;w=264">
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax9mm026947-2.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Fids%2F1226%2Fbbb_hrs.jpg&amp;w=264">
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax1mm999999-1.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Fids%2F1226%2Fsimilar_hrs.jpg&amp;w=264">
+        </body></html>"""
+        res = thumbs.parse_vinscan_gallery_html(
+            html_doc,
+            expected_vin="3VV2B7AX9MM026947",
+            expected_lot_id="1-79184546",
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual([p["index"] for p in res["photos"]], [1, 2, 13])
+        self.assertEqual(res["photos"][0]["urls"][0], "https://cs.copart.com/v1/ids/1226/aaa_hrs.jpg")
+        self.assertEqual(res["photos"][0]["urls"][1], "https://cs.copart.com/v1/ids/1226/aaa_ful.jpg")
+        self.assertIn("w=1200", res["photos"][0]["urls"][2])
+        # Door sticker _vhrs.jpg is preserved untouched (not downgraded to _ful.jpg)
+        self.assertEqual(res["photos"][2]["urls"][0], "https://cs.copart.com/v1/ids/1226/sticker_vhrs.jpg")
+
+    def test_parse_vinscan_gallery_iaai_derives_highres_and_rejects_relist_mismatch(self) -> None:
+        html_doc = """<!doctype html><html><head>
+        <meta name="description" content="2021 VW Tiguan, VIN 3VV2B7AX8MM084760: IAAI ლოტი 46698917">
+        </head><body>
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax8mm084760-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D47199498~I1&amp;w=264">
+        <img src="/api/img/2021-vw-tiguan-3vv2b7ax8mm084760-14.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D47199498~I116&amp;w=264">
+        </body></html>"""
+        ok = thumbs.parse_vinscan_gallery_html(
+            html_doc,
+            expected_vin="3VV2B7AX8MM084760",
+            expected_lot_id="0-46698917",
+        )
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual(len(ok["photos"]), 2)
+        self.assertIn("width=1600", ok["photos"][1]["urls"][0])
+        self.assertIn("47199498~I116", ok["photos"][1]["urls"][0])
+
+        mismatch = thumbs.parse_vinscan_gallery_html(
+            html_doc,
+            expected_vin="3VV2B7AX8MM084760",
+            expected_lot_id="0-99999999",
+        )
+        self.assertEqual(mismatch["status"], "lot_mismatch")
+        self.assertEqual(mismatch["photos"], [])
+
+    def test_parse_bid_rider_gallery_orders_carstat_and_rejects_mismatch(self) -> None:
+        html_doc = """<!doctype html><html><body>
+        <img src="https://i1.carstat.dev/iaai/vw/tiguan/2021/46698917/3VV2B7AX8MM084760-3-ccc.webp">
+        <img src="https://i1.carstat.dev/iaai/vw/tiguan/2021/46698917/3VV2B7AX8MM084760-1-aaa.webp">
+        <img src="https://i1.carstat.dev/iaai/vw/tiguan/2021/46698917/3VV2B7AX8MM084760-2-bbb.webp">
+        </body></html>"""
+        ok = thumbs.parse_bid_rider_gallery_html(
+            html_doc,
+            expected_vin="3VV2B7AX8MM084760",
+            expected_lot_id="0-46698917",
+        )
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual([p["index"] for p in ok["photos"]], [1, 2, 3])
+
+        mismatch = thumbs.parse_bid_rider_gallery_html(
+            html_doc,
+            expected_vin="3VV2B7AX8MM084760",
+            expected_lot_id="0-11111111",
+        )
+        self.assertEqual(mismatch["status"], "lot_mismatch")
+
+    def test_detect_image_ext(self) -> None:
+        self.assertEqual(thumbs.detect_image_ext(b"\xff\xd8\xff\xe0" + b"\x00" * 16), ".jpg")
+        self.assertEqual(thumbs.detect_image_ext(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16), ".png")
+        self.assertEqual(thumbs.detect_image_ext(TINY_WEBP_BYTES), ".webp")
+        self.assertIsNone(thumbs.detect_image_ext(b"<!doctype html><html>error</html>"))
+
+
 if __name__ == "__main__":
     unittest.main()

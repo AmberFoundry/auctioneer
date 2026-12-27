@@ -78,13 +78,16 @@ _DESC_LOT_RE = re.compile(
 )
 _GENERIC_SKELETON_RE = re.compile(r"უფასო VIN შემოწმება:\s*Copart და IAAI", re.I)
 _COPART_IMG_RE = re.compile(r"^(https://cs\.copart\.com/.+?)_(hrs|ful|thb)\.jpg(\?.*)?$", re.I)
+_COPART_GALLERY_IMG_RE = re.compile(r"^(https://cs\.copart\.com/.+?)_(vhrs|hrs|ful|thb)\.jpg(\?.*)?$", re.I)
 _COPART_ANY_IMG_RE = re.compile(r"https://cs\.copart\.com/[^\"'\s<>]+_(?:hrs|ful|thb)\.jpg(?:\?[^\"'\s<>]*)?", re.I)
+_COPART_ANY_GALLERY_IMG_RE = re.compile(r"https://cs\.copart\.com/[^\"'\s<>]+_(?:vhrs|hrs|ful|thb)\.jpg(?:\?[^\"'\s<>]*)?", re.I)
 _IAAI_ANY_IMG_RE = re.compile(r"https://vis\.iaai\.com/[^\"'\s<>]+", re.I)
 _CARSTAT_IMG_RE = re.compile(
     r"https://[a-z0-9.-]*carstat\.dev/(copart|iaai)/[^\"'\s<>]+?/([0-9]{6,10})/([A-HJ-NPR-Z0-9]{17})-(\d+)[^\"'\s<>]*\.(?:webp|jpg|jpeg)",
     re.I,
 )
 _API_IMG_RE = re.compile(r'(?:https://vinscan\.ge)?(/api/img/[^"\'\s<>]+)', re.I)
+_VINSCAN_INDEX_RE = re.compile(r"-(\d+)\.(?:webp|jpg|jpeg|png)$", re.I)
 _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.S)
 
 HtmlFetcherFn = Callable[[str], tuple[int, str]]
@@ -94,6 +97,21 @@ BytesFetcherFn = Callable[[str], bytes]
 
 def _is_webp_bytes(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+def detect_image_ext(data: bytes) -> str | None:
+    """Detect raster image file extension from magic bytes, rejecting HTML/error payloads."""
+    if not data or len(data) < 12:
+        return None
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if _is_webp_bytes(data):
+        return ".webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +385,270 @@ def parse_bid_rider_html(
         "thumb_fallback_url": None,
         "download_url": None,
         "reason": "No matching photo found on Bid Rider page",
+    }
+
+
+def _derive_upstream_gallery_urls(
+    vinscan_proxy_url: str,
+    *,
+    iaai_width: int = 1600,
+    iaai_height: int = 1200,
+) -> list[str]:
+    """Derive ordered high-resolution upstream photo URLs from a VinScan /api/img proxy URL."""
+    parsed = urllib.parse.urlparse(vinscan_proxy_url)
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+    src_list = qs.get("src")
+    if not src_list:
+        return []
+    src = src_list[0].strip()
+    sp = urllib.parse.urlparse(src)
+    host = (sp.hostname or "").lower()
+
+    if host == "vis.iaai.com":
+        sqs = urllib.parse.parse_qs(sp.query, keep_blank_values=False)
+        img_key = (sqs.get("imageKey") or sqs.get("imageKeys") or [None])[0]
+        if img_key:
+            q = urllib.parse.urlencode({
+                "imageKeys": img_key,
+                "width": str(int(iaai_width)),
+                "height": str(int(iaai_height)),
+            })
+            return [f"https://vis.iaai.com/resizer?{q}"]
+        return []
+
+    if host == "cs.copart.com":
+        m = _COPART_GALLERY_IMG_RE.match(src)
+        if m:
+            prefix, variant, suffix = m.group(1), m.group(2).lower(), m.group(3) or ""
+            if variant == "vhrs":
+                return [f"{prefix}_vhrs.jpg{suffix}"]
+            return [f"{prefix}_hrs.jpg{suffix}", f"{prefix}_ful.jpg{suffix}"]
+        if sp.scheme == "https" and sp.path:
+            return [src]
+        return []
+
+    return []
+
+
+def parse_vinscan_gallery_html(
+    html_text: str,
+    *,
+    expected_vin: str | None = None,
+    expected_lot_id: str | None = None,
+    iaai_width: int = 1600,
+    iaai_height: int = 1200,
+    proxy_width: int = 1200,
+) -> dict[str, Any]:
+    """Parse VinScan.ge SSR HTML and extract the full ordered high-res photo gallery for a lot."""
+    vin_u = expected_vin.strip().upper() if expected_vin else None
+    vin_low = vin_u.lower() if vin_u else ""
+    desc = _extract_meta_content(html_text, attr_name="name", attr_value="description")
+    page_lot_id = _extract_page_lot_id(html_text, desc)
+
+    if expected_lot_id and page_lot_id and page_lot_id != expected_lot_id:
+        return {
+            "status": "lot_mismatch",
+            "found_lot_id": page_lot_id,
+            "photos": [],
+            "source": "vinscan",
+            "reason": f"VinScan page shows lot {page_lot_id}, expected {expected_lot_id}",
+        }
+
+    raw_candidates: list[str] = []
+    og_img = _extract_meta_content(html_text, attr_name="property", attr_value="og:image")
+    if og_img and "/api/img/" in og_img:
+        raw_candidates.append(og_img)
+    raw_candidates.extend(_API_IMG_RE.findall(html_text))
+
+    seen_src: dict[str, tuple[int, int, str]] = {}
+    order = 0
+    for raw_u in raw_candidates:
+        norm = _normalize_vinscan_proxy_url(raw_u, width=proxy_width)
+        if not norm:
+            continue
+        if vin_low and vin_low not in norm.lower():
+            continue
+        parsed = urllib.parse.urlparse(norm)
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        src = (qs.get("src") or [""])[0].strip()
+        if not src or src in seen_src:
+            continue
+        idx_m = _VINSCAN_INDEX_RE.search(parsed.path)
+        photo_idx = int(idx_m.group(1)) if idx_m else 10**6 + order
+        seen_src[src] = (photo_idx, order, norm)
+        order += 1
+
+    if not seen_src:
+        is_skeleton = bool(desc and _GENERIC_SKELETON_RE.search(desc))
+        return {
+            "status": "skeleton_or_rate_limited" if is_skeleton else "not_found",
+            "found_lot_id": page_lot_id,
+            "photos": [],
+            "source": "vinscan",
+            "reason": (
+                "VinScan.ge returned generic SSR skeleton (rate-limited or not SSR-hydrated)"
+                if is_skeleton
+                else "No matching vehicle gallery photos found on VinScan.ge page"
+            ),
+        }
+
+    if expected_lot_id and not page_lot_id:
+        raw_num = expected_lot_id.split("-", 1)[1] if "-" in expected_lot_id else expected_lot_id
+        if raw_num not in html_text:
+            return {
+                "status": "lot_unconfirmed",
+                "found_lot_id": None,
+                "photos": [],
+                "source": "vinscan",
+                "reason": f"Could not confirm lot_id {expected_lot_id} on VinScan.ge page",
+            }
+
+    ordered = sorted(seen_src.values(), key=lambda x: (x[0], x[1]))
+    photos: list[dict[str, Any]] = []
+    for pos, (photo_idx, _ord, proxy_url) in enumerate(ordered, 1):
+        upstream_urls = _derive_upstream_gallery_urls(
+            proxy_url,
+            iaai_width=iaai_width,
+            iaai_height=iaai_height,
+        )
+        urls: list[str] = []
+        for u in (*upstream_urls, proxy_url):
+            if u and u not in urls:
+                urls.append(u)
+        photos.append({
+            "index": photo_idx if photo_idx < 10**6 else pos,
+            "urls": urls,
+            "source": "vinscan",
+        })
+
+    return {
+        "status": "ok",
+        "found_lot_id": page_lot_id or expected_lot_id,
+        "photos": photos,
+        "source": "vinscan",
+    }
+
+
+def parse_bid_rider_gallery_html(
+    html_text: str,
+    *,
+    expected_vin: str | None = None,
+    expected_lot_id: str | None = None,
+    iaai_width: int = 1600,
+    iaai_height: int = 1200,
+) -> dict[str, Any]:
+    """Parse Bid Rider (`bid-rider.com/en/vin/<VIN>`) SSR HTML for all verified gallery photos."""
+    vin_u = expected_vin.strip().upper() if expected_vin else None
+    raw_num = expected_lot_id.split("-", 1)[1] if (expected_lot_id and "-" in expected_lot_id) else expected_lot_id
+
+    found_lot_ids: set[str] = set()
+    carstat_by_idx: dict[tuple[int, str], str] = {}
+    for m in _CARSTAT_IMG_RE.finditer(html_text):
+        auc = m.group(1).lower()
+        lot_num = m.group(2)
+        m_vin = m.group(3).upper()
+        photo_idx = int(m.group(4))
+        cand_lid = ("0-" if auc == "iaai" else "1-") + lot_num
+        if vin_u and m_vin != vin_u:
+            continue
+        found_lot_ids.add(cand_lid)
+        if expected_lot_id and cand_lid != expected_lot_id:
+            continue
+        url = html.unescape(m.group(0))
+        carstat_by_idx[(photo_idx, url)] = url
+
+    if expected_lot_id:
+        if found_lot_ids and expected_lot_id not in found_lot_ids:
+            return {
+                "status": "lot_mismatch",
+                "found_lot_id": sorted(found_lot_ids)[0],
+                "photos": [],
+                "source": "bid_rider",
+                "reason": f"Bid Rider shows lot {sorted(found_lot_ids)[0]}, expected {expected_lot_id}",
+            }
+        if not found_lot_ids and raw_num and raw_num not in html_text:
+            return {
+                "status": "not_found",
+                "found_lot_id": None,
+                "photos": [],
+                "source": "bid_rider",
+                "reason": f"Lot {expected_lot_id} not confirmed on Bid Rider page",
+            }
+
+    upstream_photos: list[dict[str, Any]] = []
+    if not expected_lot_id or expected_lot_id.startswith("1-"):
+        seen_copart: set[str] = set()
+        for raw_c in _COPART_ANY_GALLERY_IMG_RE.findall(html_text):
+            cleaned = html.unescape(raw_c)
+            m = _COPART_GALLERY_IMG_RE.match(cleaned)
+            if not m:
+                continue
+            prefix, variant, suffix = m.group(1), m.group(2).lower(), m.group(3) or ""
+            key = f"{prefix}:{variant == 'vhrs'}"
+            if key in seen_copart:
+                continue
+            seen_copart.add(key)
+            urls = [f"{prefix}_vhrs.jpg{suffix}"] if variant == "vhrs" else [f"{prefix}_hrs.jpg{suffix}", f"{prefix}_ful.jpg{suffix}"]
+            upstream_photos.append({
+                "index": len(upstream_photos) + 1,
+                "urls": urls,
+                "source": "bid_rider_upstream",
+            })
+    if not upstream_photos and (not expected_lot_id or expected_lot_id.startswith("0-")):
+        seen_iaai: set[str] = set()
+        for raw_i in _IAAI_ANY_IMG_RE.findall(html_text):
+            cleaned = html.unescape(raw_i)
+            sp = urllib.parse.urlparse(cleaned)
+            sqs = urllib.parse.parse_qs(sp.query, keep_blank_values=False)
+            key = (sqs.get("imageKey") or sqs.get("imageKeys") or [None])[0]
+            if not key or key in seen_iaai:
+                continue
+            seen_iaai.add(key)
+            q = urllib.parse.urlencode({
+                "imageKeys": key,
+                "width": str(int(iaai_width)),
+                "height": str(int(iaai_height)),
+            })
+            upstream_photos.append({
+                "index": len(upstream_photos) + 1,
+                "urls": [f"https://vis.iaai.com/resizer?{q}"],
+                "source": "bid_rider_upstream",
+            })
+
+    carstat_photos: list[dict[str, Any]] = []
+    seen_carstat_idx: set[int] = set()
+    for (pidx, _u), url in sorted(carstat_by_idx.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        if pidx in seen_carstat_idx:
+            continue
+        seen_carstat_idx.add(pidx)
+        carstat_photos.append({
+            "index": pidx,
+            "urls": [url],
+            "source": "bid_rider_carstat",
+        })
+
+    # Prefer carstat when it carries at least as many unique photos because URLs bind (lot_id, VIN, index)
+    if carstat_photos and len(carstat_photos) >= len(upstream_photos):
+        return {
+            "status": "ok",
+            "found_lot_id": expected_lot_id or (sorted(found_lot_ids)[0] if found_lot_ids else None),
+            "photos": carstat_photos,
+            "source": "bid_rider",
+        }
+    if upstream_photos:
+        return {
+            "status": "ok",
+            "found_lot_id": expected_lot_id or (sorted(found_lot_ids)[0] if found_lot_ids else None),
+            "photos": upstream_photos,
+            "source": "bid_rider",
+        }
+
+    return {
+        "status": "not_found",
+        "found_lot_id": None,
+        "photos": [],
+        "source": "bid_rider",
+        "reason": "No matching gallery photos found on Bid Rider page",
     }
 
 

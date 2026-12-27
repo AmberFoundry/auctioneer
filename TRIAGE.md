@@ -26,10 +26,12 @@
 ## Модель и Effort (Antigravity / Gemini)
 
 - **Точка входа и рабочая модель координатора:** **`Gemini Helium (Medium)`** (в селекторе Antigravity App или `agy --model gemini-helium-medium "Выполни паспортный триаж по TRIAGE.md"`).
-- **Браузерный субагент (`invoke_subagent(TypeName="browser")`):** всегда **`Model: "flash"`** (открывает галереи фото на `bid.cars` / `vinscan.ge` и считывает табличку проёма двери).
-- **Эскалация на `Gemini Neon` не требуется:** в отличие от [MONITOR.md](MONITOR.md), `TRIAGE.md` не парсит длинную DOM-таблицу выдачи — очередь и подсказки выдаёт детерминированный `tools/triage.py plan`, а валидацию и запись делает `tools/triage.py apply`. Уровень `Medium` нужен координатору для перекрёстной сверки отчёта `browser`-субагента (`tire_size` ↔ `confirmed_trim` ↔ визуальные признаки) и просмотра скриншота через `read_file` при спорном/обрезанном шильдике.
-- **Автоматический запуск из фоновой автоматизации (`auctioneer-triage`):** если стартовая сессия автоматизации запущена на дефолтной модели `agentapi`, координатор после Шага 1 (`triage.py plan` с `total_targets > 0`) делегирует Шаги 2–3 воркеру `invoke_subagent(TypeName="self", Model="Gemini Helium (Medium)", Role="Passport Triage Runner")` с запретом повторять делегирование и требованием оставлять `browser` на `Model: "flash"`.
+- **Основной способ получения фото (без браузера — обязательно для фоновой автоматизации):** команда [`tools/triage.py fetch-photos`](tools/triage.py) по чистому HTTP без браузера, Cloudflare и Hub window скачивает полные галереи высокого разрешения из SSR `vinscan.ge/vin/<VIN>` (с фолбэком на `bid-rider.com/en/vin/<VIN>`, сохраняя Copart `_vhrs.jpg`/`_hrs.jpg` и IAAI `1600×1200` и проверяя совпадение `lot_id`/`VIN` против ре-листов) в `scratch/`-директорию. Воркер `Gemini Helium (Medium)` осматривает скачанные фото напрямую через `read_file` (`MediaResolution="high"` для шильдика двери).
+- **Интерактивный fallback (`invoke_subagent(TypeName="browser")`, `Model: "flash"`):** используется **только** в интерактивном запуске (открытая беседа в Hub window), если `fetch-photos` вернул `no_photos` / `lot_mismatch` / `download_failed` по конкретному лоту и нужно открыть галерею на `bid.cars`. В фоновом расписании `auctioneer-triage` (`agentapi new-conversation`) встроенный `webview_browser` недоступен (нет Hub window), поэтому `browser` не вызывается — такие лоты помечаются в отчёте для ручного осмотра.
+- **Эскалация на `Gemini Neon` не требуется:** в отличие от [MONITOR.md](MONITOR.md), `TRIAGE.md` не парсит длинную DOM-таблицу выдачи — очередь и подсказки выдаёт детерминированный `tools/triage.py plan`, скачивание фото делает `tools/triage.py fetch-photos`, а валидацию и запись — `tools/triage.py apply`. Уровень `Medium` нужен воркеру для точного чтения шильдика двери (`MFD BY ... MM/YY`, размер шин) и перекрёстной сверки `tire_size` ↔ `confirmed_trim` ↔ визуальных признаков.
+- **Автоматический запуск из фоновой автоматизации (`auctioneer-triage`):** если стартовая сессия автоматизации запущена на дефолтной модели `agentapi`, координатор после Шага 1 (`triage.py plan` с `total_targets > 0`) делегирует Шаги 2–3 воркеру `invoke_subagent(TypeName="self", Model="Gemini Helium (Medium)", Role="Passport Triage Runner")` с запретом повторять делегирование и строгим использованием `fetch-photos` + `read_file` (без вызова `browser`).
 - **Если шильдик отсутствует или нечитаем:** не угадывать и не эскалировать модель — оставлять `null` / `unknown` (до появления новых фото или разбора в [REPAIR.md](REPAIR.md)).
+- **Заголовок итогового отчёта:** `Паспортный триаж · Gemini Helium (Medium) · SSR fetch-photos` (или `+ browser: flash`, если в интерактивном запуске использовался браузерный fallback).
 
 ---
 
@@ -49,9 +51,21 @@ python3 tools/triage.py plan [--search vw-tiguan-2021-2021] [--trim-only] [--out
 
 Если `total_targets == 0` — этап пропускается.
 
-### Шаг 2. Визуальная проверка по фото и шильдику двери
+### Шаг 2. Загрузка галерей и визуальная проверка по фото и шильдику двери
 
-Открыть `url` каждого лота из `targets[]` в браузере (если `bid.cars` недоступен, проверить фото на IAAI/Copart/VinScan/FinalBid) и определить:
+1. **Безбраузерная загрузка фото (основной путь, работает в фоне без Hub window и Cloudflare):**
+   ```bash
+   python3 tools/triage.py fetch-photos \
+     --plan /tmp/triage_plan.json \
+     --out-dir /tmp/triage_photos \
+     --out /tmp/triage_photos_manifest.json
+   ```
+   *(На Windows сохранять в `scratch/triage_run/photos` внутри Artifact Directory Path текущей беседы, никогда не в репозиторий.)*
+   Команда скачивает галереи всех целевых лотов (до 20 фото на лот) из SSR `vinscan.ge` / `bid-rider.com` в высоком разрешении (включая `_vhrs.jpg` и IAAI `1600×1200`) и выводит JSON-манифест со списком локальных файлов `files[]`.
+2. **Осмотр фото:** для каждого лота со `status: "ok"` открыть скачанные фото через `read_file` (`medium` для выбора ракурсов, `high` для крупного кадра шильдика проёма двери). Если по лоту `fetch-photos` вернул `no_photos` / `lot_mismatch` / `download_failed`:
+   - в **интерактивном запуске** (открытая беседа в Hub window) открыть `url` лота на `bid.cars` через `browser` (`flash`);
+   - в **фоновом запуске** (`auctioneer-triage`) не вызывать `browser`, оставить лот без записи и отметить в итоговом отчёте для ручного осмотра.
+3. **Критерии определения фактов:**
 
 - **Для `vw-tiguan-2021-2021` (`pos4=2`, подробный чек-лист в [rules/vw-tiguan-2021-2021.md](rules/vw-tiguan-2021-2021.md) §3):**
   1. **Табличка шин (Tire and Loading Information, B-pillar):**

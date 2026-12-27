@@ -331,6 +331,70 @@ class TestPassportTriage(unittest.TestCase):
         self.assertEqual(lot_md_1, lot_md_2)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
+    def test_fetch_triage_photos_vinscan_fallback_bid_rider_and_missing(self) -> None:
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+        webp_bytes = b"RIFF\x1a\x00\x00\x00WEBPVP8L\x0e\x00\x00\x00" + b"\x00" * 12
+
+        vs_html_ok = """<!doctype html><html><head>
+        <meta name="description" content="2021 VW Tiguan, VIN 3VV2B7AX9MM033560: IAAI ლოტი 46302653">
+        </head><body>
+        <img src="/api/img/tiguan-3vv2b7ax9mm033560-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D100~I1&amp;w=264">
+        <img src="/api/img/tiguan-3vv2b7ax9mm033560-2.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D100~I2&amp;w=264">
+        </body></html>"""
+        br_html_ok = """<!doctype html><html><body>
+        <img src="https://i1.carstat.dev/copart/volkswagen/tiguan/2021/79503096/3VV2B7AX1MM110678-1-abc.webp">
+        <img src="https://i1.carstat.dev/copart/volkswagen/tiguan/2021/79503096/3VV2B7AX1MM110678-2-def.webp">
+        </body></html>"""
+
+        def fake_vs(vin: str) -> tuple[int, str]:
+            if vin == "3VV2B7AX9MM033560":
+                return (200, vs_html_ok)
+            return (404, "not found")
+
+        def fake_br(vin: str) -> tuple[int, str]:
+            if vin == "3VV2B7AX1MM110678":
+                return (200, br_html_ok)
+            return (404, "not found")
+
+        def fake_bytes(url: str) -> bytes:
+            # First IAAI upstream returns HTML soft-error -> must automatically fall back to vinscan /api/img!
+            if url.startswith("https://vis.iaai.com/") and "100~I1" in url:
+                return b"<html>blocked</html>"
+            if url.startswith("https://vinscan.ge/api/img") or "carstat.dev" in url:
+                return webp_bytes
+            return jpg_bytes
+
+        plan = triage.build_triage_plan(self.tmp)
+        photos_dir = self.tmp / "scratch_photos"
+        manifest = triage.fetch_triage_photos(
+            plan["targets"],
+            out_dir=photos_dir,
+            max_photos=10,
+            delay_sec=0.0,
+            vinscan_fetcher=fake_vs,
+            bid_rider_fetcher=fake_br,
+            bytes_fetcher=fake_bytes,
+        )
+        self.assertEqual(manifest["total_lots"], 3)
+        self.assertEqual(manifest["ok_count"], 2)
+        self.assertEqual(manifest["missing_count"], 1)
+
+        by_id = {x["lot_id"]: x for x in manifest["lots"]}
+        self.assertEqual(by_id["0-46302653"]["status"], "ok")
+        self.assertEqual(by_id["0-46302653"]["source"], "vinscan")
+        self.assertEqual(by_id["0-46302653"]["downloaded_count"], 2)
+        self.assertTrue(by_id["0-46302653"]["files"][0].endswith("01.webp"))
+        self.assertTrue(by_id["0-46302653"]["files"][1].endswith("02.jpg"))
+        for fp in by_id["0-46302653"]["files"]:
+            self.assertTrue(Path(fp).is_file())
+
+        self.assertEqual(by_id["1-79503096"]["status"], "ok")
+        self.assertEqual(by_id["1-79503096"]["source"], "bid_rider")
+        self.assertEqual(by_id["1-79503096"]["downloaded_count"], 2)
+
+        self.assertEqual(by_id["1-75455756"]["status"], "no_photos")
+        self.assertEqual(by_id["1-75455756"]["files"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

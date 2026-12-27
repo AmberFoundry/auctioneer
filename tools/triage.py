@@ -11,9 +11,10 @@ are automatically deactivated via `evaluate_lot_against_search()` into `hidden_o
 on `BOARD.md`, web UI (`data.json`), `HISTORY`, `SCORING`, and future `MONITOR` runs.
 
 Subcommands:
-  plan    List active lots requiring visual/sticker trim or manufacture_year verification.
-  apply   Validate and apply JSON/TSV triage observations to registry/vehicles/, recompute D,
-          rebuild BOARD.md, and optionally commit/push to main.
+  plan          List active lots requiring visual/sticker trim or manufacture_year verification.
+  fetch-photos  Download high-res SSR photo galleries (VinScan.ge / Bid Rider) without a browser.
+  apply         Validate and apply JSON/TSV triage observations to registry/vehicles/, recompute D,
+                rebuild BOARD.md, and optionally commit/push to main.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from mini_yaml import load_yaml_file  # noqa: E402
 import registry as reg  # noqa: E402
+import thumbs  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -463,6 +466,190 @@ def _git_commit_triage(repo_root: Path, report: dict[str, Any], *, push: bool) -
     return True
 
 
+def fetch_triage_photos(
+    targets: list[dict[str, Any]],
+    *,
+    out_dir: Path,
+    max_photos: int = 20,
+    timeout: float = thumbs.DEFAULT_TIMEOUT_SEC,
+    delay_sec: float = 0.2,
+    vinscan_fetcher: thumbs.HtmlFetcherFn | None = None,
+    bid_rider_fetcher: thumbs.HtmlFetcherFn | None = None,
+    bytes_fetcher: thumbs.BytesFetcherFn | None = None,
+) -> dict[str, Any]:
+    """Download high-res gallery photos for triage targets via VinScan.ge / Bid Rider SSR (no browser)."""
+    vs_fetch = vinscan_fetcher or (lambda v: thumbs.default_fetch_vinscan_html(v, timeout=timeout))
+    br_fetch = bid_rider_fetcher or (lambda v: thumbs.default_fetch_bid_rider_html(v, timeout=timeout))
+    img_fetch = bytes_fetcher or (lambda u: thumbs.default_fetch_bytes(u, timeout=timeout))
+
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    limit = max(1, int(max_photos))
+    results: list[dict[str, Any]] = []
+
+    for idx, t in enumerate(targets):
+        if idx > 0 and delay_sec > 0:
+            time.sleep(delay_sec)
+
+        lid = str(t["lot_id"]).strip()
+        vin = str(t["vin"]).strip().upper()
+        bidcars_url = t.get("url")
+
+        vs_parsed: dict[str, Any] = {"status": "not_found", "photos": [], "reason": None}
+        br_parsed: dict[str, Any] = {"status": "not_found", "photos": [], "reason": None}
+        chosen: dict[str, Any] | None = None
+
+        try:
+            http_code, html_text = vs_fetch(vin)
+            if http_code == 200:
+                vs_parsed = thumbs.parse_vinscan_gallery_html(
+                    html_text,
+                    expected_vin=vin,
+                    expected_lot_id=lid,
+                )
+            else:
+                vs_parsed = {
+                    "status": "not_found" if http_code == 404 else "http_error",
+                    "photos": [],
+                    "reason": f"VinScan.ge returned HTTP {http_code}",
+                }
+        except Exception as exc:
+            vs_parsed = {
+                "status": "network_error",
+                "photos": [],
+                "reason": f"VinScan.ge error: {type(exc).__name__}: {exc}",
+            }
+
+        if vs_parsed.get("status") == "ok" and vs_parsed.get("photos"):
+            chosen = vs_parsed
+        else:
+            try:
+                br_code, br_html = br_fetch(vin)
+                if br_code == 200:
+                    br_parsed = thumbs.parse_bid_rider_gallery_html(
+                        br_html,
+                        expected_vin=vin,
+                        expected_lot_id=lid,
+                    )
+                else:
+                    br_parsed = {
+                        "status": "not_found" if br_code == 404 else "http_error",
+                        "photos": [],
+                        "reason": f"Bid Rider returned HTTP {br_code}",
+                    }
+            except Exception as exc:
+                br_parsed = {
+                    "status": "network_error",
+                    "photos": [],
+                    "reason": f"Bid Rider error: {type(exc).__name__}: {exc}",
+                }
+
+            if br_parsed.get("status") == "ok" and br_parsed.get("photos"):
+                chosen = br_parsed
+
+        if chosen is None:
+            statuses = {vs_parsed.get("status"), br_parsed.get("status")}
+            status = "lot_mismatch" if "lot_mismatch" in statuses else "no_photos"
+            reasons = [r for r in (vs_parsed.get("reason"), br_parsed.get("reason")) if r]
+            results.append({
+                "lot_id": lid,
+                "vin": vin,
+                "status": status,
+                "source": None,
+                "found_photos": 0,
+                "downloaded_count": 0,
+                "files": [],
+                "bidcars_url": bidcars_url,
+                "reason": "; ".join(reasons) or "No gallery photos found in VinScan.ge or Bid Rider SSR",
+            })
+            continue
+
+        photos = list(chosen.get("photos") or [])[:limit]
+        lot_dir = out_dir / lid
+        lot_dir.mkdir(parents=True, exist_ok=True)
+        for stale in lot_dir.glob("*"):
+            if stale.is_file() and re.match(r"^\d{2,3}\.(?:jpg|jpeg|png|webp|gif)$", stale.name, re.I):
+                stale.unlink()
+
+        saved_files: list[str] = []
+        failed_count = 0
+        for p_entry in photos:
+            saved = False
+            for cand_url in p_entry.get("urls") or []:
+                try:
+                    raw_bytes = img_fetch(cand_url)
+                except Exception:
+                    continue
+                ext = thumbs.detect_image_ext(raw_bytes)
+                if not ext:
+                    continue
+                fpath = lot_dir / f"{len(saved_files) + 1:02d}{ext}"
+                fpath.write_bytes(raw_bytes)
+                saved_files.append(str(fpath))
+                saved = True
+                break
+            if not saved:
+                failed_count += 1
+
+        results.append({
+            "lot_id": lid,
+            "vin": vin,
+            "status": "ok" if saved_files else "download_failed",
+            "source": chosen.get("source"),
+            "found_photos": len(chosen.get("photos") or []),
+            "downloaded_count": len(saved_files),
+            "failed_downloads": failed_count,
+            "files": saved_files,
+            "bidcars_url": bidcars_url,
+            "reason": None if saved_files else "All candidate photo downloads failed",
+        })
+
+    ok_count = sum(1 for r in results if r["status"] == "ok")
+    return {
+        "schema_version": 1,
+        "generated_at": reg.utc_now_iso(),
+        "out_dir": str(out_dir),
+        "total_lots": len(results),
+        "ok_count": ok_count,
+        "missing_count": len(results) - ok_count,
+        "lots": results,
+    }
+
+
+def _resolve_fetch_targets(repo_root: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
+    if args.plan:
+        plan_data = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        targets = plan_data.get("targets")
+        if not isinstance(targets, list):
+            raise ValueError(f"{args.plan}: expected JSON object with `targets` list")
+        return targets
+
+    lots_filter = _parse_list_arg(args.lots)
+    if lots_filter:
+        all_lots = reg.load_all_lots(repo_root)
+        targets: list[dict[str, Any]] = []
+        for lid in sorted(lots_filter):
+            lobj = all_lots.get(lid)
+            if lobj is None:
+                raise ValueError(f"Lot `{lid}` not found in registry/lots/")
+            targets.append({
+                "lot_id": lid,
+                "vin": str(lobj["vin"]).upper(),
+                "url": lobj.get("url"),
+            })
+        return targets
+
+    plan = build_triage_plan(
+        repo_root,
+        search_filter=args.search,
+        lots_filter=None,
+        decisions_filter=_parse_list_arg(args.decision),
+        trim_only=bool(args.trim_only),
+        allow_suspended=bool(args.allow_suspended),
+    )
+    return list(plan.get("targets") or [])
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     plan = build_triage_plan(
@@ -476,6 +663,25 @@ def cmd_plan(args: argparse.Namespace) -> int:
     payload = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         Path(args.out).write_text(payload, encoding="utf-8", newline="\n")
+    print(payload, end="")
+    return EXIT_OK
+
+
+def cmd_fetch_photos(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    targets = _resolve_fetch_targets(repo_root, args)
+    manifest = fetch_triage_photos(
+        targets,
+        out_dir=Path(args.out_dir),
+        max_photos=int(args.max_photos),
+        timeout=float(args.timeout),
+        delay_sec=float(args.delay),
+    )
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8", newline="\n")
     print(payload, end="")
     return EXIT_OK
 
@@ -515,6 +721,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_plan.add_argument("--allow-suspended", action="store_true", help="Include new lots from suspended searches")
     sp_plan.add_argument("--out", default=None, help="Optional output path for triage plan JSON")
     sp_plan.set_defaults(func=cmd_plan)
+
+    sp_fetch = sub.add_parser(
+        "fetch-photos",
+        help="Download high-res SSR gallery photos (VinScan.ge / Bid Rider) into a scratch directory without a browser.",
+    )
+    sp_fetch.add_argument("--plan", default=None, help="Path to triage_plan.json from `triage.py plan`")
+    sp_fetch.add_argument("--search", default=None, help="Filter by search id (used when --plan and --lots are omitted)")
+    sp_fetch.add_argument("--lots", default=None, help="Comma/space-separated lot_id(s) to fetch directly from registry")
+    sp_fetch.add_argument("--decision", default=None, help="Comma/space-separated decision filter (used when --plan/--lots omitted)")
+    sp_fetch.add_argument("--trim-only", action="store_true", help="Only fetch lots with unknown trim (used when --plan/--lots omitted)")
+    sp_fetch.add_argument("--allow-suspended", action="store_true", help="Include new lots from suspended searches")
+    sp_fetch.add_argument("--out-dir", required=True, help="Output directory for downloaded photos (use scratch/TEMP, never repo)")
+    sp_fetch.add_argument("--max-photos", type=int, default=20, help="Maximum photos to download per lot (default: 20)")
+    sp_fetch.add_argument("--timeout", type=float, default=thumbs.DEFAULT_TIMEOUT_SEC, help="HTTP timeout in seconds")
+    sp_fetch.add_argument("--delay", type=float, default=0.2, help="Polite delay between lots in seconds (default: 0.2)")
+    sp_fetch.add_argument("--out", default=None, help="Optional output path for photo manifest JSON")
+    sp_fetch.set_defaults(func=cmd_fetch_photos)
 
     sp_apply = sub.add_parser("apply", help="Apply JSON/TSV passport triage observations to registry/vehicles/ and rebuild BOARD.md.")
     sp_apply.add_argument("--obs", required=True, nargs="+", help="Path(s) to triage observations JSON or TSV")

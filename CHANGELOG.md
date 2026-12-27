@@ -21,6 +21,10 @@
 
 ## 2026-12-27 (UTC)
 
+- **Безбраузерный сбор фото для паспортного триажа (`tools/triage.py fetch-photos`) и фиксация ограничения Hub window в [`MONITOR.md`](MONITOR.md) / [`TRIAGE.md`](TRIAGE.md):**
+  - в [`tools/thumbs.py`](tools/thumbs.py) добавлены парсеры полных галерей высокого разрешения `parse_vinscan_gallery_html` и `parse_bid_rider_gallery_html` (с сохранением Copart `_vhrs.jpg`/`_hrs.jpg`, IAAI `1600×1200`, проверкой `lot_id`/`VIN` против ре-листов и валидацией magic-байтов `detect_image_ext`);
+  - в [`tools/triage.py`](tools/triage.py) добавлена подкоманда `fetch-photos` (`--plan` / `--lots` / `--search`, `--out-dir`, `--out`), позволяющая фоновой автоматизации `auctioneer-triage` скачивать галереи фото в `scratch/` и читать шильдики двери через `read_file` без `webview_browser` и без открытого Hub window; добавлены автотесты в [`tests/test_thumbs.py`](tests/test_thumbs.py) и [`tests/test_triage.py`](tests/test_triage.py);
+  - в [`MONITOR.md`](MONITOR.md) зафиксировано ограничение встроенного браузера Antigravity App (`webview_browser` требует открытого Hub window и не работает в фоновых `agentapi new-conversation`-расписаниях; ошибка `BROWSER_UNAVAILABLE` отделена от кода `3` Cloudflare), а в [`TRIAGE.md`](TRIAGE.md) безбраузерный поток `fetch-photos` + `read_file` закреплён как основной для фоновых запусков.
 - **Исправление парсинга пробега (`_parse_mileage_str`) и приоритета одометра в [`tools/monitor.py`](tools/monitor.py):**
   - `_parse_mileage_str` переведён на порядок разбора с приоритетом явных миль (`mi`/`miles` с разделителями тысяч `,`, пробел и NBSP `\u00a0`) над `k`, очисткой скобочных `(... km)` и защитой от принятия чистых километров (`74k km`, `73 674 km`) за мили;
   - в `load_raw_details_input` (TSV и JSON) при разборе поля `odometer` сохраняются и `odometer_mi`, и `mileage_k`, а в `evaluate_lots` закреплён явный приоритет `detail.odometer_mi` → `detail.mileage_k` → `item.odometer_mi` → `item.mileage_k`;
