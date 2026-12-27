@@ -222,7 +222,7 @@ def merge_auction_state(
     *,
     has_new_future_round: bool = False,
 ) -> str:
-    """Update auction_state from public signals without ever overwriting participant states in the same round."""
+    """Update auction_state from public signals without overwriting participant or terminal states."""
     cur = (current_state or "upcoming").strip().lower()
     inc = (incoming_public_state or "").strip().lower()
     dec = (decision or "new").strip().lower()
@@ -232,13 +232,21 @@ def merge_auction_state(
     if cur == "won":
         # Terminal victory confirmed by owner: public "sold" must NEVER downgrade it
         return "won"
+    if cur == "sold":
+        # Terminal confirmed sale: lagging public listings must NEVER downgrade it
+        return "sold"
     if cur in ("counteroffer", "refused") and dec == "bidding":
         # Only transition back to upcoming/live if a genuinely new future round has opened
         if has_new_future_round and inc in ("upcoming", "live"):
             return inc
         return cur
-    if cur == "sold" and inc == "disappeared":
-        return "sold"
+    if inc == "disappeared":
+        # Preserve confirmed not_sold for all lots and pending_result for tracked (watching/bidding) lots;
+        # new/rejected lots in pending_result transition to disappeared so ended unreviewed lots drop off BOARD "Новые".
+        if cur == "not_sold":
+            return cur
+        if cur == "pending_result" and dec in ("watching", "bidding"):
+            return cur
     return inc
 
 

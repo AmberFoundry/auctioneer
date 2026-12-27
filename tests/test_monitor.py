@@ -815,6 +815,157 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(by_id["1-83000004"]["secondary_damage"], "None")
         self.assertTrue(by_id["1-83000004"]["_meta"]["secondary_checked"])
 
+    def test_iso3779_year_fallback_sub1000_mileage_and_extended_timezones(self) -> None:
+        from datetime import datetime, timezone
+
+        # 1) ISO 3779 year fallback catches MY2020 ('L') and MY2025 ('S') even when `year` column is omitted from TSV
+        raw_yrs = self.tmp / "raw_yrs.tsv"
+        raw_yrs.write_text(
+            "# all=3 observed_at=2026-12-26T22:00:00Z\n"
+            "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-84000001\tWA1BAAFY5L2000101\t261HP\t25,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$9,000 - $12,000\t2026-12-28 14:30 GMT\t$500\t\tupcoming\n"
+            "1-84000002\tWA1BAAFY5S2000102\t261HP\t5,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$18,000 - $24,000\t2026-12-28 14:30 GMT\t$500\t\tupcoming\n"
+            "1-84000003\tWA1BAAFY5R2000103\t261HP\t500 Actual\tGeico\tyes\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$18,000 - $24,000\tDec 28, 2026 10:30 AM EST\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_yrs.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_yrs), "--out", str(build_out),
+            ]),
+            0,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["excluded_by_reason"].get("year_out_of_range:2020"), 1)
+        self.assertEqual(rep["excluded_by_reason"].get("year_out_of_range:2025"), 1)
+        self.assertEqual(rep["passed_count"], 1)
+        # 500 Actual -> 500 mi -> mileage_k = 1 (NOT 500k!), and 10:30 AM EST -> 15:30 GMT!
+        self.assertEqual(rep["passing"][0]["lot_id"], "1-84000003")
+        self.assertEqual(rep["passing"][0]["mileage_k"], 1)
+        self.assertEqual(rep["passing"][0]["auction_start_gmt"], "2026-12-28 15:30")
+
+        # 2) Extended timezone & AM/PM parsing
+        ref_dec = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 20:00 UTC+5:30", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 10:30 EST", ref_dt=ref_dec), "2026-12-28 15:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 2026 2:30 PM CDT", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 CET", ref_dt=ref_dec), "2026-12-23 15:00")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 12:30 PM EST", ref_dt=ref_dec), "2026-12-28 17:30")
+
+    def test_build_detail_layout_error_and_not_found_and_publish_summaries(self) -> None:
+        import contextlib
+        import io
+
+        # 1) Detail `layout_error` must abort `build` with EXIT_LAYOUT (4)
+        raw_p = self.tmp / "raw_det_err.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-26T22:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-85000001", "vin": "WA1CAAFY1R2000501", "year": 2024, "horsepower": 261,
+                "odometer_mi": 12000, "seller": "---", "seller_approved": None,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end", "status": "Run and Drive",
+            }],
+        }), encoding="utf-8")
+        det_layout = self.tmp / "det_layout.json"
+        det_layout.write_text(json.dumps({
+            "schema_version": 1, "observed_at": "2026-12-26T22:01:00Z",
+            "lots": [{"lot_id": "1-85000001", "status": "layout_error", "reason": "Vehicle information block missing"}],
+        }), encoding="utf-8")
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_layout)]),
+            monitor.EXIT_LAYOUT,
+        )
+
+        # 2) Detail `not_found` (404 in TSV) succeeds and records `details_not_found`
+        det_404 = self.tmp / "det_404.tsv"
+        det_404.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-85000001\tWA1CAAFY1R2000501\t\t\t\t\t\t\t\tnot_found\t\t\n",
+            encoding="utf-8",
+        )
+        rep_404 = self.tmp / "build_404.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_404), "--out", str(rep_404)]),
+            0,
+        )
+        self.assertEqual(json.loads(rep_404.read_text(encoding="utf-8"))["details_not_found"], ["1-85000001"])
+
+        # 3) Publish `new_lots_summary` (sorted by D desc) + `disappeared_summary` (Variant B + sold protection)
+        # Seed previous snapshot with:
+        #   - 0-46616776 (watching + pending_result -> absent from raw -> MUST stay pending_result!)
+        #   - 0-46473155 (new + pending_result -> absent from raw -> MUST become disappeared!)
+        #   - 1-70783406 (rejected -> change to new + not_sold -> absent from raw -> MUST stay not_sold!)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46616776", "--decision", "watching", "--auction-state", "pending_result"]), 0)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46473155", "--decision", "new", "--auction-state", "pending_result"]), 0)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "1-70783406", "--decision", "new", "--auction-state", "not_sold"]), 0)
+        prev_csv = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
+        prev_csv.write_text(
+            prev_csv.read_text(encoding="utf-8")
+            + "1-70783406,Copart,2024,Premium 45 TFSI,WA1GAAFY1R2000111,15,100,Geico,insurer,Salvage (MA),yes,Boston (MA),Front end,Run and Drive,12000,18000,2026-12-22 15:30,0,,https://bid.cars/en/lot/1-70783406\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        # Two new lots: Prestige 10k mi (high D) + Premium 65k mi (lower D), plus a 3rd sold lot still lingering in raw
+        raw_pub = self.tmp / "raw_pub.json"
+        raw_pub.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-26T23:00:00Z", "counter_after": 2,
+            "lots": [
+                {
+                    "lot_id": "1-86000001", "vin": "WA1GAAFY5R2000601", "year": 2024, "horsepower": 261,
+                    "mileage_k": 65, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 14:30", "current_bid_usd": 1000, "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-86000002", "vin": "WA1CAAFY5R2000602", "year": 2024, "horsepower": 261,
+                    "mileage_k": 10, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 2000, "sale_status": "upcoming",
+                },
+            ],
+        }), encoding="utf-8")
+        rep_pub = self.tmp / "build_pub.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_pub), "--out", str(rep_pub)]),
+            0,
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_pub), "--no-git", "--thumbs-mode", "off"])
+        self.assertEqual(rc, 0)
+        pub_out = json.loads(buf.getvalue())
+
+        # new_lots_summary sorted by D descending: 1-86000002 (Prestige 10k) MUST come before 1-86000001 (Premium 65k)!
+        nls = pub_out["new_lots_summary"]
+        self.assertEqual([x["lot_id"] for x in nls], ["1-86000002", "1-86000001"])
+        self.assertGreater(nls[0]["d_display"], nls[1]["d_display"])
+        self.assertEqual(nls[0]["thumb_status"], "skipped")
+
+        # disappeared_summary: watching first, Variant B applied accurately!
+        ds = pub_out["disappeared_summary"]
+        self.assertEqual(ds[0]["lot_id"], "0-46616776")
+        self.assertEqual(ds[0]["decision"], "watching")
+        self.assertEqual(ds[0]["new_auction_state"], "pending_result")  # preserved for watching!
+        self.assertTrue(ds[0]["absent_from_raw"])
+
+        ds_by_id = {x["lot_id"]: x for x in ds}
+        self.assertEqual(ds_by_id["0-46473155"]["new_auction_state"], "disappeared")  # new + pending_result -> disappeared!
+        self.assertEqual(ds_by_id["1-70783406"]["new_auction_state"], "not_sold")     # not_sold preserved!
+
+        # Verify on BOARD.md that 0-46473155 dropped out of "Новые" while 0-46616776 stayed in "В наблюдении"
+        board_txt = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
+        self.assertIn("0-46616776", board_txt)
+        self.assertNotIn("0-46473155", board_txt)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"
         if not js_test.exists() or not shutil.which("node"):

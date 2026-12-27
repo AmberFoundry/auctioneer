@@ -172,6 +172,19 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(reg.merge_auction_state("counteroffer", "pending_result", "bidding"), "counteroffer")
         # Public history update must NOT downgrade `won` to `sold`
         self.assertEqual(reg.merge_auction_state("won", "sold", "bidding"), "won")
+        # Terminal `sold` must NOT be downgraded by lagging public listings (`upcoming` / `pending_result` / `disappeared`)
+        self.assertEqual(reg.merge_auction_state("sold", "upcoming", "watching"), "sold")
+        self.assertEqual(reg.merge_auction_state("sold", "pending_result", "new"), "sold")
+        self.assertEqual(reg.merge_auction_state("sold", "disappeared", "new"), "sold")
+        # Confirmed `not_sold` is preserved on `disappeared`, but still transitions to `upcoming` if relisted
+        self.assertEqual(reg.merge_auction_state("not_sold", "disappeared", "new"), "not_sold")
+        self.assertEqual(reg.merge_auction_state("not_sold", "disappeared", "watching"), "not_sold")
+        self.assertEqual(reg.merge_auction_state("not_sold", "upcoming", "watching"), "upcoming")
+        # `pending_result` on `disappeared`: preserved for watching/bidding, moved to disappeared for new/rejected
+        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "watching"), "pending_result")
+        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "bidding"), "pending_result")
+        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "new"), "disappeared")
+        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "rejected"), "disappeared")
         # Refused -> upcoming allowed ONLY when genuinely new future round opens
         self.assertEqual(reg.merge_auction_state("refused", "not_sold", "bidding"), "refused")
         self.assertEqual(reg.merge_auction_state("refused", "upcoming", "bidding", has_new_future_round=True), "upcoming")

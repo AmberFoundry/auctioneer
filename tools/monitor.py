@@ -51,6 +51,17 @@ LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")
 
+# Standard ISO 3779 10th-char VIN model-year fallback (2010–2039 cycle; model_rules.year_codes takes priority)
+ISO3779_VIN_YEAR_CODES: dict[str, int] = {
+    "A": 2010, "B": 2011, "C": 2012, "D": 2013, "E": 2014,
+    "F": 2015, "G": 2016, "H": 2017, "J": 2018, "K": 2019,
+    "L": 2020, "M": 2021, "N": 2022, "P": 2023, "R": 2024,
+    "S": 2025, "T": 2026, "V": 2027, "W": 2028, "X": 2029,
+    "Y": 2030,
+    "1": 2031, "2": 2032, "3": 2033, "4": 2034, "5": 2035,
+    "6": 2036, "7": 2037, "8": 2038, "9": 2039,
+}
+
 LEGACY_CSV_COLUMNS = [
     "lot_id",
     "auction",
@@ -187,6 +198,8 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
 
     year_codes = {str(k).upper(): int(v) for k, v in (model_rules.get("year_codes") or {}).items()}
     year_from_vin = year_codes.get(vin_clean[9])
+    if year_from_vin is None:
+        year_from_vin = ISO3779_VIN_YEAR_CODES.get(vin_clean[9])
 
     positions = [int(p) for p in model_rules.get("vin_positions", [])]
     code = "".join(vin_clean[p - 1] for p in positions)
@@ -689,7 +702,7 @@ def _parse_mileage_str(val: Any) -> tuple[int | None, float | None, str | None]:
     nm = re.search(r"(\d[\d,]*)", s)
     if nm:
         num = int(nm.group(1).replace(",", ""))
-        if num >= 1000 or re.search(r"\bmi(?:les)?\b", s, re.I):
+        if num >= 1000 or re.search(r"\bmi(?:les)?\b", s, re.I) or odo_status is not None:
             return num, None, odo_status
         return None, float(num), odo_status
     return None, None, odo_status
@@ -715,12 +728,63 @@ _WEEKDAY_PREFIX_RE = re.compile(
     re.I,
 )
 _DMY_DATE_RE = re.compile(
-    r"^(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?$"
+    r"^(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?$",
+    re.I,
 )
 _MDY_DATE_RE = re.compile(
-    r"^([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?$"
+    r"^([A-Za-z]+)\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?$",
+    re.I,
+)
+_TZ_ABBR_OFFSETS_MIN: dict[str, int] = {
+    "GMT": 0, "UTC": 0, "Z": 0,
+    "EST": -5 * 60, "EDT": -4 * 60,
+    "CST": -6 * 60, "CDT": -5 * 60,
+    "MST": -7 * 60, "MDT": -6 * 60,
+    "PST": -8 * 60, "PDT": -7 * 60,
+    "AKST": -9 * 60, "AKDT": -8 * 60,
+    "HST": -10 * 60,
+    "CET": 1 * 60, "CEST": 2 * 60,
+    "EET": 2 * 60, "EEST": 3 * 60,
+    "GET": 4 * 60,
+}
+_TRAILING_GMT_TZ_RE = re.compile(
+    r"(?:^|\s)(?:GMT|UTC)(?:\s*([+-])(\d{1,2})(?::(\d{2}))?)?\s*$",
+    re.I,
+)
+_TRAILING_ABBR_TZ_RE = re.compile(
+    r"(?:^|\s)(EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|GET)\s*$",
+    re.I,
 )
 _CANONICAL_SALE_STATUSES = {"upcoming", "live", "sold", "on_approval", "ended", "archived", "unknown"}
+
+
+def _apply_ampm(hour: int, ampm: str | None) -> int:
+    if not ampm:
+        return hour
+    ap = ampm.upper()
+    if ap == "AM":
+        return 0 if hour == 12 else hour
+    if ap == "PM":
+        return hour if hour == 12 else hour + 12
+    return hour
+
+
+def _extract_trailing_tz_minutes(s: str) -> tuple[int, str] | None:
+    gm = _TRAILING_GMT_TZ_RE.search(s)
+    if gm:
+        sign = -1 if gm.group(1) == "-" else 1
+        hrs = int(gm.group(2)) if gm.group(2) else 0
+        mins = int(gm.group(3)) if gm.group(3) else 0
+        offset_min = sign * (hrs * 60 + mins)
+        cleaned = s[: gm.start()].strip().rstrip(",")
+        return offset_min, cleaned
+    am = _TRAILING_ABBR_TZ_RE.search(s)
+    if am:
+        abbr = am.group(1).upper()
+        offset_min = _TZ_ABBR_OFFSETS_MIN[abbr]
+        cleaned = s[: am.start()].strip().rstrip(",")
+        return offset_min, cleaned
+    return None
 
 
 def _parse_iso_ref_dt(raw_iso: Any) -> datetime | None:
@@ -737,26 +801,26 @@ def _resolve_omitted_year(
     day: int,
     hour: int,
     minute: int,
-    offset_hours: int,
+    offset_minutes: int,
     ref_dt: datetime | None,
 ) -> datetime | None:
     ref = ref_dt or datetime.now(timezone.utc)
     half_year_sec = 180 * 24 * 3600
     for yr in (ref.year, ref.year + 1, ref.year - 1):
         try:
-            dt = datetime(yr, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+            dt = datetime(yr, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_minutes)
         except ValueError:
             continue
         delta = (dt - ref).total_seconds()
         if yr == ref.year:
             if delta < -half_year_sec:
                 try:
-                    return datetime(ref.year + 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+                    return datetime(ref.year + 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_minutes)
                 except ValueError:
                     return dt
             if delta > half_year_sec:
                 try:
-                    return datetime(ref.year - 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset_hours)
+                    return datetime(ref.year - 1, month, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_minutes)
                 except ValueError:
                     return dt
             return dt
@@ -771,48 +835,63 @@ def normalize_auction_start_gmt(raw: Any, *, ref_dt: datetime | None = None) -> 
     if not s or s.upper() in ("TBD", "N/A", "-", "—"):
         return None
     m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?\s*(?:Z|(?:GMT|UTC)\s*([+-]\d{1,2})?)?$",
+        r"^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?(?:\s*(?:Z|(?:GMT|UTC)(?:\s*([+-])(\d{1,2})(?::(\d{2}))?)?|(EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|GET)))?$",
         s,
         re.I,
     )
     if m:
-        dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
-        if m.group(3):
-            dt = dt - timedelta(hours=int(m.group(3)))
+        hour = _apply_ampm(int(m.group(2)), m.group(4))
+        minute = int(m.group(3))
+        try:
+            dt = datetime.strptime(m.group(1), "%Y-%m-%d").replace(hour=hour, minute=minute, tzinfo=timezone.utc)
+        except ValueError:
+            return s
+        offset_min = 0
+        if m.group(6):
+            sign = -1 if m.group(5) == "-" else 1
+            offset_min = sign * (int(m.group(6)) * 60 + (int(m.group(7)) if m.group(7) else 0))
+        elif m.group(8):
+            offset_min = _TZ_ABBR_OFFSETS_MIN[m.group(8).upper()]
+        if offset_min:
+            dt = dt - timedelta(minutes=offset_min)
         return dt.strftime("%Y-%m-%d %H:%M")
-    gm = re.search(r"(?:GMT|UTC)\s*([+-]\d{1,2})?", s, re.I)
-    if gm:
-        offset = int(gm.group(1)) if gm.group(1) else 0
-        cleaned = re.sub(r"\s*(?:GMT|UTC)\s*[+-]?\d{0,2}\s*$", "", s, flags=re.I).strip().rstrip(",")
+
+    tz_extracted = _extract_trailing_tz_minutes(s)
+    if tz_extracted is not None:
+        offset_min, cleaned = tz_extracted
         cleaned = _WEEKDAY_PREFIX_RE.sub("", cleaned).strip()
         dm = _DMY_DATE_RE.match(cleaned)
         if dm:
             mon = _MONTH_MAP.get(dm.group(2).lower())
             if mon is not None:
-                day, hour, minute = int(dm.group(1)), int(dm.group(4)), int(dm.group(5))
+                day = int(dm.group(1))
+                hour = _apply_ampm(int(dm.group(4)), dm.group(6))
+                minute = int(dm.group(5))
                 if dm.group(3):
                     try:
-                        dt = datetime(int(dm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset)
+                        dt = datetime(int(dm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_min)
                         return dt.strftime("%Y-%m-%d %H:%M")
                     except ValueError:
                         pass
                 else:
-                    dt = _resolve_omitted_year(mon, day, hour, minute, offset, ref_dt)
+                    dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
                     if dt is not None:
                         return dt.strftime("%Y-%m-%d %H:%M")
         mm = _MDY_DATE_RE.match(cleaned)
         if mm:
             mon = _MONTH_MAP.get(mm.group(1).lower())
             if mon is not None:
-                day, hour, minute = int(mm.group(2)), int(mm.group(4)), int(mm.group(5))
+                day = int(mm.group(2))
+                hour = _apply_ampm(int(mm.group(4)), mm.group(6))
+                minute = int(mm.group(5))
                 if mm.group(3):
                     try:
-                        dt = datetime(int(mm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(hours=offset)
+                        dt = datetime(int(mm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_min)
                         return dt.strftime("%Y-%m-%d %H:%M")
                     except ValueError:
                         pass
                 else:
-                    dt = _resolve_omitted_year(mon, day, hour, minute, offset, ref_dt)
+                    dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
                     if dt is not None:
                         return dt.strftime("%Y-%m-%d %H:%M")
     return s
@@ -1663,15 +1742,36 @@ def cmd_build(args: argparse.Namespace) -> int:
         return code
 
     details_map: dict[str, dict[str, Any]] = {}
+    details_not_found: list[str] = []
     if args.details:
         det_raw = load_raw_details_input(Path(args.details))
+        layout_detail_errors: list[str] = []
         for entry in det_raw.get("lots") or []:
-            if entry.get("status") == "blocked":
+            st = entry.get("status")
+            lid = str(entry.get("lot_id") or "").strip()
+            if st == "blocked":
                 out = {"status": "blocked", "exit_code": EXIT_BLOCKED, "reason": entry.get("reason") or "Blocked on lot detail page"}
                 print(json.dumps(out, ensure_ascii=False, indent=2))
                 return EXIT_BLOCKED
-            if entry.get("lot_id"):
-                details_map[str(entry["lot_id"])] = entry
+            if st == "layout_error":
+                reason = entry.get("reason") or f"Failed to parse detail page for lot `{lid or '?'}`"
+                layout_detail_errors.append(f"{lid}: {reason}" if lid else reason)
+                continue
+            if st == "not_found":
+                if lid:
+                    details_not_found.append(lid)
+                continue
+            if lid:
+                details_map[lid] = entry
+        if layout_detail_errors:
+            out = {
+                "status": "layout_error",
+                "exit_code": EXIT_LAYOUT,
+                "reason": layout_detail_errors[0],
+                "layout_warnings": layout_detail_errors,
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return EXIT_LAYOUT
 
     reg_idx = load_registry_index(repo_root)
     vpic_mode = getattr(args, "vpic_mode", "auto")
@@ -1776,6 +1876,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         "passed_count": ev["passed_count"],
         "excluded_by_reason": ev["excluded_by_reason"],
         "cached_hits": ev["cached_hits"],
+        "details_not_found": sorted(set(details_not_found)),
         "unverified_sellers": ev["unverified_sellers"],
         "unknown_vin_codes": ev["unknown_vin_codes"],
         "vin_power_mismatches": ev["vin_power_mismatches"],
@@ -2003,16 +2104,48 @@ def cmd_publish(args: argparse.Namespace) -> int:
             d_res["computed_at"] = observed_at
             ldata["desire"] = d_res
 
-    # 3. Mark disappeared lots (preserving sold / won / counteroffer / refused, and ignoring lots still seen in raw listing)
+    # 3. Mark disappeared lots (preserving sold / won / not_sold / counteroffer / refused, and pending_result for watching/bidding)
     raw_seen_ids = set(report.get("raw_lot_ids") or [])
+    disappeared_summary: list[dict[str, Any]] = []
     for disp in (report.get("diff") or {}).get("disappeared_lots") or []:
         dlid = str(disp.get("lot_id") or "")
-        if dlid in lots and dlid not in raw_seen_ids:
-            dlot = lots[dlid]
-            new_st = reg.merge_auction_state(dlot.get("auction_state"), "disappeared", dlot.get("decision"))
-            if new_st != dlot.get("auction_state"):
-                dlot["auction_state"] = new_st
-                lots_marked_disappeared.append(dlid)
+        absent_from_raw = dlid not in raw_seen_ids
+        dlot = lots.get(dlid)
+        if dlot is not None:
+            old_st = dlot.get("auction_state")
+            dec = dlot.get("decision") or "new"
+            new_st = old_st
+            if absent_from_raw:
+                new_st = reg.merge_auction_state(old_st, "disappeared", dec)
+                if new_st != old_st:
+                    dlot["auction_state"] = new_st
+                    lots_marked_disappeared.append(dlid)
+            disappeared_summary.append({
+                "lot_id": dlid,
+                "vin": str(dlot.get("vin") or disp.get("vin") or ""),
+                "trim": disp.get("trim") or "",
+                "decision": dec,
+                "old_auction_state": old_st,
+                "new_auction_state": new_st,
+                "absent_from_raw": absent_from_raw,
+                "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
+                "last_bid_usd": disp.get("last_bid_usd") or "",
+            })
+        else:
+            disappeared_summary.append({
+                "lot_id": dlid,
+                "vin": disp.get("vin") or "",
+                "trim": disp.get("trim") or "",
+                "decision": None,
+                "old_auction_state": None,
+                "new_auction_state": None,
+                "absent_from_raw": absent_from_raw,
+                "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
+                "last_bid_usd": disp.get("last_bid_usd") or "",
+            })
+
+    _dec_order = {"bidding": 0, "watching": 1, "new": 2, "rejected": 3}
+    disappeared_summary.sort(key=lambda x: (_dec_order.get(str(x.get("decision")), 4), not x["absent_from_raw"], x["lot_id"]))
 
     # 3b. Resolve missing thumbnails for active passing lots (VinScan.ge primary + local WebP fallback)
     thumbs_mode = getattr(args, "thumbs_mode", "auto")
@@ -2068,6 +2201,42 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 else:
                     thumbs_missing.append(lid)
 
+    resolved_set = set(thumbs_resolved)
+    fallback_set = set(thumbs_fallback_local)
+    missing_set = set(thumbs_missing)
+    new_lot_objs = [lots[lid] for lid in lots_created if lid in lots]
+    new_lot_objs.sort(key=reg._d_sort_key)
+    new_lots_summary: list[dict[str, Any]] = []
+    for ldata in new_lot_objs:
+        lid = str(ldata["lot_id"])
+        vin = str(ldata["vin"])
+        veh = (vehicles.get(vin) or {}).get("vehicle") or {}
+        lst = ldata.get("listing") or {}
+        des = ldata.get("desire") or {}
+        if lid in resolved_set:
+            t_status = "resolved"
+        elif lid in fallback_set:
+            t_status = "fallback_local"
+        elif lid in missing_set:
+            t_status = "missing"
+        elif lst.get("thumb_url"):
+            t_status = "existing"
+        else:
+            t_status = "skipped"
+        new_lots_summary.append({
+            "lot_id": lid,
+            "vin": vin,
+            "year": veh.get("year"),
+            "trim": reg._trim_display(veh),
+            "mileage_k": lst.get("mileage_k"),
+            "d_display": des.get("d_display"),
+            "d_min": des.get("d_min"),
+            "d_max": des.get("d_max"),
+            "provisional": bool(des.get("provisional")) if des else None,
+            "thumb_status": t_status,
+            "url": ldata.get("url"),
+        })
+
     results: dict[str, Any] = {
         "search": search_id,
         "line": line,
@@ -2079,6 +2248,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
         "thumbs_resolved": sorted(thumbs_resolved),
         "thumbs_fallback_local": sorted(thumbs_fallback_local),
         "thumbs_missing": sorted(thumbs_missing),
+        "new_lots_summary": new_lots_summary,
+        "disappeared_summary": disappeared_summary,
         "committed": False,
     }
 

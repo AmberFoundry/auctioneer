@@ -19,6 +19,14 @@
 
 ---
 
+## 2026-12-27 (UTC)
+
+- **Исправление средних расхождений [`MONITOR.md`](MONITOR.md) и усиление [`tools/registry.py`](tools/registry.py) / [`tools/monitor.py`](tools/monitor.py):**
+  - **Защита `auction_state` в [`tools/registry.py`](tools/registry.py) (`merge_auction_state`):** финальный статус `sold` больше не откатывается отстающей выдачей `bid.cars` (`upcoming`/`pending_result`); при `disappeared` сохраняются `not_sold` (для всех лотов) и `pending_result` для отслеживаемых (`watching`/`bidding`), а `new`/`rejected` в `pending_result` переводятся в `disappeared`, чтобы отыгравшие лоты уходили из «Новых» на `BOARD.md`;
+  - **Нормализаторы Режима A (TSV) в [`tools/monitor.py`](tools/monitor.py):** добавлены стандартный фолбэк модельного года VIN по ISO 3779 (`decode_vin`, отсекает нецелевые годы даже без колонки `year`), распознавание пробега `< 1000 mi` при наличии статуса одометра (`500 Actual` → `500 mi`), поддержка `GMT±HH:MM`, аббревиатур TZ (`EST`/`EDT`/`CST`/`CDT`/`MST`/`MDT`/`PST`/`PDT`/`CET`/`CEST` и др.) и 12-часового формата `AM`/`PM` в `normalize_auction_start_gmt`;
+  - **Крайние случаи Шагов 2–4 и готовые сводки `publish`:** `build` возвращает код `4` (`layout_error`) при `layout_error` в `--details` и фиксирует `404`-карточки в `details_not_found`; `publish` добавляет в JSON-вывод готовые массивы `new_lots_summary` (отсортировано по `D` убыв. с `thumb_status`) и `disappeared_summary` (с `decision`, `old/new_auction_state` и `absent_from_raw`);
+  - синхронизирован [`MONITOR.md`](MONITOR.md) (колонка `year`, единицы пробега, TZ, повторный добор при дрейфе `All (N)`, `state/vpic_cache.json` в `plan`, уточнение `detail_urls`, обработка `404`/`layout_error`, проверка кодов выхода `build`, новые поля отчёта) и добавлены автотесты в [`tests/test_registry.py`](tests/test_registry.py) и [`tests/test_monitor.py`](tests/test_monitor.py).
+
 ## 2026-12-26 (UTC)
 
 - **Исправление существенных проблем [`MONITOR.md`](MONITOR.md) и нормализация `loss_type`/`secondary_damage` в [`tools/monitor.py`](tools/monitor.py):**

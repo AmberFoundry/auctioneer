@@ -100,7 +100,7 @@ python3 tools/registry.py list-searches --status active
 Открыть `site.url` из `searches/<id>.yaml`. Если видна проверка Cloudflare/CAPTCHA — действовать по правилу из раздела «Выбор браузера» (в фоновом запуске — немедленный стоп с кодом `3`; в интерактивном — пауза для ручного прохождения владельцем во вкладке либо стоп с кодом `3`).
 
 #### Режим A — браузер БЕЗ запуска JS
-1. Прокрутить выдачу и нажать «Load More...» до загрузки всех карточек (сравнить число карточек со счётчиком `All (N)`).
+1. Прокрутить выдачу и нажать «Load More...» до загрузки всех карточек; после последней подгрузки **перепроверить актуальный счётчик `All (N)`** (во время прокрутки живые торги могут добавить или снять лот). Если число карточек не совпало из-за живого дрейфа — сделать **1 повторный добор/пересбор** до возврата кода `2` (`incomplete`).
 2. **Протокол `Monitor Mode-A Runner` ↔ субагент `browser` (`Model: "flash"` в Antigravity):**
    - Субагент `browser` не имеет shell и не может записать файл в `scratch/` или `%TEMP%`: в его промпте требовать вернуть сырой TSV текстом (`# all=<N> observed_at=<UTC ISO>`, строку заголовка и **все** `N` карточек без пропусков и `...`), а файл `raw_<id>.tsv` на диск записывает сам воркер `Monitor Mode-A Runner`.
    - Для длинных выдач (`80–150+` карточек) допустим постраничный возврат чанками по 30–40 строк через последовательные `send_message` до полного совпадения с `All (N)`.
@@ -108,12 +108,14 @@ python3 tools/registry.py list-searches --status active
 3. Записать все собранные карточки (без ручной фильтрации!) в компактный TSV `/tmp/raw_<id>.tsv`:
    ```tsv
    # all=68 observed_at=2026-12-22T20:50:00Z
-   lot_id	vin	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
-   0-46784995	WA1BAAFY5M2007295	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
+   lot_id	vin	year	hp	mileage	seller	seller_approved	sale_doc	export_ok	location	damage	status	est	auction_start	bid	buy_now	sale_status	url
+   0-46784995	WA1BAAFY5M2007295	2021	261HP	47,120 mi Actual	Progressive Casualty Insurance	yes	Salvage (OH)	yes	Columbus (OH)	Collision | Front end	Run and Drive	$10,160 - $13,910	2026-12-23 14:30 GMT	$7,100		upcoming	https://bid.cars/en/lot/0-46784995/2021-Audi-Q5-WA1BAAFY5M2007295
    ```
    - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`). Если выдача пустая (`All (0)`), всё равно записать `# all=0 observed_at=...` и строку заголовка колонок, чтобы `build` корректно зафиксировал исчезнувшие лоты.
+   - `year` рекомендуется указывать явно из заголовка карточки (если колонка опущена, CLI определяет модельный год по 10-му символу VIN через `rules/<line>.yaml` и стандартную таблицу ISO 3779).
+   - `mileage`: всегда указывать единицу (`mi` или `k`, например `47,120 mi Actual`, `500 mi Actual`, `47k`), не писать голые числа `< 1000` без единиц.
    - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`). Значение `?` (включая `seller: No information`) отправляет лот в `plan.detail_urls` на проверку страницы лота, а явное `no` отсекает лот.
-   - `auction_start` и `sale_status`: `tools/monitor.py` автоматически нормализует сырые даты `bid.cars` (включая день недели и опущенный год относительно `observed_at`, например `Mon 28 Dec, 18:30 GMT+4` → `2026-12-28 14:30`) и текстовые статусы (`Opened auction` → `upcoming`, `On approval` → `on_approval`, `Not sold` → `ended`).
+   - `auction_start` и `sale_status`: **обязательно сохранять суффикс часового пояса** из `bid.cars` (`GMT±N`, `GMT±HH:MM`, `UTC±N` или `EST`/`EDT`/`CST`/`CDT`/`MST`/`MDT`/`PST`/`PDT`/`CET`/`CEST`; поддерживается 12-часовой формат `AM`/`PM`). `tools/monitor.py` автоматически нормализует сырые даты (включая день недели и опущенный год относительно `observed_at`, например `Mon 28 Dec, 18:30 GMT+4` → `2026-12-28 14:30`) и текстовые статусы (`Opened auction` → `upcoming`, `On approval` → `on_approval`, `Not sold` → `ended`).
    - Структурная защита TSV: `plan`/`build` проверяют наличие обязательных колонок (`lot_id`, `vin`, `mileage`/`odometer_mi`/`mileage_k`) с разделителем Tab (`\t`), долю валидных `lot_id`/`vin` (`<=40%` ошибок) и пробега (`<=50%` пропусков при `>=2` строках) — при сдвиге колонок или битой выгрузке возвращают код `4` (`layout_error`) с `layout_warnings` вместо пустого снапшота.
 
 #### Режим B — браузер С запуском JS (Chrome + расширение / Playwright / DevTools)
@@ -134,7 +136,7 @@ python3 tools/monitor.py plan \
 
 Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` (подтверждённый паспорт `vehicle.trim` в `registry/vehicles/` перекрывает неоднозначный `unknown`-код VIN, включая повторные выставления этого `VIN`) и кэшем отсеянных `state/excluded_lots.json`.
 
-**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`, опционально `--refresh-vpic`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
+**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`, опционально `--refresh-vpic`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). *(Учтите: в режиме `--vpic-mode auto` команда `plan` при промахе кэша записывает `state/vpic_cache.json` на диск — в штатном прогоне он коммитится на Шаге 5, но при досрочной остановке на Шаге 3 проверьте `git status`; для строго read-only запуска передайте `--vpic-mode cache-only`.)* Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
 
 Проверить код выхода:
 - `0` — перейти к шагу 3;
@@ -145,12 +147,15 @@ python3 tools/monitor.py plan \
 ### Шаг 3. Фаза 2 — дообогащение страниц лотов (только `plan.detail_urls`)
 
 В `plan.detail_urls` попадают **только**:
-- лоты без подтверждённого продавца в выдаче (`seller: ---` или неясный бейдж), которых ещё нет в `registry/lots/` и `state/excluded_lots.json`;
-- новые кандидаты в реестр, у которых ещё не проверено `Secondary Damage`.
+- не-`rejected` лоты без подтверждённого продавца в выдаче (`seller: ---` или неясный бейдж `?`), у которых ещё нет подтверждённого `seller_status` (`insurer` / `likely_insurance` / `non_insurer`) в `registry/lots/` или `state/excluded_lots.json` (включая существующие в `registry/lots/` лоты со статусом `seller_status: unverified`);
+- новые кандидаты в реестр (`lot_id` отсутствует в `registry/lots/`), у которых ещё не проверено `Secondary Damage`.
 
 Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
 
-**Проверка Cloudflare / CAPTCHA на странице лота (общая для Режимов A и B):** при появлении проверки действовать по правилу из раздела «Выбор браузера» (в фоновом запуске — немедленно остановить весь запуск с кодом `3`, не открывая оставшиеся URL и не переходя к `build`; в Режиме B — останавливаться на первом `{ "status": "blocked" }` от `extractLotDetail`).
+**Проверка Cloudflare / CAPTCHA и крайних случаев на странице лота (общая для Режимов A и B):**
+- **Cloudflare / CAPTCHA:** действовать по правилу из раздела «Выбор браузера» (в фоновом запуске — немедленно остановить весь запуск с кодом `3`, не открывая оставшиеся URL и не переходя к `build`; в Режиме B — останавливаться на первом `{ "status": "blocked" }` от `extractLotDetail`).
+- **Страница лота пропала (`404` / удалена между Шагом 1 и 3):** записать для этого `lot_id` статус `not_found` (в Режиме A — в колонке `status`, оставив остальные поля пустыми) и продолжить по остальным URL; `build` не падает и фиксирует такой лот в `details_not_found`.
+- **Сломана вёрстка карточки (`layout_error`):** `build` завершится с кодом `4` и `layout_warnings` — остановить запуск и сообщить владельцу.
 
 - **Режим A:** открыть каждый URL из `plan.detail_urls` (в Antigravity — через `send_message` тому же субагенту `browser`), прочитать блок `Vehicle information` и записать `/tmp/details_<id>.tsv`:
   ```tsv
@@ -176,6 +181,12 @@ python3 tools/monitor.py build \
 
 *(В Режиме B использовать `.json`; если Шаг 3 не требовался — опустить `--details`; опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV, по умолчанию берётся из `observed_at`.)*
 
+Проверить код выхода `build` перед Шагом 5:
+- `0` — перейти к Шагу 5 (`publish`);
+- `2` (`incomplete`) — не запускать `publish`, отметить поиск как неполный и перейти к следующему;
+- `3` (`blocked`) или `4` (`layout_error`, в т. ч. по `--details`) — немедленно остановить весь запуск и сообщить в отчёте;
+- `1` — диагностировать ошибку и не запускать `publish`.
+
 Что делает `build`:
 - применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** записи снапшота и реестра, сохраняя отсеянные лоты в `state/excluded_lots.json`);
 - записывает CSV `snapshots/<line>/<YYYY-MM-DDTHHMM>Z.csv` в формате `LF`, отсортированный по `lot_id` (22 колонки из `rules/common.yaml`), либо пропускает при `--skip-unchanged`, если CSV идентичен последнему снапшоту;
@@ -195,8 +206,8 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 2. Для каждого прошедшего лота:
    - если `VIN` новый — создаёт статичную карточку `registry/vehicles/<line>/<VIN>.md`;
    - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
-   - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца и защищённые участнические `auction_state`: `won`, `counteroffer`, `refused` в рамках того же раунда; если у лота в `counteroffer`/`refused` открылась новая будущая дата торгов, `auction_state` переходит в `upcoming`/`live` с автоматическим сбросом `counteroffer_usd` в `null`).
-3. Для лотов из `diff.disappeared_lots`, которые **действительно отсутствуют в сырой выдаче (`raw_lot_ids`)** и имеют `auction_state` `upcoming`/`live`, выставляет `auction_state: disappeared` (лоты, оставшиеся на `bid.cars`, но отсеянные фильтрами или подтверждённым паспортом, а также статусы `sold`/`won`/`refused`/`counteroffer` не трогаются).
+   - если `lot_id` уже есть в `registry/lots/` — обновляет живые поля выдачи (не перезаписывая `decision` владельца, финальные статусы `won`/`sold` и защищённые участнические `auction_state`: `counteroffer`, `refused` в рамках того же раунда; если у лота в `counteroffer`/`refused` открылась новая будущая дата торгов, `auction_state` переходит в `upcoming`/`live` с автоматическим сбросом `counteroffer_usd` в `null`).
+3. Для лотов из `diff.disappeared_lots`, которые **действительно отсутствуют в сырой выдаче (`raw_lot_ids`)**, выставляет `auction_state: disappeared`, если текущий статус `upcoming`/`live`, либо `pending_result` у неразобранных (`decision: new` / `rejected`, чтобы отыгравшие лоты уходили из «Новых» на `BOARD.md`). Лоты, оставшиеся на `bid.cars` (но отсеянные фильтрами или подтверждённым паспортом), статусы `sold`/`won`/`not_sold`/`refused`/`counteroffer`, а также `pending_result` у отслеживаемых лотов (`watching`/`bidding`) не перезаписываются.
 4. Автоматически пересчитывает ось **`DESIRE` (`D`)** для новых/обновлённых лотов ([DESIRE.md](DESIRE.md)), подтягивает миниатюры для лотов без `thumb_url` через [`tools/thumbs.py`](tools/thumbs.py) (`--thumbs-mode auto|off`: сначала `vinscan.ge` SSR HTML → чистый upstream `vis.iaai.com`/`cs.copart.com` + fallback `vinscan.ge/api/img`; при отсутствии на `vinscan.ge` — вторичный SSR `bid-rider.com`; если и там нет живого upstream — default fallback в локальный WebP `docs/thumbs/<lot_id>.webp` автоматически или через `--thumbs-fallback-dir` / `tools/thumbs.py import-webp`), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md).
 5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом (если записан), карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP), `state/excluded_lots.json` и `state/vpic_cache.json`, пушит `main`. *(При `--skip-unchanged` дублирующий `.csv` не создаётся, но обновления `last_seen_at` карточек и `BOARD.md` коммитятся штатно.)*
 
@@ -227,8 +238,8 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 
 В начале сводки указать строку маршрутизации гейта (`Режим B (JS-eval) · Gemini Helium (Medium)` или `Режим A (TSV) · делегировано Gemini Neon (Medium)`), затем по каждому активному поиску вывести компактную сводку в чат:
 1. **Воронка и кэш:** `All: N → passed: M` (`excluded: ...`), `cached_hits`, сколько страниц лотов открывалось.
-2. **Новые лоты (`new_lots`)** с рассчитанным `D` (отсортированы по `D` убыв.) и статусом миниатюр (`thumbs_resolved` / `thumbs_fallback_local` / `thumbs_missing`) — готовы для выбора владельцем (`watching` / `rejected`).
+2. **Новые лоты (`new_lots_summary` из вывода `publish`)** — уже отсортированы по `D` убыв. с готовым `thumb_status` (`resolved` / `fallback_local` / `missing` / `skipped`) и готовы для выбора владельцем (`watching` / `rejected`).
 3. **Ре-листы известных `VIN` (`relisted_lots`):** новый `lot_id` + ссылка на прошлые лоты этого `VIN` и их решения (`rejected` + причина, `sold` и т. д.).
-4. **Исчезнувшие лоты (`diff.disappeared_lots`):** отдельно выделять лоты в статусах `watching` / `bidding` (требуют уточнения итога торгов).
+4. **Исчезнувшие лоты (`disappeared_summary` из вывода `publish`):** разделять реально пропавшие с `bid.cars` (`absent_from_raw: true`) и отфильтрованные (`absent_from_raw: false`), отдельно выделять лоты в статусах `bidding` / `watching` (идут первыми, требуют уточнения итога торгов).
 5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
-6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, `thumbs_missing`, ошибки кодов `2`/`3`/`4`.
+6. **Аномалии и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, `details_not_found`, `thumbs_missing`, ошибки кодов `2`/`3`/`4`.
