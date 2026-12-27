@@ -21,6 +21,10 @@
 
 ## 2026-12-27 (UTC)
 
+- **Исправление парсинга пробега (`_parse_mileage_str`) и приоритета одометра в [`tools/monitor.py`](tools/monitor.py):**
+  - `_parse_mileage_str` переведён на порядок разбора с приоритетом явных миль (`mi`/`miles` с разделителями тысяч `,`, пробел и NBSP `\u00a0`) над `k`, очисткой скобочных `(... km)` и защитой от принятия чистых километров (`74k km`, `73 674 km`) за мили;
+  - в `load_raw_details_input` (TSV и JSON) при разборе поля `odometer` сохраняются и `odometer_mi`, и `mileage_k`, а в `evaluate_lots` закреплён явный приоритет `detail.odometer_mi` → `detail.mileage_k` → `item.odometer_mi` → `item.mileage_k`;
+  - уточнён формат колонки `mileage` в [`MONITOR.md`](MONITOR.md) и добавлены юнит- и интеграционные тесты (`TestMileageParser`, `test_build_tsv_mileage_spaces_km_suffix_and_detail_odometer_priority`) в [`tests/test_monitor.py`](tests/test_monitor.py).
 - **Консервация и удаление Режима B мониторинга (`archive/monitor-mode-b-2026-12`), унификация TSV-пайплайна и фикс `sale_status` в [`tools/monitor.py`](tools/monitor.py):**
   - JS-экстрактор Режима B законсервирован под аннотированным тегом `archive/monitor-mode-b-2026-12` (коммит `7aebea9`) и удалён из `main` (`tools/bidcars_extract.js`, `tools/bidcars_selectors.json`, `tests/test_extract.mjs`, а также Node-тест в [`tests/test_monitor.py`](tests/test_monitor.py));
   - [`MONITOR.md`](MONITOR.md) унифицирован вокруг единого TSV-пайплайна (удалены гейт `JS-eval` и развилка Режим A / Режим B, закреплена единая маршрутизация `Gemini Helium (Medium)` → `Monitor Runner` на `Gemini Neon (Medium)` + `browser` на `flash`), синхронизированы [`TRIAGE.md`](TRIAGE.md) и [`README.md`](README.md), причины консервации, команда восстановления и список открытых дефектов К2 зафиксированы в [`BACKLOG.md`](BACKLOG.md);

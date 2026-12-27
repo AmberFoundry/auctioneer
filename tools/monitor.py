@@ -682,29 +682,63 @@ def _parse_est_range(val: Any) -> tuple[int | None, int | None]:
     return None, None
 
 
+_ODO_STATUS_RE = re.compile(
+    r"\b(Not Actual|Actual|Exempt|Exceeds Mechanical Limits|Unknown)\b",
+    re.I,
+)
+_PAREN_KM_RE = re.compile(r"\([^)]*(?:\b|(?<=\d))(?:km|kilometers?)\b[^)]*\)", re.I)
+_EXPLICIT_MI_RE = re.compile(r"(?<!\d)(?<!\d\.)(\d{1,3}(?:[,\s]\d{3})+|\d+)\s*mi(?:les)?\b", re.I)
+_EXPLICIT_K_MI_RE = re.compile(
+    r"(?<!\d)(?<!\d\.)(\d+(?:\.\d+)?)\s*k(?:\s*mi(?:les)?\b|\b(?!\s*(?:km|kilometers?)\b))",
+    re.I,
+)
+_PURE_KM_RE = re.compile(r"(?:\b|(?<=\d))(?:km|kilometers?)\b", re.I)
+_BARE_MILEAGE_NUM_RE = re.compile(r"(?<!\d)(\d{1,3}(?:[,\s]\d{3})+|\d+(?:\.\d+)?)(?!\d)")
+
+
 def _parse_mileage_str(val: Any) -> tuple[int | None, float | None, str | None]:
-    if val is None or val == "":
+    if val is None or val == "" or isinstance(val, bool):
         return None, None, None
     if isinstance(val, (int, float)):
         if val >= 1000:
             return int(round(val)), None, None
         return None, float(val), None
     s = str(val).strip()
-    if not s or s in ("-", "—", "N/A"):
+    if not s or s in ("-", "—", "N/A") or s.upper() == "N/A":
         return None, None, None
+
     odo_status: str | None = None
-    sm = re.search(r"\b(Not Actual|Actual|Exempt|Exceeds Mechanical Limits|Unknown)\b", s, re.I)
+    sm = _ODO_STATUS_RE.search(s)
     if sm:
         odo_status = sm.group(1)
-    km = re.search(r"(\d+(?:\.\d+)?)\s*k\b", s, re.I)
+
+    cleaned = _PAREN_KM_RE.sub(" ", s)
+
+    # Step A: explicit miles (priority over `k`, supports space & NBSP thousands separators)
+    mm = _EXPLICIT_MI_RE.search(cleaned)
+    if mm:
+        num = int(re.sub(r"[,\s]+", "", mm.group(1)))
+        return num, None, odo_status
+
+    # Step B: explicit thousands of miles (`k`), guarding against `k km` / `k kilometers`
+    km = _EXPLICIT_K_MI_RE.search(cleaned)
     if km:
         return None, float(km.group(1)), odo_status
-    nm = re.search(r"(\d[\d,]*)", s)
+
+    # Step C: guard against pure kilometers (never treat km as miles)
+    if _PURE_KM_RE.search(cleaned):
+        return None, None, odo_status
+
+    # Step D: fallback for unitless numbers (TSV compatibility & de1042a)
+    nm = _BARE_MILEAGE_NUM_RE.search(cleaned)
     if nm:
-        num = int(nm.group(1).replace(",", ""))
-        if num >= 1000 or re.search(r"\bmi(?:les)?\b", s, re.I) or odo_status is not None:
-            return num, None, odo_status
-        return None, float(num), odo_status
+        raw_num = nm.group(1)
+        has_thousands_sep = bool(re.search(r"[,\s]", raw_num))
+        num_val = float(re.sub(r"[,\s]+", "", raw_num))
+        if has_thousands_sep or num_val >= 1000 or odo_status is not None:
+            return int(round(num_val)), None, odo_status
+        return None, num_val, odo_status
+
     return None, None, odo_status
 
 
@@ -1071,6 +1105,17 @@ def _normalize_detail_damage_placeholders(rec: dict[str, Any]) -> None:
             rec["loss_type"] = None
 
 
+def _apply_detail_odometer_field(rec: dict[str, Any]) -> None:
+    if rec.get("odometer") not in (None, ""):
+        omi, mk, ost = _parse_mileage_str(rec.get("odometer"))
+        if omi is not None and rec.get("odometer_mi") is None:
+            rec["odometer_mi"] = omi
+        if mk is not None and rec.get("mileage_k") is None:
+            rec["mileage_k"] = mk
+        if ost and not rec.get("odometer_status"):
+            rec["odometer_status"] = ost
+
+
 def load_raw_details_input(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     stripped = text.lstrip()
@@ -1085,11 +1130,7 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
             if "vehicle_status" not in norm and norm.get("status") not in ("ok", "blocked", "not_found", "layout_error", None):
                 norm["vehicle_status"] = norm.pop("status")
             norm.setdefault("status", "ok")
-            if norm.get("odometer") not in (None, "") and norm.get("odometer_mi") is None:
-                omi, _mk, ost = _parse_mileage_str(norm.get("odometer"))
-                norm["odometer_mi"] = omi
-                if ost and not norm.get("odometer_status"):
-                    norm["odometer_status"] = ost
+            _apply_detail_odometer_field(norm)
             lots.append(norm)
         return {
             "schema_version": 1,
@@ -1110,6 +1151,7 @@ def load_raw_details_input(path: Path) -> dict[str, Any]:
             status_val = r.get("status")
             nr = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             _normalize_detail_damage_placeholders(nr)
+            _apply_detail_odometer_field(nr)
             if status_val is not None:
                 nr["status"] = status_val
             norm_lots.append(nr)
@@ -1345,11 +1387,18 @@ def evaluate_lots(
         year = entry["year"]
         decoded = resolved_by_lot.get(lot_id, entry["decoded"])
 
-        mileage_k = normalize_mileage_k(
-            (detail or {}).get("odometer_mi") if detail and detail.get("odometer_mi") is not None else item.get("odometer_mi"),
-            item.get("mileage_k"),
-            rounding=rounding,
-        )
+        detail_odo_mi = detail.get("odometer_mi") if detail else None
+        detail_mk = detail.get("mileage_k") if detail else None
+        item_odo_mi = item.get("odometer_mi")
+        item_mk = item.get("mileage_k")
+        if detail_odo_mi is not None and detail_odo_mi != "":
+            mileage_k = normalize_mileage_k(detail_odo_mi, None, rounding=rounding)
+        elif detail_mk is not None and detail_mk != "":
+            mileage_k = normalize_mileage_k(None, detail_mk, rounding=rounding)
+        elif item_odo_mi is not None and item_odo_mi != "":
+            mileage_k = normalize_mileage_k(item_odo_mi, None, rounding=rounding)
+        else:
+            mileage_k = normalize_mileage_k(None, item_mk, rounding=rounding)
         if mileage_k is None:
             funnel["missing_mileage"] += 1
             continue

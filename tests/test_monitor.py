@@ -179,6 +179,110 @@ class TestDomainRules(unittest.TestCase):
         self.assertFalse(monitor.check_damage_exclusions("Collision", "Front end", "Rear", self.common, self.q5_search)[0])
 
 
+class TestMileageParser(unittest.TestCase):
+    def test_parse_mileage_matrix_and_bidcars_fixtures(self) -> None:
+        cases: list[tuple[str, tuple[int | None, float | None, str | None], int | None]] = [
+            # Real bid.cars detail & search strings (including archived test_extract.mjs fixtures)
+            ("45 779 mi (73 674 km)", (45779, None, None), 46),
+            ("45\u00a0779 mi (73\u00a0674 km)", (45779, None, None), 46),
+            ("56 326 mi (90 648 km)", (56326, None, None), 56),
+            ("56 326 mi (90 648 km) Actual", (56326, None, "Actual"), 56),
+            ("45,779 mi (74k km)", (45779, None, None), 46),
+            ("45 779 mi (74k km)", (45779, None, None), 46),
+            ("75,000 mi (120k km)", (75000, None, None), 75),
+            ("650 miles (1k km)", (650, None, None), 1),
+            ("999 mi (1.6k km)", (999, None, None), 1),
+            ("46k miles (74k km)", (None, 46.0, None), 46),
+            ("56k miles (91k km)", (None, 56.0, None), 56),
+            ("20k miles (32k km)", (None, 20.0, None), 20),
+            ("46k mi (74k km)", (None, 46.0, None), 46),
+            ("74k km / 46k mi", (None, 46.0, None), 46),
+            ("74k km / 46,120 mi", (46120, None, None), 46),
+            ("1 200 mi", (1200, None, None), 1),
+            ("47,120 mi Actual", (47120, None, "Actual"), 47),
+            ("500 mi Actual", (500, None, "Actual"), 1),
+            ("500 Actual", (500, None, "Actual"), 1),
+            ("0 mi Actual", (0, None, "Actual"), 0),
+            ("45 779", (45779, None, None), 46),
+            ("47k", (None, 47.0, None), 47),
+            ("47.4k", (None, 47.4, None), 47),
+            ("47", (None, 47.0, None), 47),
+            ("47.4", (None, 47.4, None), 47),
+            ("75000", (75000, None, None), 75),
+            # Pure kilometers must NEVER be accepted as miles
+            ("74k km", (None, None, None), None),
+            ("73 674 km", (None, None, None), None),
+            ("73,674 km Actual", (None, None, "Actual"), None),
+            ("73674km", (None, None, None), None),
+            ("120 kilometers", (None, None, None), None),
+            ("74k kilometers", (None, None, None), None),
+            # Additional odometer statuses & decimals
+            ("15.4k mi Actual", (None, 15.4, "Actual"), 15),
+            ("12 345 mi Not Actual", (12345, None, "Not Actual"), 12),
+            ("5 000 mi Exempt", (5000, None, "Exempt"), 5),
+            ("45,779 mi Exceeds Mechanical Limits", (45779, None, "Exceeds Mechanical Limits"), 46),
+        ]
+        for raw_text, expected_tuple, expected_k in cases:
+            with self.subTest(raw=raw_text):
+                parsed = monitor._parse_mileage_str(raw_text)
+                self.assertEqual(parsed, expected_tuple)
+                odo_mi, mk, _status = parsed
+                # Contract: at most one numeric slot is populated
+                self.assertFalse(odo_mi is not None and mk is not None)
+                self.assertEqual(monitor.normalize_mileage_k(odo_mi, mk), expected_k)
+
+    def test_parse_mileage_empty_na_and_numeric_inputs(self) -> None:
+        for empty in (None, "", "-", "—", "---", "N/A", "n/a", True):
+            with self.subTest(val=empty):
+                self.assertEqual(monitor._parse_mileage_str(empty), (None, None, None))
+        self.assertEqual(monitor._parse_mileage_str(45779), (45779, None, None))
+        self.assertEqual(monitor._parse_mileage_str(1000), (1000, None, None))
+        self.assertEqual(monitor._parse_mileage_str(46), (None, 46.0, None))
+        self.assertEqual(monitor._parse_mileage_str(47.4), (None, 47.4, None))
+        self.assertEqual(monitor._parse_mileage_str(0), (None, 0.0, None))
+
+    def test_load_raw_details_input_preserves_odometer_mi_and_mileage_k(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="auctioneer-odo-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+        det_tsv = tmp / "details.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\todometer\tsecondary_damage\n"
+            "1-80000001\tWA1CAAFY5R2000901\t44 600 mi (71 777 km) Actual\tNone\n"
+            "1-80000002\tWA1CAAFY7R2000902\t44.4k mi Not Actual\tNone\n",
+            encoding="utf-8",
+        )
+        loaded_tsv = monitor.load_raw_details_input(det_tsv)
+        l1, l2 = loaded_tsv["lots"]
+        self.assertEqual(l1.get("odometer_mi"), 44600)
+        self.assertIsNone(l1.get("mileage_k"))
+        self.assertEqual(l1.get("odometer_status"), "Actual")
+        self.assertIsNone(l2.get("odometer_mi"))
+        self.assertEqual(l2.get("mileage_k"), 44.4)
+        self.assertEqual(l2.get("odometer_status"), "Not Actual")
+
+        det_json = tmp / "details.json"
+        det_json.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "observed_at": "2026-12-27T21:00:00Z",
+                "lots": [
+                    {"lot_id": "1-80000001", "status": "ok", "odometer": "44\u00a0600 mi (71\u00a0777 km) Actual"},
+                    {"lot_id": "1-80000002", "status": "ok", "odometer": "45k miles (72k km) Exempt"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        loaded_json = monitor.load_raw_details_input(det_json)
+        j1, j2 = loaded_json["lots"]
+        self.assertEqual(j1.get("odometer_mi"), 44600)
+        self.assertIsNone(j1.get("mileage_k"))
+        self.assertEqual(j1.get("odometer_status"), "Actual")
+        self.assertIsNone(j2.get("odometer_mi"))
+        self.assertEqual(j2.get("mileage_k"), 45.0)
+        self.assertEqual(j2.get("odometer_status"), "Exempt")
+
+
 class TestEndToEndPipeline(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-test-"))
@@ -1172,6 +1276,81 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(by_id_tsv["1-88000001"]["sale_status"], "upcoming")
         self.assertEqual(by_id_tsv["1-88000002"]["sale_status"], "live")
         self.assertEqual(by_id_tsv["1-88000003"]["sale_status"], "on_approval")
+
+    def test_build_tsv_mileage_spaces_km_suffix_and_detail_odometer_priority(self) -> None:
+        raw_tsv = self.tmp / "raw_mileage_prio.tsv"
+        raw_tsv.write_text(
+            "# all=4 observed_at=2026-12-27T21:30:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            # 1) Space-separated thousands + parenthesized km in raw -> 46k (NOT 0k!)
+            "1-89000001\tWA1CAAFY5R2000901\t2024\t261HP\t45 779 mi (73 674 km)\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            # 2) 75,000 mi (120k km) -> 75k (passes 75k max filter, NOT excluded as mileage_over_max:120k!)
+            "1-89000002\tWA1CAAFY7R2000902\t2024\t261HP\t75,000 mi (120k km)\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$10,000 - $14,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            # 3) Coarse 46k in raw overridden by exact odometer in details.tsv -> 45k + Actual
+            "1-89000003\tWA1CAAFY9R2000903\t2024\t261HP\t46k miles (74k km)\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            # 4) Coarse 46k in raw overridden by k-format odometer in details.tsv -> 44k + Actual
+            "1-89000004\tWA1CAAFY0R2000904\t2024\t261HP\t46k miles (74k km)\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_tsv = self.tmp / "det_mileage_prio.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\todometer\tsecondary_damage\n"
+            "1-89000001\tWA1CAAFY5R2000901\t\tNone\n"
+            "1-89000002\tWA1CAAFY7R2000902\t\tNone\n"
+            "1-89000003\tWA1CAAFY9R2000903\t44 600 mi (71 777 km) Actual\tNone\n"
+            "1-89000004\tWA1CAAFY0R2000904\t44k mi Actual\tNone\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_mileage_prio.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv), "--details", str(det_tsv), "--out", str(build_out),
+            ]),
+            0,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["passed_count"], 4)
+        self.assertEqual(rep["excluded_by_reason"], {})
+        by_id = {x["lot_id"]: x for x in rep["passing"]}
+
+        self.assertEqual(by_id["1-89000001"]["mileage_k"], 46)
+        self.assertNotIn("mileage_zero", by_id["1-89000001"]["_meta"]["flags"])
+
+        self.assertEqual(by_id["1-89000002"]["mileage_k"], 75)
+
+        self.assertEqual(by_id["1-89000003"]["mileage_k"], 45)
+        self.assertEqual(by_id["1-89000003"]["_meta"]["odometer_status"], "Actual")
+
+        self.assertEqual(by_id["1-89000004"]["mileage_k"], 44)
+        self.assertEqual(by_id["1-89000004"]["_meta"]["odometer_status"], "Actual")
+
+        # Also verify item.odometer_mi beats item.mileage_k when detail has no mileage (JSON input)
+        raw_json = self.tmp / "raw_mileage_json.json"
+        raw_json.write_text(json.dumps({
+            "schema_version": 1,
+            "status": "ok",
+            "search_url": "x",
+            "observed_at": "2026-12-27T21:30:00Z",
+            "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-89000005", "vin": "WA1CAAFY2R2000905", "year": 2024, "horsepower": 261,
+                "odometer_mi": 44400, "mileage_k": 46,
+                "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                "export_ok": True, "damage": "Front end", "secondary_damage": "None",
+                "status": "Run and Drive", "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        build_json_out = self.tmp / "build_mileage_json.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_json), "--out", str(build_json_out),
+            ]),
+            0,
+        )
+        rep_json = json.loads(build_json_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep_json["passing"][0]["mileage_k"], 44)
 
 
 if __name__ == "__main__":
