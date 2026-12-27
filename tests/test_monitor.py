@@ -1107,12 +1107,71 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertIn("Ручная заметка на старом сиблинг-лоте.", old_md_after)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-    def test_js_extractor_runs_under_node_mock_dom(self) -> None:
-        js_test = REPO_ROOT / "tests" / "test_extract.mjs"
-        if not js_test.exists() or not shutil.which("node"):
-            self.skipTest("node or tests/test_extract.mjs not available")
-        proc = subprocess.run(["node", str(js_test)], cwd=str(REPO_ROOT), text=True, capture_output=True)
-        self.assertEqual(proc.returncode, 0, f"JS extractor test failed:\n{proc.stdout}\n{proc.stderr}")
+    def test_detail_unknown_sale_status_does_not_overwrite_listing_sale_status(self) -> None:
+        raw_p = self.tmp / "raw_sale_status.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-27T21:00:00Z", "counter_after": 3,
+            "lots": [
+                {
+                    "lot_id": "1-88000001", "vin": "WA1CAAFY5R2000801", "year": 2024, "horsepower": 261,
+                    "odometer_mi": 15000, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "status": "Run and Drive", "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-88000002", "vin": "WA1CAAFY7R2000802", "year": 2024, "horsepower": 261,
+                    "odometer_mi": 16000, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "status": "Run and Drive", "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-88000003", "vin": "WA1CAAFY9R2000803", "year": 2024, "horsepower": 261,
+                    "odometer_mi": 17000, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "status": "Run and Drive", "sale_status": "upcoming",
+                },
+            ],
+        }), encoding="utf-8")
+
+        # 1) JSON details: `unknown` preserves listing `upcoming`, explicit `live` / `on_approval` updates it
+        det_json = self.tmp / "det_sale_status.json"
+        det_json.write_text(json.dumps({
+            "schema_version": 1, "observed_at": "2026-12-27T21:01:00Z",
+            "lots": [
+                {"lot_id": "1-88000001", "status": "ok", "secondary_damage": "None", "sale_status": "unknown"},
+                {"lot_id": "1-88000002", "status": "ok", "secondary_damage": "None", "sale_status": "live"},
+                {"lot_id": "1-88000003", "status": "ok", "secondary_damage": "None", "sale_status": "on_approval"},
+            ],
+        }), encoding="utf-8")
+        rep_json = self.tmp / "build_sale_status_json.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_json), "--out", str(rep_json)]),
+            0,
+        )
+        by_id = {x["lot_id"]: x for x in json.loads(rep_json.read_text(encoding="utf-8"))["passing"]}
+        self.assertEqual(by_id["1-88000001"]["sale_status"], "upcoming")
+        self.assertEqual(by_id["1-88000002"]["sale_status"], "live")
+        self.assertEqual(by_id["1-88000003"]["sale_status"], "on_approval")
+
+        # 2) TSV details with optional `sale_status` column obey the same precedence
+        det_tsv = self.tmp / "det_sale_status.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tsecondary_damage\tsale_status\n"
+            "1-88000001\tWA1CAAFY5R2000801\tNone\tunknown\n"
+            "1-88000002\tWA1CAAFY7R2000802\tNone\tlive\n"
+            "1-88000003\tWA1CAAFY9R2000803\tNone\tOn approval\n",
+            encoding="utf-8",
+        )
+        rep_tsv = self.tmp / "build_sale_status_tsv.json"
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_tsv), "--out", str(rep_tsv)]),
+            0,
+        )
+        by_id_tsv = {x["lot_id"]: x for x in json.loads(rep_tsv.read_text(encoding="utf-8"))["passing"]}
+        self.assertEqual(by_id_tsv["1-88000001"]["sale_status"], "upcoming")
+        self.assertEqual(by_id_tsv["1-88000002"]["sale_status"], "live")
+        self.assertEqual(by_id_tsv["1-88000003"]["sale_status"], "on_approval")
 
 
 if __name__ == "__main__":

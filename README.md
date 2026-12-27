@@ -28,5 +28,5 @@
 - `registry/lots/<line>/<lot_id>.md` — SSOT-карточки лотов (`auction_state`, `decision`, торги, `D`/`R`/`V`).
 - `snapshots/<line>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
 - `state/` — системный кэш отсеянных лотов (`excluded_lots.json`), VDS-кэш NHTSA vPIC (`vpic_cache.json`) и метрики источников (`source_metrics.json`).
-- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`, `bidcars_extract.js`).
+- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
 - `docs/` и `.github/workflows/` — статический веб-интерфейс доски (GitHub Pages) и workflow деплоя (`pages.yml`) / записи решений владельца (`apply_decision.yml`).

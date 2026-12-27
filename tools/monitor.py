@@ -1476,7 +1476,12 @@ def evaluate_lots(
         mileage_conf = compute_mileage_conf(mileage_k, search_cfg["mileage_confidence"])
         odometer_status = (detail or {}).get("odometer_status") or item.get("odometer_status") or (cached or {}).get("odometer_status")
         vehicle_status = (detail or {}).get("vehicle_status") or item.get("status") or "No information"
-        sale_status = (detail or {}).get("sale_status") or item.get("sale_status") or "unknown"
+        detail_sale_status = (detail or {}).get("sale_status")
+        sale_status = (
+            detail_sale_status
+            if detail_sale_status and detail_sale_status != "unknown"
+            else (item.get("sale_status") or "unknown")
+        )
         current_bid = (
             detail.get("current_bid_usd")
             if detail and detail.get("current_bid_usd") is not None
