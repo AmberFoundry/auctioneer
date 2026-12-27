@@ -1643,6 +1643,178 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(rc, monitor.EXIT_OK)
         self.assertEqual(out["passing"][0]["mileage_k"], 17)
 
+    def test_loaders_stress_case_insensitivity_vehicle_status_bom_and_malformed_json(self) -> None:
+        import contextlib
+        import io
+
+        raw_tsv = self.tmp / "raw_stress.tsv"
+        raw_tsv.write_text(
+            "# all=1 observed_at=2026-12-27T23:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-92000001\tWA1CAAFY5R2002001\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tStationary\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+
+        def run_cli(subcmd: str, raw_path: Path, det_path: Path | None = None) -> tuple[int, dict]:
+            argv = [
+                "--repo-root", str(self.tmp), subcmd,
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_path),
+                "--vpic-mode", "off",
+            ]
+            if det_path is not None:
+                argv.extend(["--details", str(det_path)])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        # 1) Case-insensitive control statuses in details TSV/JSON and raw TSV/JSON
+        det_nf_upper = self.tmp / "det_nf_upper.tsv"
+        det_nf_upper.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\t\t\t\t\tNOT_FOUND\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_tsv, det_nf_upper)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["details_not_found"], ["1-92000001"])
+        self.assertEqual(out["passing"][0]["status"], "Stationary")  # NOT overwritten with "NOT_FOUND"!
+
+        det_blk_row_upper = self.tmp / "det_blk_row_upper.tsv"
+        det_blk_row_upper.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\t\t\tBLOCKED\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_tsv, det_blk_row_upper)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["status"], "blocked")
+
+        det_blk_hdr_upper = self.tmp / "det_blk_hdr_upper.tsv"
+        det_blk_hdr_upper.write_text("# status=BLOCKED reason=Cloudflare\n", encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_blk_hdr_upper)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["reason"], "Cloudflare")
+
+        det_le_mixed = self.tmp / "det_le_mixed.tsv"
+        det_le_mixed.write_text(
+            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\t\t\tLayout_Error\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_tsv, det_le_mixed)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+
+        det_json_nf = self.tmp / "det_json_nf.json"
+        det_json_nf.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [{"lot_id": "1-92000001", "status": "NOT_FOUND"}],
+        }), encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_json_nf)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["details_not_found"], ["1-92000001"])
+
+        det_json_blk = self.tmp / "det_json_blk.json"
+        det_json_blk.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [{"lot_id": "1-92000001", "status": "BLOCKED", "reason": "CF"}],
+        }), encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_json_blk)
+        self.assertEqual(rc, monitor.EXIT_BLOCKED)
+        self.assertEqual(out["reason"], "CF")
+
+        det_json_weird = self.tmp / "det_json_weird.json"
+        det_json_weird.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [{"lot_id": "1-92000001", "status": "weird_status", "seller": "Geico"}],
+        }), encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_json_weird)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+
+        raw_blk_upper = self.tmp / "raw_blk_upper.tsv"
+        raw_blk_upper.write_text("# status=BLOCKED reason=Cloudflare\n", encoding="utf-8")
+        for subcmd in ("plan", "build"):
+            rc, out = run_cli(subcmd, raw_blk_upper)
+            self.assertEqual(rc, monitor.EXIT_BLOCKED, subcmd)
+            self.assertEqual(out["status"], "blocked", subcmd)
+            self.assertEqual(out["reason"], "Cloudflare", subcmd)
+
+        # 2) Simultaneous `status` and `vehicle_status` columns in details.tsv
+        det_both_empty_vs = self.tmp / "det_both_empty_vs.tsv"
+        det_both_empty_vs.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\t\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_tsv, det_both_empty_vs)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["passing"][0]["status"], "Run and Drive")
+
+        det_both_filled_vs = self.tmp / "det_both_filled_vs.tsv"
+        det_both_filled_vs.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\tEnhanced Vehicles\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_tsv, det_both_filled_vs)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+
+        # 3) UTF-8 with BOM (\ufeff) in both raw.tsv and details.tsv -> EXIT_OK (0)
+        raw_bom = self.tmp / "raw_bom.tsv"
+        raw_bom.write_text(
+            "# all=1 observed_at=2026-12-27T23:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-92000001\tWA1CAAFY5R2002001\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8-sig",
+        )
+        det_bom = self.tmp / "det_bom.tsv"
+        det_bom.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
+            encoding="utf-8-sig",
+        )
+        rc_plan, out_plan = run_cli("plan", raw_bom)
+        self.assertEqual(rc_plan, monitor.EXIT_OK)
+        self.assertEqual([d["lot_id"] for d in out_plan["detail_urls"]], ["1-92000001"])
+
+        rc_build, out_build = run_cli("build", raw_bom, det_bom)
+        self.assertEqual(rc_build, monitor.EXIT_OK)
+        self.assertEqual(out_build["passed_count"], 1)
+
+        # 4) Broken / empty / non-object JSON in --details and --raw -> EXIT_LAYOUT (4) with valid JSON stdout
+        det_broken = self.tmp / "det_broken.json"
+        det_broken.write_text("{not valid json", encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_broken)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+        self.assertTrue(out.get("layout_warnings"))
+
+        det_empty = self.tmp / "det_empty_str.json"
+        det_empty.write_text("", encoding="utf-8")
+        rc, out = run_cli("build", raw_tsv, det_empty)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+        self.assertTrue(out.get("layout_warnings"))
+
+        raw_broken = self.tmp / "raw_broken.json"
+        raw_broken.write_text("{bad", encoding="utf-8")
+        raw_empty = self.tmp / "raw_empty.json"
+        raw_empty.write_text("", encoding="utf-8")
+        raw_list = self.tmp / "raw_list.json"
+        raw_list.write_text("[]", encoding="utf-8")
+        raw_scalar = self.tmp / "raw_scalar.json"
+        raw_scalar.write_text('"str"', encoding="utf-8")
+
+        for bad_raw in (raw_broken, raw_empty, raw_list, raw_scalar):
+            for subcmd in ("plan", "build"):
+                rc, out = run_cli(subcmd, bad_raw)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {bad_raw.name}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {bad_raw.name}")
+                self.assertTrue(out.get("layout_warnings"), f"{subcmd} on {bad_raw.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1105,10 +1105,31 @@ def _extract_tsv_header_columns(text: str) -> list[str]:
     return []
 
 
-def load_raw_search_input(path: Path) -> dict[str, Any]:
-    text = path.read_text(encoding="utf-8")
+def _normalize_control_status(val: Any) -> Any:
+    if isinstance(val, str):
+        return val.strip().lower()
+    return val
+
+
+def _json_layout_error_payload(path: Path, reason: str) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "status": "layout_error",
+        "reason": reason,
+        "source_mode": "json",
+        "layout_warnings": [reason],
+        "lots": [],
+    }
+
+
+def load_raw_search_input(path: Path) -> Any:
+    text = path.read_text(encoding="utf-8-sig")
     stripped = text.lstrip()
-    if path.suffix.lower() == ".tsv" or (not stripped.startswith("{") and not stripped.startswith("[")):
+    is_tsv = (
+        path.suffix.lower() == ".tsv"
+        or (path.suffix.lower() != ".json" and not stripped.startswith("{") and not stripped.startswith("["))
+    )
+    if is_tsv:
         meta, rows, tsv_meta = _parse_tsv_with_meta_detailed(text)
         tsv_columns = _extract_tsv_header_columns(text)
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
@@ -1123,7 +1144,7 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
             )
         return {
             "schema_version": 1,
-            "status": meta.get("status", "ok"),
+            "status": _normalize_control_status(meta.get("status", "ok")),
             "reason": meta.get("reason"),
             "calibrated": False,
             "source_mode": "tsv",
@@ -1137,10 +1158,18 @@ def load_raw_search_input(path: Path) -> dict[str, Any]:
             "lots": [_normalize_raw_lot_record(r, ref_dt=ref_dt) for r in rows],
         }
 
-    raw = json.loads(text)
-    if isinstance(raw, dict) and isinstance(raw.get("lots"), list):
-        ref_dt = _parse_iso_ref_dt(raw.get("observed_at"))
-        raw["lots"] = [_normalize_raw_lot_record(r, ref_dt=ref_dt) if isinstance(r, dict) else r for r in raw["lots"]]
+    if not stripped:
+        return _json_layout_error_payload(path, f"Пустой JSON-файл --raw: {path.name}")
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return _json_layout_error_payload(path, f"Некорректный JSON в --raw ({path.name}): {exc}")
+    if isinstance(raw, dict):
+        if "status" in raw:
+            raw["status"] = _normalize_control_status(raw["status"])
+        if isinstance(raw.get("lots"), list):
+            ref_dt = _parse_iso_ref_dt(raw.get("observed_at"))
+            raw["lots"] = [_normalize_raw_lot_record(r, ref_dt=ref_dt) if isinstance(r, dict) else r for r in raw["lots"]]
     return raw
 
 
@@ -1170,7 +1199,7 @@ def _apply_detail_odometer_field(rec: dict[str, Any]) -> None:
 
 
 def load_raw_details_input(path: Path) -> Any:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     stripped = text.lstrip()
     is_tsv = (
         path.suffix.lower() == ".tsv"
@@ -1186,17 +1215,21 @@ def load_raw_details_input(path: Path) -> Any:
             norm = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             _normalize_detail_damage_placeholders(norm)
             raw_st = norm.get("status")
-            if isinstance(raw_st, str) and raw_st.strip() == "":
-                norm.pop("status", None)
-                raw_st = None
-            if "vehicle_status" not in norm and raw_st not in DETAIL_ROW_STATUSES and raw_st is not None:
+            if isinstance(raw_st, str):
+                raw_st = raw_st.strip() or None
+                if raw_st is None:
+                    norm.pop("status", None)
+
+            if isinstance(raw_st, str) and raw_st.lower() in DETAIL_ROW_STATUSES:
+                norm["status"] = raw_st.lower()
+            elif raw_st is not None and not norm.get("vehicle_status"):
                 norm["vehicle_status"] = norm.pop("status")
             norm.setdefault("status", "ok")
             _apply_detail_odometer_field(norm)
             lots.append(norm)
         return {
             "schema_version": 1,
-            "status": meta.get("status", "ok"),
+            "status": _normalize_control_status(meta.get("status", "ok")),
             "reason": meta.get("reason"),
             "source_mode": "tsv",
             "tsv_columns": tsv_columns,
@@ -1207,8 +1240,11 @@ def load_raw_details_input(path: Path) -> Any:
         }
 
     if not stripped:
-        return None
-    det = json.loads(text)
+        return _json_layout_error_payload(path, f"Пустой JSON-файл --details: {path.name}")
+    try:
+        det = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return _json_layout_error_payload(path, f"Некорректный JSON в --details ({path.name}): {exc}")
     if isinstance(det, list):
         det = {
             "schema_version": 1,
@@ -1220,8 +1256,7 @@ def load_raw_details_input(path: Path) -> Any:
         }
     elif isinstance(det, dict):
         det["source_mode"] = "json"
-        if "status" not in det:
-            det["status"] = "ok"
+        det["status"] = _normalize_control_status(det.get("status", "ok"))
         raw_lw = det.get("layout_warnings")
         det["layout_warnings"] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
     else:
@@ -1239,7 +1274,10 @@ def load_raw_details_input(path: Path) -> Any:
             _normalize_detail_damage_placeholders(nr)
             _apply_detail_odometer_field(nr)
             if status_val is not None:
-                nr["status"] = status_val
+                if isinstance(status_val, str) and status_val.strip().lower() in DETAIL_ROW_STATUSES:
+                    nr["status"] = status_val.strip().lower()
+                else:
+                    nr["status"] = status_val
             norm_lots.append(nr)
         det["lots"] = norm_lots
     return det
@@ -1985,6 +2023,24 @@ def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, A
 # Subcommand implementations
 # ---------------------------------------------------------------------------
 
+def _format_raw_validation_error(raw: Any, code: int, err: str | None) -> dict[str, Any]:
+    raw_dict = raw if isinstance(raw, dict) else {}
+    status_label = raw_dict.get("status") or {
+        EXIT_BLOCKED: "blocked",
+        EXIT_INCOMPLETE: "incomplete",
+        EXIT_LAYOUT: "layout_error",
+    }.get(code, "error")
+    warnings = raw_dict.get("layout_warnings")
+    if not isinstance(warnings, list):
+        warnings = [err] if (code == EXIT_LAYOUT and err) else []
+    return {
+        "status": status_label,
+        "exit_code": code,
+        "reason": err,
+        "layout_warnings": warnings,
+    }
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     common_rules, search_cfg, model_rules = load_configs(repo_root, args.search)
@@ -1996,7 +2052,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     raw = load_raw_search_input(Path(args.raw))
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
-        out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err, "layout_warnings": raw.get("layout_warnings", [])}
+        out = _format_raw_validation_error(raw, code, err)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 
@@ -2055,7 +2111,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     raw = load_raw_search_input(Path(args.raw))
     code, err = validate_raw_search(raw)
     if code != EXIT_OK:
-        out = {"status": raw.get("status", "error"), "exit_code": code, "reason": err, "layout_warnings": raw.get("layout_warnings", [])}
+        out = _format_raw_validation_error(raw, code, err)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return code
 

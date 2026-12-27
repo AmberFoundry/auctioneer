@@ -21,6 +21,10 @@
 
 ## 2026-12-27 (UTC)
 
+- **Устранение граничных кейсов загрузчиков `--raw` и `--details` в [`tools/monitor.py`](tools/monitor.py):**
+  - добавлена регистронезависимая нормализация управляющих статусов (`_normalize_control_status` для `# status=...`, JSON-корня и строк `details` в TSV/JSON: `NOT_FOUND`/`BLOCKED`/`Layout_Error`/`OK` больше не принимаются за `vehicle_status`);
+  - исправлен конфликт одновременных колонок `status` и пустой `vehicle_status` в `details.tsv` (пустая `vehicle_status` заполняется из `status`, а заполненная защищена от перезаписи с отклонением конфликтующего `status` кодом `4`);
+  - оба загрузчика переведены на `encoding="utf-8-sig"` (безопасное чтение файлов с UTF-8 BOM на Windows), унифицировано определение TSV/JSON, а пустой, битый (`JSONDecodeError`) и не-объектный JSON в `--raw`/`--details` теперь детерминированно возвращают `EXIT_LAYOUT (4)` без `AttributeError` в `cmd_plan`/`cmd_build`; добавлены регрессионные тесты в [`tests/test_monitor.py`](tests/test_monitor.py).
 - **Структурная валидация и проверка полноты `--details` в [`tools/monitor.py`](tools/monitor.py) (`build`):**
   - защищён TSV-парсер `_parse_tsv_with_meta` от строк с лишними табуляциями (`None in row` больше не вызывает `AttributeError`, а фиксируется как структурная аномалия); `load_raw_details_input` приведён к паритету с `load_raw_search_input` (`source_mode`, `tsv_columns`, `tsv_extra_column_rows`, верхнеуровневые `status`/`reason`/`layout_warnings` из `#`-метаданных TSV и JSON, включая голый массив `[...]`);
   - добавлен контракт-валидатор `validate_raw_details` (fail-fast до `evaluate_lots`/vPIC: проверка типа корня, верхнеуровневого статуса `blocked`/`layout_error`/`incomplete`, заголовка TSV с allowlist колонок, дубликатов/лишних табов, непустоты, построчных `status`/`lot_id`/`vin`/дубликатов/содержательной нагрузки для `status=ok` и пересечения с `--raw`) и проверка полноты покрытия `plan.detail_urls` в `cmd_build` (код `2` `incomplete` с `missing_detail_ids` до записи снапшота и `state/excluded_lots.json`);
