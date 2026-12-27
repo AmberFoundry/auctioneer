@@ -1,5 +1,54 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-24T21:16:14Z",
-  "lots": {}
+  "updated_at": "2026-12-27T22:44:14Z",
+  "lots": {
+    "1-65001296": {
+      "vin": "WA1DECF30P1144877",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Cert of title - salvage (AZ)",
+      "export_ok": true,
+      "loss_type": null,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "checked_at": "2026-12-27T22:41:22Z"
+    },
+    "1-72746796": {
+      "vin": "WA1BUCF36M1137227",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Certificate of title (MA)",
+      "export_ok": true,
+      "loss_type": null,
+      "secondary_damage": "Mechanical",
+      "secondary_checked": true,
+      "checked_at": "2026-12-27T22:41:22Z"
+    },
+    "1-75073416": {
+      "vin": "WA1DECF34R1123677",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Dlr only salvage/rebuildable (FL)",
+      "export_ok": true,
+      "loss_type": null,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "checked_at": "2026-12-27T22:41:22Z"
+    },
+    "1-81437646": {
+      "vin": "WA1EECF34N1097161",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Certificate of title (LA)",
+      "export_ok": true,
+      "loss_type": null,
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "checked_at": "2026-12-27T22:41:22Z"
+    }
+  }
 }

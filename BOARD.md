@@ -1,6 +1,6 @@
 # BOARD — Сводная доска `auctioneer`
 
-> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T20:01:18Z`.
+> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `2026-12-27T22:41:22Z`.
 > Всего автомобилей (VIN): **155** | Лотов: **155** | В торгах (`bidding`): **1** | В наблюдении (`watching`): **2** | Выиграно (`won`): **0** | Отклонено (`rejected`): **2** | Продано (`sold`): **48**.
 
 ---
@@ -42,7 +42,7 @@
 | [`1-65464556`](registry/lots/audi-q3-2021-2024/1-65464556.md) | [`139951`](registry/vehicles/audi-q3-2021-2024/WA1DECF31R1139951.md) | 2024 Premium 45 TFSI | 13k | **90.8** | `upcoming` | Bid $0 / BN $11,800 | `2026-12-29 18:00` | — |
 | [`0-46180456`](registry/lots/audi-q3-2021-2024/0-46180456.md) | [`063932`](registry/vehicles/audi-q3-2021-2024/WA1DECF30R1063932.md) | 2024 Premium 45 TFSI | 21k | **90.2** | `upcoming` | Bid $0 / Res $13,600 | `2026-12-30T17:30:00Z` | — |
 | [`0-46030941`](registry/lots/audi-q3-2021-2024/0-46030941.md) | [`035380`](registry/vehicles/audi-q3-2021-2024/WA1EECF33N1035380.md) | 2022 Premium Plus 45 TFSI | 47k | **90.0** | `upcoming` | Bid $0 / Res $10,175 / BN $10,175 | `2026-12-28T15:30:00Z` | — |
-| [`0-46366720`](registry/lots/audi-q3-2021-2024/0-46366720.md) | [`147142`](registry/vehicles/audi-q3-2021-2024/WA1EECF3XN1147142.md) | 2022 Premium Plus 45 TFSI | 47k | **90.0** | `upcoming` | Bid $2,650 | `2026-12-28T14:30:00Z` | — |
+| [`0-46366720`](registry/lots/audi-q3-2021-2024/0-46366720.md) | [`147142`](registry/vehicles/audi-q3-2021-2024/WA1EECF3XN1147142.md) | 2022 Premium Plus 45 TFSI | 47k | **90.0** | `upcoming` | Bid $3,050 | `2026-12-28T14:30:00Z` | — |
 | [`1-72261966`](registry/lots/audi-q3-2021-2024/1-72261966.md) | [`075749`](registry/vehicles/audi-q3-2021-2024/WA1DECF33R1075749.md) | 2024 Premium 45 TFSI | 34k | **87.7** | `upcoming` | Bid $0 / BN $11,500 | `2026-12-30 15:00` | — |
 | [`0-46593745`](registry/lots/audi-q3-2021-2024/0-46593745.md) | [`090570`](registry/vehicles/audi-q3-2021-2024/WA1EECF38N1090570.md) | 2022 Premium Plus 45 TFSI | 51k | **87.6** | `upcoming` | Bid $0 / Res $4,800 | `2026-12-28T15:30:00Z` | — |
 | [`1-80930476`](registry/lots/audi-q3-2021-2024/1-80930476.md) | [`140804`](registry/vehicles/audi-q3-2021-2024/WA1BUCF30M1140804.md) | 2021 Premium Plus 40 TFSI | 33k | **87.3** | `upcoming` | Bid $0 / Res $12,512 | `2026-12-28 15:00` | no_export |
