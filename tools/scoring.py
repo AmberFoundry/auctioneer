@@ -159,17 +159,11 @@ def _fmt_signed_usd(val: int | float | None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 1. Desirability Score (D)
+# 1. Desirability Score (D) — pure math delegated to `tools/registry.py`
 # ---------------------------------------------------------------------------
 
-def compute_s_mileage(mileage_k: float | None, v_max: float = 75.0, p: float = 3.0) -> float | None:
-    """Cubic (power) mileage score on [0, v_max]. Never extrapolates outside range."""
-    if mileage_k is None or v_max <= 0 or p <= 1.0:
-        return None
-    v = float(mileage_k)
-    if v < 0.0 or v > float(v_max):
-        return None
-    return 100.0 * (1.0 - ((v / float(v_max)) ** float(p)))
+compute_s_mileage = reg.compute_s_mileage
+compute_desirability = reg.compute_desirability
 
 
 def extract_trim_and_engine(
@@ -227,123 +221,6 @@ def extract_trim_and_engine(
         "engine": engine_out,
         "source": source,
         "notes": vin_notes,
-    }
-
-
-def compute_desirability(
-    profile: dict[str, Any],
-    year: int | None,
-    trim: str | None,
-    engine: str | None,
-    mileage_k: float | None,
-    confirmed_packages: list[str] | None = None,
-) -> dict[str, Any]:
-    """Compute exact D or provisional [D_min, D_max] interval when active criteria are missing."""
-    weights_raw = profile.get("weights") or {}
-    weights = {k: float(v) for k, v in weights_raw.items() if float(v) > 0.0}
-    w_sum = sum(weights.values())
-    if w_sum <= 0.0:
-        raise ValueError(f"Profile {profile.get('search_id')} has non-positive weight sum")
-
-    mileage_cfg = profile.get("mileage") or {}
-    v_max = float(mileage_cfg.get("v_max", 75.0))
-    p = float(mileage_cfg.get("p", 3.0))
-
-    scores: dict[str, float | None] = {}
-    missing: list[str] = []
-    package_applied: list[dict[str, Any]] = []
-
-    # s_trim (trim x MY + confirmed Window Sticker packages)
-    s_trim: float | None = None
-    base_trim_score: float | None = None
-    if trim and year is not None:
-        t_map = (profile.get("trim_by_year") or {}).get(trim)
-        if isinstance(t_map, dict):
-            raw_val = t_map.get(str(year))
-            if raw_val is None:
-                raw_val = t_map.get(year)
-            if raw_val is not None:
-                base_trim_score = float(raw_val)
-                s_trim = base_trim_score
-                if confirmed_packages:
-                    opt_cfg = (profile.get("option_bonuses") or {}).get(trim) or {}
-                    pkg_map = opt_cfg.get("packages") or {}
-                    cap = float(opt_cfg.get("max_trim_score", 100.0))
-                    for pkg in confirmed_packages:
-                        pk = str(pkg).strip().lower()
-                        if pk in pkg_map:
-                            bonus = float(pkg_map[pk])
-                            s_trim = min(cap, s_trim + bonus)
-                            package_applied.append({"package": pk, "bonus": bonus})
-    scores["trim"] = s_trim
-
-    # s_mileage
-    scores["mileage"] = compute_s_mileage(mileage_k, v_max=v_max, p=p)
-
-    # s_engine
-    s_engine: float | None = None
-    if engine:
-        eng_map = profile.get("engine_scores") or {}
-        if engine in eng_map:
-            s_engine = float(eng_map[engine])
-    scores["engine"] = s_engine
-
-    # s_year (optional, 0 weight for current single-generation profiles)
-    s_year: float | None = None
-    if year is not None:
-        yr_map = profile.get("year_scores") or {}
-        raw_y = yr_map.get(str(year)) if isinstance(yr_map, dict) else None
-        if raw_y is None and isinstance(yr_map, dict):
-            raw_y = yr_map.get(year)
-        if raw_y is not None:
-            s_year = float(raw_y)
-    scores["year"] = s_year
-
-    for crit in weights:
-        if scores.get(crit) is None:
-            missing.append(crit)
-
-    if not missing:
-        d_raw = sum(weights[c] * float(scores[c]) for c in weights) / w_sum
-        return {
-            "d_raw": round(d_raw, 6),
-            "d_display": round(d_raw, 1),
-            "d_min": round(d_raw, 1),
-            "d_max": round(d_raw, 1),
-            "provisional": False,
-            "missing": [],
-            "weights": weights,
-            "components": {
-                "trim": round(s_trim, 1) if s_trim is not None else None,
-                "trim_base": round(base_trim_score, 1) if base_trim_score is not None else None,
-                "mileage": round(scores["mileage"], 1) if scores["mileage"] is not None else None,
-                "mileage_raw": round(scores["mileage"], 6) if scores["mileage"] is not None else None,
-                "engine": round(s_engine, 1) if s_engine is not None else None,
-                "year": round(s_year, 1) if s_year is not None else None,
-            },
-            "confirmed_packages_applied": package_applied,
-        }
-
-    # Provisional interval: substitute 0 for lower bound and 100 for upper bound on missing active criteria
-    d_min_raw = sum(weights[c] * (0.0 if scores.get(c) is None else float(scores[c])) for c in weights) / w_sum
-    d_max_raw = sum(weights[c] * (100.0 if scores.get(c) is None else float(scores[c])) for c in weights) / w_sum
-    return {
-        "d_raw": None,
-        "d_display": None,
-        "d_min": round(d_min_raw, 1),
-        "d_max": round(d_max_raw, 1),
-        "provisional": True,
-        "missing": missing,
-        "weights": weights,
-        "components": {
-            "trim": round(s_trim, 1) if s_trim is not None else None,
-            "trim_base": round(base_trim_score, 1) if base_trim_score is not None else None,
-            "mileage": round(scores["mileage"], 1) if scores["mileage"] is not None else None,
-            "mileage_raw": round(scores["mileage"], 6) if scores["mileage"] is not None else None,
-            "engine": round(s_engine, 1) if s_engine is not None else None,
-            "year": round(s_year, 1) if s_year is not None else None,
-        },
-        "confirmed_packages_applied": package_applied,
     }
 
 
@@ -954,9 +831,12 @@ def compute_value_assessment(
     buf = _parse_float_or_none(vi.get("buffer_usd"))
     if buf is None:
         buf = float(va_cfg.get("default_buffer_usd", 800))
-    v_limit = _parse_float_or_none(vi.get("v_limit_usd"))
+    # Local all-in cost target T inside lot.value (decoupled from owner's bid limit `lot.v_limit_usd`)
+    target_all_in = _parse_float_or_none(
+        vi.get("target_all_in_usd") if vi.get("target_all_in_usd") is not None else vi.get("v_limit_usd")
+    )
 
-    # Scenarios & b_max when repair + market (or v_limit) are known
+    # Scenarios & b_max when repair + market (or target_all_in) are known
     scenarios: dict[str, Any] = {}
     b_max_targets: dict[str, Any] = {}
 
@@ -981,7 +861,7 @@ def compute_value_assessment(
                     sc_info["discount_if_2020_build_pct"] = round(100.0 * eq20 / eff_mv, 1)
         scenarios[sc_name] = sc_info
 
-        # Solve b_max for target discounts and optional V_limit
+        # Solve b_max for target discounts and optional target_all_in_usd
         targets_map: dict[str, int | None] = {}
         if eff_mv is not None and eff_mv > 0:
             for disc in (va_cfg.get("target_discounts_pct") or [0, 15, 20]):
@@ -999,9 +879,9 @@ def compute_value_assessment(
                     broker_fee_usd=broker_override,
                     override_auction_fees_usd=fees_override,
                 )
-        if v_limit is not None and v_limit > 0:
-            targets_map["v_limit"] = solve_b_max(
-                target_total_usd=v_limit,
+        if target_all_in is not None and target_all_in > 0:
+            targets_map["target_all_in"] = solve_b_max(
+                target_total_usd=target_all_in,
                 va_cfg=va_cfg,
                 auction=auction,
                 is_clean_title=is_clean_title,
@@ -1046,7 +926,7 @@ def compute_value_assessment(
         "market_vin_tier": vin_tier,
         "effective_market_value_usd": eff_mv,
         "market_source": vi.get("market_source"),
-        "v_limit_usd": v_limit,
+        "target_all_in_usd": target_all_in,
         "scenarios": scenarios,
         "b_max": b_max_targets,
     }
@@ -1113,9 +993,12 @@ def _enrich_discovered_lots(
             if profile
             else {"trim": None, "engine": None, "source": "no_profile", "notes": []}
         )
-        # Prefer explicit passport trim/engine if already confirmed
-        canon_trim = te["trim"] or (None if veh.get("trim") in (None, "unknown") else str(veh.get("trim")))
-        canon_engine = te["engine"] or veh.get("engine")
+        # Prefer SSOT vehicle passport trim/engine over local VIN re-decode (never downgrade triage/window_sticker!)
+        passport_trim = str(veh.get("trim") or "").strip()
+        passport_trim_known = passport_trim if (passport_trim and passport_trim.lower() != "unknown") else None
+        passport_engine = str(veh.get("engine") or "").strip() or None
+        canon_trim = passport_trim_known or te["trim"]
+        canon_engine = passport_engine or te["engine"]
 
         h_cur = hist_blk.get("current_resolved") or {}
         live_prices = {
@@ -1165,7 +1048,7 @@ def _enrich_discovered_lots(
             "seller_status": lst.get("seller_status"),
             "fact": fact,
             "live_prices": live_prices,
-            "existing_desire": lot.get("desire"),
+            "existing_desire": reg.compute_lot_desire(veh_obj, lot, scoring_cfg),
             "existing_repair": lot.get("repair"),
             "existing_value": lot.get("value"),
         })
@@ -1280,6 +1163,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 missing.append("repair:body_damage_map")
             if lot.get("year") and (decl_yr - int(lot["year"])) >= cliff and not lot.get("manufacture_year"):
                 missing.append("repair:my2021_door_jamb_manufacture_year")
+            if lot.get("manufacture_year") is not None and any(
+                isinstance(g, dict) and g.get("code") == "my2021_manufacture_year_unverified"
+                for g in (rep.get("gates") or [])
+            ):
+                missing.append("repair:stale_my2021_gate_resolved")
         if "value" in axes:
             val = lot.get("existing_value") or {}
             if not (val.get("scenarios") or {}).get("expected"):
@@ -1288,6 +1176,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 missing.append("value:myauto_ge_comparables")
             if lot.get("year") and (decl_yr - int(lot["year"])) >= cliff and not lot.get("manufacture_year"):
                 missing.append("value:my2021_door_jamb_manufacture_year")
+            v_mfg = (val.get("customs") or {}).get("manufacture_year")
+            if lot.get("manufacture_year") is not None and v_mfg is not None and int(v_mfg) != int(lot["manufacture_year"]):
+                missing.append("value:stale_manufacture_year_changed")
 
         plan_items.append({
             "lot_id": lot["lot_id"],
@@ -1335,9 +1226,17 @@ def _deep_merge_obs(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str,
 
 
 def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[str, Any]:
-    """Write ONLY the computed axis block(s) into registry/lots/ and permanent passport facts into registry/vehicles/."""
+    """Write ONLY `repair` / `value` axis blocks into registry/lots/ and passport facts via `reg.apply_vehicle_facts()`.
+
+    Never modifies owner fields (`decision`, `v_limit_usd`, `counteroffer_usd`) and never writes derived `desire` into YAML.
+    """
     axes = list(report.get("axes") or ["desire", "repair", "value"])
     scored_at = str(report.get("scored_at") or utc_now_iso())
+    scoring_cfg = load_scoring_config(repo_root)
+    searches = reg.load_searches(repo_root)
+    search_by_line = {str(s.get("line") or sid): s for sid, s in searches.items()}
+    model_rules_cache = _load_model_rules_cache(repo_root, scoring_cfg)
+
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
     lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1355,49 +1254,75 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
             continue
         lot = lots[lid]
         vin = str(lot["vin"]).upper()
+        line = str(lot.get("line") or "")
         vobj = vehicles.get(vin)
 
-        # Permanent vehicle passport updates (from door jamb sticker / Window Sticker)
+        # Permanent vehicle passport updates via single core gatekeeper (validated + provenance tracked!)
         p_upd = item.get("vehicle_passport_updates") or {}
         if vobj is not None and p_upd:
-            veh = vobj.setdefault("vehicle", {})
-            veh_changed = False
-            for pk in ("trim", "manufacture_year", "manufacture_date_raw", "window_sticker_source"):
-                if p_upd.get(pk) is not None and veh.get(pk) != p_upd[pk]:
-                    veh[pk] = p_upd[pk]
-                    veh_changed = True
-            if p_upd.get("confirmed_packages"):
-                merged_pkgs = sorted(set(veh.get("confirmed_packages") or []) | set(p_upd["confirmed_packages"]))
-                if merged_pkgs != (veh.get("confirmed_packages") or []):
-                    veh["confirmed_packages"] = merged_pkgs
-                    veh_changed = True
-            if veh_changed:
-                updated_vehicles.append(vin)
+            v_facts: dict[str, Any] = {}
+            for pk in ("trim", "manufacture_year", "manufacture_date_raw", "confirmed_packages", "window_sticker_source"):
+                if p_upd.get(pk) is not None:
+                    v_facts[pk] = p_upd[pk]
+            if v_facts:
+                ev_str = (
+                    p_upd.get("evidence")
+                    or v_facts.get("window_sticker_source")
+                    or (f"B-pillar certification label {v_facts['manufacture_date_raw']}" if v_facts.get("manufacture_date_raw") else None)
+                )
+                has_ws = bool(v_facts.get("confirmed_packages") or v_facts.get("window_sticker_source"))
+                has_mfg = bool(v_facts.get("manufacture_year") is not None or v_facts.get("manufacture_date_raw"))
+                ev_low = str(ev_str or "").lower()
+                sticker_hint = any(k in ev_low for k in ("шильдик", "табличк", "sticker", "b-pillar", "tire", "255/40", "215/65", "235/50"))
+                base_src = "window_sticker" if has_ws else ("door_sticker" if (has_mfg or sticker_hint) else "triage_visual")
+                field_sources: dict[str, str] = {}
+                if "confirmed_packages" in v_facts or "window_sticker_source" in v_facts:
+                    field_sources["confirmed_packages"] = "window_sticker"
+                    field_sources["window_sticker_source"] = "window_sticker"
+                if "manufacture_year" in v_facts or "manufacture_date_raw" in v_facts:
+                    mfg_src = "window_sticker" if has_ws else "door_sticker"
+                    field_sources["manufacture_year"] = mfg_src
+                    field_sources["manufacture_date_raw"] = mfg_src
+                vres = reg.apply_vehicle_facts(
+                    vobj,
+                    facts=v_facts,
+                    source=base_src,
+                    actor="scoring",
+                    observed_at=scored_at,
+                    model_rules=model_rules_cache.get(line),
+                    search_cfg=search_by_line.get(line),
+                    scoring_cfg=scoring_cfg,
+                    lot_id=lid,
+                    evidence=ev_str,
+                    field_sources=field_sources,
+                )
+                if vres["changed"]:
+                    updated_vehicles.append(vin)
 
-        # Granularly update ONLY the axis/axes included in this run (NEVER overwrite other axes!)
-        if "desire" in axes and item.get("desire") is not None:
-            d_blk = dict(item["desire"])
-            d_blk["computed_at"] = scored_at
-            lot["desire"] = d_blk
+        # Granularly update ONLY stored axis blocks (`repair` / `value`); `desire` is a pure derived projection
+        lot_mutated = False
         if "repair" in axes and item.get("repair") is not None:
             r_blk = dict(item["repair"])
             r_blk["evaluated_at"] = scored_at
             lot["repair"] = r_blk
+            lot_mutated = True
         if "value" in axes and item.get("value") is not None:
             v_blk = dict(item["value"])
             v_blk["evaluated_at"] = scored_at
             lot["value"] = v_blk
-            if item.get("v_limit_usd") is not None:
-                lot["v_limit_usd"] = int(round(float(item["v_limit_usd"])))
+            lot_mutated = True
 
-        reg.save_lot_card(repo_root, lot, vobj, sibling_lots=lots_by_vin.get(vin, []))
-        updated_lots.append(lid)
+        if lot_mutated or vin in updated_vehicles:
+            reg.save_lot_card(repo_root, lot, vobj, sibling_lots=lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            updated_lots.append(lid)
 
-    # Sync vehicle backlinks & regenerate BOARD.md
+    # Sync vehicle backlinks, re-render sibling lots for updated vehicles, & regenerate BOARD.md
     affected_vins = {lots[lid]["vin"] for lid in updated_lots} | set(updated_vehicles)
-    for vin in affected_vins:
+    for vin in sorted(affected_vins):
         if vin in vehicles:
-            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []))
+            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            if vin in updated_vehicles:
+                reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
 
     reg.write_board(repo_root, generated_at=scored_at, sync_vehicles=False)
     return {
@@ -1470,17 +1395,23 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             passport_updates["confirmed_packages"] = list(obs["confirmed_packages"])
         if obs.get("window_sticker_source"):
             passport_updates["window_sticker_source"] = str(obs["window_sticker_source"])
+        if obs.get("evidence"):
+            passport_updates["evidence"] = str(obs["evidence"]).strip()
 
         d_res = None
         if "desire" in axes:
-            d_res = compute_desirability(
-                profile=profile,
-                year=lot.get("year"),
-                trim=eff_trim,
-                engine=lot.get("canonical_engine"),
-                mileage_k=lot.get("mileage_k"),
-                confirmed_packages=eff_pkgs,
-            )
+            scored_trims = profile.get("trim_by_year") or {}
+            if eff_trim and str(eff_trim).strip().lower() != "unknown" and eff_trim not in scored_trims:
+                d_res = None
+            else:
+                d_res = compute_desirability(
+                    profile=profile,
+                    year=lot.get("year"),
+                    trim=None if (eff_trim and str(eff_trim).strip().lower() == "unknown") else eff_trim,
+                    engine=lot.get("canonical_engine"),
+                    mileage_k=lot.get("mileage_k"),
+                    confirmed_packages=eff_pkgs,
+                )
 
         r_res = None
         if "repair" in axes:
@@ -1509,7 +1440,6 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             r_res = compute_restoration_risk(scoring_cfg=scoring_cfg, obs_rr=merged_rr, gates=gates)
 
         v_res = None
-        v_limit_out = None
         if "value" in axes:
             prev_v = lot.get("existing_value") or {}
             prev_vi: dict[str, Any] = {}
@@ -1526,10 +1456,10 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
                 prev_vi["buffer_usd"] = prev_v["scenarios"]["expected"].get("buffer_usd")
             if (prev_v.get("scenarios") or {}).get("high"):
                 prev_vi["repair_high_usd"] = prev_v["scenarios"]["high"].get("repair_usd")
-            if lot.get("v_limit_usd") is not None:
-                prev_vi["v_limit_usd"] = lot["v_limit_usd"]
+            prev_t_cap = prev_v.get("target_all_in_usd") if prev_v.get("target_all_in_usd") is not None else prev_v.get("v_limit_usd")
+            if prev_t_cap is not None:
+                prev_vi["target_all_in_usd"] = prev_t_cap
             merged_vi = _deep_merge_obs(prev_vi, obs.get("value_inputs") or {})
-            v_limit_out = (obs.get("value_inputs") or {}).get("v_limit_usd")
 
             raw_sd = str(lot.get("sale_doc") or "")
             doc_cls = mon.classify_sale_doc(re.sub(r"\s*\([^)]+\)\s*$", "", raw_sd).strip(), common_rules) if raw_sd else "salvage"
@@ -1555,14 +1485,13 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             "auction_state": lot["auction_state"],
             "decision": lot["decision"],
             "year": lot.get("year"),
-            "canonical_trim": lot.get("canonical_trim"),
+            "canonical_trim": eff_trim,
             "canonical_engine": lot.get("canonical_engine"),
             "mileage_k": lot.get("mileage_k"),
-            "desire": d_res if d_res is not None else lot.get("existing_desire"),
+            "desire": d_res if "desire" in axes else lot.get("existing_desire"),
             "repair": r_res if r_res is not None else lot.get("existing_repair"),
             "value": v_res if v_res is not None else lot.get("existing_value"),
             "vehicle_passport_updates": passport_updates,
-            "v_limit_usd": v_limit_out,
         })
 
     chat_md = render_chat_summary(results, scored_at, axes)
@@ -1628,7 +1557,7 @@ def cmd_calc_v(args: argparse.Namespace) -> int:
         "market_asking_median_usd": args.market_asking,
         "market_vin_tier": args.vin_tier,
         "effective_market_value_usd": args.market,
-        "v_limit_usd": args.v_limit,
+        "target_all_in_usd": args.target_all_in if args.target_all_in is not None else args.v_limit,
     }
     res = compute_value_assessment(
         va_cfg=va_cfg,
@@ -1855,7 +1784,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cv.add_argument("--market", type=float, default=None, help="Effective Georgia market value (USD)")
     sp_cv.add_argument("--market-asking", type=float, default=None, help="myauto.ge asking median (USD)")
     sp_cv.add_argument("--vin-tier", choices=["light", "medium", "heavy"], default=None)
-    sp_cv.add_argument("--v-limit", type=float, default=None)
+    sp_cv.add_argument("--target-all-in", type=float, default=None, help="Optional target all-in landed+repair cap T (USD) for b_max")
+    sp_cv.add_argument("--v-limit", type=float, default=None, help="Deprecated alias for --target-all-in")
     sp_cv.set_defaults(func=cmd_calc_v)
 
     sp_pub = sub.add_parser("publish", help="Write axis report to registry/ + BOARD.md and commit to main")

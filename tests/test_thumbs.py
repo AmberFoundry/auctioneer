@@ -197,20 +197,21 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
             ("WA1GAAFY1R2000111", "1-99999999"),
         ]:
             v = {
-                "schema_version": 2, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
+                "schema_version": 3, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
                 "vehicle": {"make": "Audi", "model": "Q5", "year": 2022, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-26T00:00:00Z"},
+                "provenance": {},
                 "external_history_rounds": [],
             }
             l = {
-                "schema_version": 2, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
                 "platform": "IAAI" if lid.startswith("0-") else "Copart",
-                "url": f"https://bid.cars/en/lot/{lid}", "iaai_item_id": None,
+                "url": f"https://bid.cars/en/lot/{lid}",
                 "first_seen_at": "2026-12-26T00:00:00Z", "last_seen_at": "2026-12-26T00:00:00Z",
                 "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-26T0000Z.csv",
                 "auction_state": "upcoming", "decision": "new", "decision_reason": None, "decision_at": None,
                 "v_limit_usd": None, "counteroffer_usd": None,
-                "listing": {"mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 0, "buy_now_usd": None},
-                "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+                "listing": {"mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 0, "buy_now_usd": None, "open_questions": []},
+                "media": None, "history": None, "repair": None, "value": None,
             }
             reg.save_vehicle_card(self.tmp, v, [l])
             reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
@@ -244,20 +245,23 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertEqual(rep["missing_count"], 0)
 
         lots = reg.load_all_lots(self.tmp)
-        self.assertTrue(lots["0-46506882"]["listing"]["thumb_url"].startswith("https://vis.iaai.com/resizer?"))
-        self.assertTrue(lots["0-46506882"]["listing"]["thumb_fallback_url"].startswith("https://vinscan.ge/api/img/"))
-        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue(lots["0-46506882"]["media"]["thumb_url"].startswith("https://vis.iaai.com/resizer?"))
+        self.assertTrue(lots["0-46506882"]["media"]["thumb_fallback_url"].startswith("https://vinscan.ge/api/img/"))
+        self.assertEqual(lots["0-46506882"]["media"]["source"], "vinscan")
+        self.assertNotIn("thumb_url", lots["0-46506882"]["listing"])
+        self.assertEqual(lots["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertEqual(lots["1-99999999"]["media"]["source"], "local_webp")
         self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
 
         # Both registry audit and thumbs audit pass
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
         self.assertEqual(thumbs.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-        # Exported JSON carries thumb_url + thumb_fallback_url
+        # Exported JSON carries media.thumb_url + media.thumb_fallback_url
         bundle = reg.build_board_json(self.tmp, commit_sha="deadbeef")
         by_id = {x["lot_id"]: x for x in bundle["lots"]}
-        self.assertEqual(by_id["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
-        self.assertTrue(by_id["0-46506882"]["listing"]["thumb_url"].startswith("https://vis.iaai.com/"))
+        self.assertEqual(by_id["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertTrue(by_id["0-46506882"]["media"]["thumb_url"].startswith("https://vis.iaai.com/"))
 
         # Deleting the local WebP file causes registry audit to fail!
         (self.tmp / "docs" / "thumbs" / "1-99999999.webp").unlink()
@@ -279,7 +283,7 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertEqual(rep["fallback_local_count"], 1)
         self.assertEqual(rep["missing_count"], 0)
         lots = reg.load_all_lots(self.tmp)
-        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertEqual(lots["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
         self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
 
     def test_import_webp_manifest_data_url(self) -> None:
@@ -289,7 +293,7 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         rc = thumbs.main(["--repo-root", str(self.tmp), "import-webp", "--manifest", str(manifest), "--write"])
         self.assertEqual(rc, 0)
         lots = reg.load_all_lots(self.tmp)
-        self.assertEqual(lots["1-99999999"]["listing"]["thumb_url"], "thumbs/1-99999999.webp")
+        self.assertEqual(lots["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
         self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
 
     def test_convert_raster_to_webp_via_encoder_if_available(self) -> None:

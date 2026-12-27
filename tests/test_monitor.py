@@ -208,19 +208,21 @@ class TestEndToEndPipeline(unittest.TestCase):
             ("WA1GAAFY1R2000111", "1-70783406", 2024, "Premium", "rejected", "heavy damage"),
         ]:
             v = {
-                "schema_version": 2, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
+                "schema_version": 3, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
                 "vehicle": {"make": "Audi", "model": "Q5", "year": yr, "manufacture_year": None, "manufacture_date_raw": None, "trim": tr, "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                "provenance": {},
                 "external_history_rounds": [],
             }
             l = {
-                "schema_version": 2, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
                 "platform": "IAAI" if lid.startswith("0-") else "Copart", "url": f"https://bid.cars/en/lot/{lid}",
-                "iaai_item_id": None, "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-22T07:06:00Z",
+                "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-22T07:06:00Z",
                 "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-22T0706Z.csv",
                 "auction_state": "upcoming", "decision": dec, "decision_reason": reas, "decision_at": None,
                 "v_limit_usd": None, "counteroffer_usd": None,
-                "listing": {"mileage_k": 15, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Arbella Insurance Company", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston (MA)", "damage": "Front end", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 18000, "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 0, "buy_now_usd": None, "thumb_url": "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300" if lid == "0-46616776" else None, "thumb_fallback_url": "https://vinscan.ge/api/img/test.webp?src=x&w=400" if lid == "0-46616776" else None},
-                "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+                "listing": {"mileage_k": 15, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Arbella Insurance Company", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston (MA)", "damage": "Front end", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 18000, "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 0, "buy_now_usd": None, "open_questions": []},
+                "media": {"thumb_url": "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300", "thumb_fallback_url": "https://vinscan.ge/api/img/test.webp?src=x&w=400", "source": "vinscan", "resolved_at": "2026-12-22T07:06:00Z"} if lid == "0-46616776" else None,
+                "history": None, "repair": None, "value": None,
             }
             reg.save_vehicle_card(self.tmp, v, [l])
             reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
@@ -335,12 +337,15 @@ class TestEndToEndPipeline(unittest.TestCase):
         lots_after = reg.load_all_lots(self.tmp)
         vehicles_after = reg.load_all_vehicles(self.tmp)
         self.assertEqual(lots_after["0-46616776"]["decision"], "watching")  # preserved!
-        self.assertEqual(lots_after["0-46616776"]["listing"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300")  # preserved!
-        self.assertEqual(lots_after["0-46616776"]["listing"]["thumb_fallback_url"], "https://vinscan.ge/api/img/test.webp?src=x&w=400")  # preserved!
+        self.assertEqual(lots_after["0-46616776"]["media"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300")  # preserved!
+        self.assertEqual(lots_after["0-46616776"]["media"]["thumb_fallback_url"], "https://vinscan.ge/api/img/test.webp?src=x&w=400")  # preserved!
+        self.assertNotIn("thumb_url", lots_after["0-46616776"]["listing"])
         self.assertEqual(lots_after["0-46473155"]["auction_state"], "disappeared")
         self.assertIn("1-88888888", lots_after)
         self.assertIn("1-99999999", lots_after)
-        self.assertIsNotNone(lots_after["1-88888888"]["desire"])  # auto-computed D!
+        self.assertNotIn("desire", lots_after["1-88888888"])  # pure derived projection (omitted from YAML)!
+        sc_cfg = reg.load_scoring_config(self.tmp)
+        self.assertIsNotNone(reg.compute_lot_desire(vehicles_after["WA1GAAFY2R2000222"], lots_after["1-88888888"], sc_cfg))
         self.assertIn("WA1GAAFY2R2000222", vehicles_after)
         # Relist VIN card links BOTH 1-70783406 and 1-99999999
         relist_v_text = (self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1GAAFY1R2000111.md").read_text(encoding="utf-8")
@@ -965,6 +970,43 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertIn("0-46616776", board_txt)
         self.assertNotIn("0-46473155", board_txt)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_t5_media_layer_isolation_and_legacy_listing_thumb_rejected(self) -> None:
+        import thumbs  # noqa: WPS433
+
+        # 1) monitor.publish --thumbs-mode off updates listing while preserving lot.media untouched
+        raw_p = self.tmp / "raw_t5.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-27T01:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
+                "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
+                "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-30 14:30", "current_bid_usd": 3333, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        rep_p = self.tmp / "build_t5.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--out", str(rep_p)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+
+        lot = reg.load_all_lots(self.tmp)["0-46616776"]
+        self.assertEqual(lot["listing"]["current_bid_usd"], 3333)
+        self.assertEqual(lot["media"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300")
+        self.assertEqual(lot["media"]["source"], "vinscan")
+        self.assertNotIn("thumb_url", lot["listing"])
+
+        # 2) Legacy listing.thumb_url injected directly into YAML on disk is rejected by both registry.audit and thumbs.audit
+        lot_path = self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "0-46616776.md"
+        raw_md = lot_path.read_text(encoding="utf-8")
+        lot_path.write_text(
+            raw_md.replace("  open_questions: []\n", "  open_questions: []\n  thumb_url: https://vis.iaai.com/resizer?imageKeys=bad&width=400&height=300\n", 1),
+            encoding="utf-8",
+            newline="\n",
+        )
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
+        self.assertEqual(thumbs.main(["--repo-root", str(self.tmp), "audit"]), thumbs.EXIT_AUDIT_FAIL)
 
     def test_js_extractor_runs_under_node_mock_dom(self) -> None:
         js_test = REPO_ROOT / "tests" / "test_extract.mjs"

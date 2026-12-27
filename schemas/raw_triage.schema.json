@@ -30,9 +30,14 @@
           },
           "body": { "type": ["string", "null"] },
           "drive": { "type": ["string", "null"] },
+          "source": {
+            "type": ["string", "null"],
+            "enum": ["door_sticker", "triage_visual", null],
+            "description": "Verification source for trim/body/drive (defaults to door_sticker when tire/certification label is cited, else triage_visual). Manufacture year always uses door_sticker."
+          },
           "evidence": {
             "type": ["string", "null"],
-            "description": "Short factual note citing photo numbers, tire size sticker, and visual markers."
+            "description": "Short factual note citing photo numbers, tire size sticker, and visual markers (persisted into vehicle.provenance)."
           }
         }
       }

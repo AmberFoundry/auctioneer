@@ -285,27 +285,33 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
                 )
 
             v = {
-                "schema_version": 2, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "schema_version": 3, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
                 "vehicle": {"make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                "provenance": {},
                 "external_history_rounds": [],
             }
             l = {
-                "schema_version": 2, "entity": "lot", "lot_id": "1-78334576", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
-                "platform": "Copart", "url": "https://bid.cars/en/lot/1-78334576", "iaai_item_id": None,
+                "schema_version": 3, "entity": "lot", "lot_id": "1-78334576", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "platform": "Copart", "url": "https://bid.cars/en/lot/1-78334576",
                 "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
                 "auction_state": "pending_result", "decision": "watching", "decision_reason": None, "decision_at": None,
                 "v_limit_usd": None, "counteroffer_usd": None,
-                "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-23 15:00", "current_bid_usd": 2400, "buy_now_usd": None},
-                "history": {"last_checked_at": "2026-12-23T16:53:53Z", "sold_confirmed": False, "latest_status": "On Approval", "sale_type": "On Minimum Bid", "seller_reserve_usd": 12259, "current_resolved": {"current_bid_usd": 11000, "seller_reserve_usd": 12259, "buy_now_usd": None, "sale_type": "On Minimum Bid", "rounds_count": 1}, "rounds": [], "unresolved_conflicts": [], "coverage": {}},
-                "desire": None, "repair": None, "value": None, "open_questions": [],
+                "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-23 15:00", "current_bid_usd": 2400, "buy_now_usd": None, "open_questions": []},
+                "media": None,
+                "history": {"iaai_item_id": None, "last_checked_at": "2026-12-23T16:53:53Z", "sold_confirmed": False, "latest_status": "On Approval", "sale_type": "On Minimum Bid", "seller_reserve_usd": 12259, "current_resolved": {"current_bid_usd": 11000, "seller_reserve_usd": 12259, "buy_now_usd": None, "sale_type": "On Minimum Bid", "rounds_count": 1}, "rounds": [], "unresolved_conflicts": [], "coverage": {}},
+                "repair": None, "value": None,
             }
             reg.save_vehicle_card(root, v, [l])
             reg.save_lot_card(root, l, v, sibling_lots=[l])
 
-            # 1) Run DESIRE only
+            sc_cfg = reg.load_scoring_config(root)
+
+            # 1) Run DESIRE only (derived projection: not stored in YAML!)
             self.assertEqual(sc.main(["--repo-root", str(root), "desire", "--lots", "1-78334576", "--write"]), 0)
             after_d = reg.load_all_lots(root)["1-78334576"]
-            self.assertEqual(after_d["desire"]["d_display"], 96.2)
+            v_after_d = reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]
+            self.assertNotIn("desire", after_d)
+            self.assertEqual(reg.compute_lot_desire(v_after_d, after_d, sc_cfg)["d_display"], 96.2)
             self.assertIsNone(after_d["repair"])
             self.assertIsNone(after_d["value"])
 
@@ -317,6 +323,7 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
                     "lot_id": "1-78334576",
                     "manufacture_year": 2021,
                     "manufacture_date_raw": "04/21",
+                    "evidence": "Photo 11: B-pillar certification label 04/21",
                     "restoration_risk": {
                         "dashboard": {"ignition_state": "engine_running", "warnings": []},
                         "body_map": {"front_bumper": "deformed", "hood": "intact"},
@@ -332,13 +339,16 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(sc.main(["--repo-root", str(root), "repair", "--obs", str(obs_r), "--lots", "1-78334576", "--write"]), 0)
             after_r = reg.load_all_lots(root)["1-78334576"]
-            self.assertEqual(after_r["desire"]["d_display"], 96.2)  # NOT overwritten!
             self.assertEqual(after_r["repair"]["r_display"], 10.0)
             self.assertIsNone(after_r["value"])
-            # Passport updated permanently on Vehicle card
-            self.assertEqual(reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]["vehicle"]["manufacture_year"], 2021)
+            # Passport updated permanently on Vehicle card with provenance!
+            v_after_r = reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]
+            self.assertEqual(v_after_r["vehicle"]["manufacture_year"], 2021)
+            self.assertEqual(v_after_r["provenance"]["manufacture_year"]["source"], "door_sticker")
+            self.assertEqual(reg.compute_lot_desire(v_after_r, after_r, sc_cfg)["d_display"], 96.2)
 
-            # 3) Run VALUE only -> uses manufacture_year=2021 from Vehicle card (no 2020 penalty!), leaves D & R untouched!
+            # 3) Run VALUE only -> uses manufacture_year=2021, maps deprecated input `v_limit_usd` to `value.target_all_in_usd`,
+            #    and NEVER touches Human Authority Boundary root `lot.v_limit_usd`!
             obs_v = Path(tmp) / "obs_v.json"
             obs_v.write_text(json.dumps({
                 "schema_version": 1, "observed_at": "2026-12-24T12:05:00Z",
@@ -354,13 +364,100 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(sc.main(["--repo-root", str(root), "value", "--obs", str(obs_v), "--lots", "1-78334576", "--write"]), 0)
             after_v = reg.load_all_lots(root)["1-78334576"]
-            self.assertEqual(after_v["desire"]["d_display"], 96.2)  # untouched!
             self.assertEqual(after_v["repair"]["r_display"], 10.0)  # untouched!
             self.assertEqual(after_v["value"]["status"], "full")
             self.assertEqual(after_v["value"]["reference_bid_usd"], 12259.0)
             self.assertIsNone(after_v["value"]["customs_2020_penalty_usd"])  # 2021 confirmed on Vehicle!
-            self.assertEqual(after_v["v_limit_usd"], 19500)
+            self.assertIsNone(after_v["v_limit_usd"])  # Human Authority Boundary preserved!
+            self.assertEqual(after_v["value"]["target_all_in_usd"], 19500)
+            self.assertIsNotNone(after_v["value"]["b_max"]["expected"]["target_all_in"])
             self.assertTrue((root / "BOARD.md").exists())
+            self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
+
+    def test_t3_value_human_authority_boundary_and_ssot_passport_precedence(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        with tempfile.TemporaryDirectory(prefix="auctioneer_score_t3_") as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            shutil.copytree(REPO_ROOT / "rules", root / "rules")
+            shutil.copytree(REPO_ROOT / "searches", root / "searches")
+            for sf in (root / "searches").glob("*.yaml"):
+                sf.write_text(
+                    re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            # Seed vehicle where owner overrode trim to "Prestige" (even though VIN BA decodes to Premium Plus)
+            v = {
+                "schema_version": 3, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "vehicle": {
+                    "make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": 2021, "manufacture_date_raw": "04/21",
+                    "trim": "Prestige", "engine": "45 TFSI", "body": "SUV", "drive": "AWD",
+                    "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z",
+                },
+                "provenance": {
+                    "trim": {"source": "owner", "actor": "owner", "lot_id": "1-78334576", "verified_at": "2026-12-26T00:00:00Z", "evidence": "Monroney"},
+                    "manufacture_year": {"source": "door_sticker", "actor": "triage", "lot_id": "1-78334576", "verified_at": "2026-12-26T00:00:00Z", "evidence": "B-pillar 04/21"},
+                },
+                "external_history_rounds": [],
+            }
+            l = {
+                "schema_version": 3, "entity": "lot", "lot_id": "1-78334576", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "platform": "Copart", "url": "https://bid.cars/en/lot/1-78334576",
+                "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+                "auction_state": "upcoming", "decision": "bidding", "decision_reason": None, "decision_at": "2026-12-26T00:00:00Z",
+                "v_limit_usd": 11000, "counteroffer_usd": None,
+                "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 2400, "buy_now_usd": None, "open_questions": []},
+                "media": None, "history": None, "repair": None, "value": None,
+            }
+            reg.save_vehicle_card(root, v, [l])
+            reg.save_lot_card(root, l, v, sibling_lots=[l])
+
+            # 1) scoring.py value WITHOUT target_all_in_usd must NOT leak owner's root v_limit_usd=11000 into b_max!
+            obs1 = Path(tmp) / "obs1.json"
+            obs1.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-27T00:00:00Z",
+                "lots": [{"lot_id": "1-78334576", "value_inputs": {"repair_expected_usd": 3000, "effective_market_value_usd": 22000}}],
+            }), encoding="utf-8")
+            self.assertEqual(sc.main(["--repo-root", str(root), "value", "--obs", str(obs1), "--lots", "1-78334576", "--write"]), 0)
+            after1 = reg.load_all_lots(root)["1-78334576"]
+            self.assertEqual(after1["v_limit_usd"], 11000)
+            self.assertIsNone(after1["value"]["target_all_in_usd"])
+            self.assertNotIn("target_all_in", after1["value"]["b_max"]["expected"])
+
+            # 2) scoring.py value WITH target_all_in_usd=19500 stores inside value block and NEVER overwrites root v_limit_usd=11000!
+            obs2 = Path(tmp) / "obs2.json"
+            obs2.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-27T00:05:00Z",
+                "lots": [{"lot_id": "1-78334576", "value_inputs": {"target_all_in_usd": 19500}}],
+            }), encoding="utf-8")
+            self.assertEqual(sc.main(["--repo-root", str(root), "value", "--obs", str(obs2), "--lots", "1-78334576", "--write"]), 0)
+            after2 = reg.load_all_lots(root)["1-78334576"]
+            self.assertEqual(after2["v_limit_usd"], 11000)  # owner limit untouched!
+            self.assertEqual(after2["value"]["target_all_in_usd"], 19500)
+            self.assertIsNotNone(after2["value"]["b_max"]["expected"]["target_all_in"])
+
+            # 3) scoring.py prefers SSOT vehicle.trim ("Prestige") over local decode_vin ("Premium Plus")!
+            rep_d = Path(tmp) / "rep_d.json"
+            self.assertEqual(sc.main(["--repo-root", str(root), "desire", "--lots", "1-78334576", "--out", str(rep_d)]), 0)
+            d_data = json.loads(rep_d.read_text(encoding="utf-8"))
+            self.assertEqual(d_data["lots"][0]["canonical_trim"], "Prestige")
+            self.assertEqual(d_data["lots"][0]["desire"]["components"]["trim"], 100.0)
+
+            # 4) Invalid confirmed_trim in scoring obs fails validation via apply_vehicle_facts (EXIT_ERROR, no mutation)
+            obs_bad = Path(tmp) / "obs_bad.json"
+            obs_bad.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-27T00:10:00Z",
+                "lots": [{"lot_id": "1-78334576", "confirmed_trim": "FakeTrimXYZ", "evidence": "bad"}],
+            }), encoding="utf-8")
+            self.assertEqual(
+                sc.main(["--repo-root", str(root), "desire", "--obs", str(obs_bad), "--lots", "1-78334576", "--write"]),
+                sc.EXIT_ERROR,
+            )
+            self.assertEqual(reg.load_all_vehicles(root)["WA1BAAFY1M2137977"]["vehicle"]["trim"], "Prestige")
+            self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
 
 
 if __name__ == "__main__":

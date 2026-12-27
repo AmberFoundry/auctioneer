@@ -1,12 +1,11 @@
 ---
-schema_version: 2
+schema_version: 3
 entity: lot
 lot_id: {lot_id}
 vin: {vin}
 line: {line}
 platform: {platform}
 url: {url}
-iaai_item_id: null
 first_seen_at: {first_seen_at}
 last_seen_at: {last_seen_at}
 first_snapshot: {first_snapshot}
@@ -37,11 +36,11 @@ listing:
   auction_start_gmt: {auction_start_gmt}
   current_bid_usd: {current_bid_usd}
   buy_now_usd: {buy_now_usd}
+  open_questions: []
+media: null
 history: null
-desire: null
 repair: null
 value: null
-open_questions: []
 ---
 
 # {year} {make} {model} {trim_display} — Лот {lot_id}

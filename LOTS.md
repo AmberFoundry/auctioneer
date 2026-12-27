@@ -20,30 +20,31 @@
 
 Каждая карточка лота — Markdown-файл с машиночитаемым **YAML frontmatter** (SSOT) и **автогенерируемым телом** (`tools/registry.py:render_lot_card`). При любом перерендере CLI сохраняет только пользовательский раздел `## Заметки` в конце файла; все остальные блоки пересобираются из frontmatter.
 
-### 2.1. Корневые поля YAML frontmatter
+### 2.1. Корневые поля YAML frontmatter (`schema_version: 3`, Single Writer)
 
-| Поле | Назначение | Кто обновляет |
+| Поле | Назначение | Единственный писатель / гейткипер |
 |---|---|---|
-| `schema_version`, `entity` | `2`, `"lot"` (идентификатор формата SSOT) | CLI |
-| `lot_id`, `vin`, `line` | Номер лота (`0-*` IAAI / `1-*` Copart), 17-значный `VIN` (связь с `registry/vehicles/<line>/<VIN>.md`), слаг линейки | `MONITOR` |
+| `schema_version`, `entity` | `3`, `"lot"` (формальные схемы: [`schemas/lot.schema.json`](schemas/lot.schema.json), [`schemas/vehicle.schema.json`](schemas/vehicle.schema.json)) | Ядро `registry.py` |
+| `lot_id`, `vin`, `line` | Номер лота (`0-*` IAAI / `1-*` Copart), 17-значный `VIN` (связь с `registry/vehicles/<line>/<VIN>.md`), слаг линейки | `MONITOR` (иммутабельно после создания) |
 | `platform`, `url` | Площадка (`IAAI` / `Copart`) и прямая ссылка на лот в **`bid.cars`** | `MONITOR` |
-| `iaai_item_id` | Внутренний Salvage/Item ID IAAI для прямой ссылки `vehicledetail/{id}~US` (если известен) | `HISTORY` |
 | `first_seen_at`, `last_seen_at`, `first_snapshot` | Время первого/последнего появления в выдаче `bid.cars` (UTC) и путь к первому снапшоту | `MONITOR` |
-| `auction_state` | Состояние торгов (6 публичных / 3 участнических; см. раздел 3.2) | `MONITOR` / `HISTORY` / `decide` |
-| `decision`, `decision_reason`, `decision_at` | Решение владельца (`new \| watching \| bidding \| rejected`), комментарий и время изменения | **Только владелец** (`decide`) |
-| `v_limit_usd`, `counteroffer_usd` | Верхний лимит ставки владельца и сумма встречного предложения страховой (USD) | **Только владелец** (`decide`) |
-| `listing` | Срез фактов с выдачи и страницы лота `bid.cars`: `mileage_k`, `mileage_conf`, `odometer_status`, `seller`, `seller_approved`, `seller_status`, `sale_doc`, `export_ok`, `location`, `damage`, `secondary_damage`, `secondary_checked`, `vehicle_status`, `airbags`, `keys`, `est_min_usd`, `est_max_usd`, `auction_start_gmt`, `current_bid_usd`, `buy_now_usd`, `thumb_url`, `thumb_fallback_url` | `MONITOR` / `thumbs` |
-| `history` | Блок аукционной истории (`null` до первой проверки `HISTORY`; см. раздел 2.2) | `HISTORY` |
-| `desire` | Ось `D` ([DESIRE.md](DESIRE.md)): `d_raw`, `d_display`, `d_min`, `d_max`, `provisional`, `missing`, `weights`, `components`, `confirmed_packages_applied`, `computed_at` | `DESIRE` / `MONITOR` |
-| `repair` | Ось `R` ([REPAIR.md](REPAIR.md)): `evaluated`, `r_raw`, `r_display`, `r_min`, `r_max`, `provisional`, `gates[]`, `dashboard`, `body_map`, `scores`, `blocking_issues[]`, `evaluated_at` | `REPAIR` |
-| `value` | Ось `V` ([VALUE.md](VALUE.md)): `status`, `live_prices`, `fees_at_ref_bid`, `logistics`, `customs`, `landed_before_repair_usd`, `effective_market_value_usd`, `scenarios`, `b_max`, `evaluated_at` | `VALUE` |
-| `open_questions` | Список открытых вопросов от фильтрации и проверок | `MONITOR` / CLI |
+| `auction_state` | Состояние торгов (6 публичных / 3 участнических; см. раздел 3.2) | Гейткиперы `registry.py` (`apply_public_auction_state` для `MONITOR`/`HISTORY`; `apply_owner_decision` для владельца) |
+| `decision`, `decision_reason`, `decision_at` | Решение владельца (`new \| watching \| bidding \| rejected`), комментарий и время изменения | **Только владелец** (`decide` / `apply-batch`) |
+| `v_limit_usd` | Верхний лимит ставки владельца на аукционе (USD) | **Только владелец** (`decide` / `apply-batch`) |
+| `counteroffer_usd` | Сумма встречного предложения страховой (USD; допускается только при `bidding` + `counteroffer`) | **Только владелец** (`decide` / `apply-batch`; автосброс в `null` ядром `apply_public_auction_state` при новом будущем раунде) |
+| `listing` | Срез фактов с выдачи и страницы лота `bid.cars`: `mileage_k`, `mileage_conf`, `odometer_status`, `seller`, `seller_approved`, `seller_status`, `sale_doc`, `export_ok`, `location`, `damage`, `secondary_damage`, `secondary_checked`, `vehicle_status`, `airbags`, `keys`, `est_min_usd`, `est_max_usd`, `auction_start_gmt`, `current_bid_usd`, `buy_now_usd`, **`open_questions[]`** *(только вопросы слоя выдачи)* | **Только `MONITOR`** |
+| `media` | Выделенный медиа-слой миниатюр (`null` до резолва): `thumb_url`, `thumb_fallback_url`, `source`, `resolved_at` | **Только `THUMBS`** (`tools/thumbs.py`) |
+| `history` | Блок аукционной истории (`null` до первой проверки `HISTORY`; включая **`iaai_item_id`**, `rounds[]`, `sources[]`, `unresolved_conflicts[]`, `coverage`; см. раздел 2.2) | **Только `HISTORY`** |
+| `repair` | Ось `R` ([REPAIR.md](REPAIR.md)): `evaluated`, `r_raw`, `r_display`, `r_min`, `r_max`, `provisional`, `gates[]`, `dashboard`, `body_map`, `scores`, `blocking_issues[]`, `evaluated_at` | **Только `REPAIR`** (`tools/scoring.py`) |
+| `value` | Ось `V` ([VALUE.md](VALUE.md)): `status`, `live_prices`, `fees_at_ref_bid`, `logistics`, `customs`, `landed_before_repair_usd`, `effective_market_value_usd`, `target_all_in_usd`, `scenarios`, `b_max`, `evaluated_at` | **Только `VALUE`** (`tools/scoring.py`) |
+
+> **Производные проекции (не хранятся в YAML лота):** ось **`DESIRE` (`D`)** и объединённый список **`open_questions`** (включая паспортные предупреждения `unknown_vin` / `manufacture_year: 2020 (+~$2 300)` и предупреждения об устаревании `staleness`) вычисляются детерминированно ядром [`tools/registry.py`](tools/registry.py) (`compute_lot_desire`, `collect_lot_warnings`) при рендере Markdown-карточки, `BOARD.md` и `docs/data.json`.
 
 ### 2.2. Блок `history` и раздел источников (`history.sources[]`)
 
 После запуска [HISTORY.md](HISTORY.md) (`tools/history.py publish`) блок `history` содержит:
 
-- метаданные и текущее состояние: `last_checked_at`, `sold_confirmed`, `latest_status`, `sale_type`, `seller_reserve_usd`, `last_known_seller_reserve`, `current_resolved` (`current_bid_usd`, `buy_now_usd`, `seller_reserve_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds_count`), `unresolved_conflicts[]`;
+- метаданные и текущее состояние: `iaai_item_id` (внутренний Salvage/Item ID IAAI для прямой ссылки `vehicledetail/{id}~US`, проецируется в `lot.iaai_item_id` в `docs/data.json`), `last_checked_at`, `sold_confirmed`, `latest_status`, `sale_type`, `seller_reserve_usd`, `last_known_seller_reserve`, `current_resolved` (`current_bid_usd`, `buy_now_usd`, `seller_reserve_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds_count`), `unresolved_conflicts[]`;
 - `rounds[]` — раунды торгов, относящиеся к этому `lot_id` (раунды других/архивных `lot_id` этого VIN складываются в `external_history_rounds[]` карточки `VIN`);
 - **`sources[]`** — чистый отсортированный список **подтверждённых источников истории с прямыми ссылками** (готов для рендера кликабельными чипсами в UI):
 
@@ -85,8 +86,8 @@ history:
 3. `## Выставление (bid.cars)` (таблица полей `listing`).
 4. `## История торгов (HISTORY.md)` (если `history != null`): актуальные ставки/резерв/даты, таблица раундов и кликабельная строка источников из `history.sources[]`:
    > `**Источники истории:** [IAA / IAAI](...) · [VinScan.ge](...) · [FinalBid](...) · [Bid Rider](...)`
-5. `## Оценка DESIRE (D)`, `## Оценка REPAIR (R)`, `## Оценка VALUE (V, Грузия)` (выводятся только для рассчитанных осей).
-6. `## Открытые вопросы` (объединяет `open_questions`, `history.unresolved_conflicts` и `repair.blocking_issues`).
+5. `## Оценка DESIRE (D)` *(производная проекция)*, `## Оценка REPAIR (R)`, `## Оценка VALUE (V, Грузия)` (выводятся для доступных/рассчитанных осей).
+6. `## Открытые вопросы` (доменная агрегация ядра `collect_lot_warnings`: паспорт `passport`, выдача `listing.open_questions`, конфликты `history.unresolved_conflicts`, стоп-факторы `repair.blocking_issues` и предупреждения об устаревании `staleness`).
 7. `## Заметки` *(опционально)* — единственный ручной блок, сохраняемый без изменений при пересборке карточки.
 
 ---
@@ -144,7 +145,7 @@ rejected ──► watching | bidding | new
    - Попытка поставить `--auction-state counteroffer|refused|won` лоту с `decision != bidding` завершится ошибкой (нужно в той же команде передать `--decision bidding`, если лот ещё не в `bidding`).
    - **Частая ошибка агентов при выходе из `bidding`:** если у лота сейчас `decision: bidding` и `auction_state: counteroffer` (или `refused`), команда с одним `--decision watching` или `--decision rejected` **упадёт с ошибкой валидации**, потому что `counteroffer`/`refused` останутся на лоте вне `bidding`. При выходе из `bidding` **обязательно** передайте публичный `--auction-state` (обычно `not_sold`, либо `upcoming`, если лот уже перевыставлен на новую дату, либо `sold`, если ушёл другому покупателю).
 2. **Защита от затирания:** `MONITOR` и `HISTORY` никогда не перезаписывают `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold`, `pending_result`, `not_sold`, `disappeared`) в рамках того же раунда.
-3. **Инвариант и автоочистка `counteroffer_usd`:** ненулевая сумма `counteroffer_usd` допускается **только** при паре `decision: bidding` + `auction_state: counteroffer` (попытка задать `--counteroffer` в другом статусе отклоняется `decide`, `apply-batch` и `audit`); при смене `--auction-state` с `counteroffer` на любой другой статус CLI автоматически сбрасывает `counteroffer_usd` в `null`.
+3. **Инвариант и автоочистка `counteroffer_usd`:** ненулевая сумма `counteroffer_usd` допускается **только** при паре `decision: bidding` + `auction_state: counteroffer` (попытка задать `--counteroffer` в другом статусе отклоняется `decide`, `apply-batch` и `audit`); при смене `--auction-state` с `counteroffer` на любой другой статус (или при открытии новой будущей даты торгов через единый гейткипер `apply_public_auction_state` в `MONITOR`/`HISTORY`) CLI автоматически сбрасывает `counteroffer_usd` в `null`.
 
 ---
 
@@ -180,6 +181,24 @@ python3 tools/registry.py decide \
 2. Обновляет `registry/lots/<line>/<lot_id>.md` (включая `decision_at` в UTC).
 3. Синхронизирует сводную таблицу лотов в `registry/vehicles/<line>/<VIN>.md`.
 4. Пересобирает [BOARD.md](BOARD.md).
+
+### Ручная правка паспорта автомобиля владельцем (`vehicle-set`)
+
+Если владельцу нужно напрямую скорректировать паспорт `registry/vehicles/<line>/<VIN>.md` с наивысшим приоритетом (`owner`, ранг `80`, перекрывает `vin_rules` / `vpic` / `triage_visual` / `door_sticker` / `window_sticker`):
+
+```bash
+python3 tools/registry.py vehicle-set \
+  --vin <17-char-VIN> \
+  [--trim "Premium Plus"] \
+  [--mfg-year 2021] \
+  [--mfg-date "04/21"] \
+  [--packages "convenience,panoramic_sunroof"] [--replace-packages] \
+  [--sticker-source "Monroney PDF"] \
+  [--evidence "Причина / ссылка на документ"] \
+  [--commit] [--push]
+```
+
+Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и пересобирает [BOARD.md](BOARD.md).
 
 ---
 

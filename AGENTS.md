@@ -15,18 +15,18 @@
 
 Реестр разделён на две независимые сущности в `main`:
 
-- **`registry/vehicles/<line>/<VIN>.md`** — SSOT автомобиля (статичный паспорт `make`, `model`, `year`, `manufacture_year`, `trim`, `engine`, `body`, `drive`, `confirmed_packages` и внешние архивные раунды, не имеющие своей карточки лота). У `VIN` нет статусов решения; карточка создаётся один раз и остаётся в реестре навсегда.
-- **`registry/lots/<line>/<lot_id>.md`** — SSOT конкретного выставления (лота), связанного с автомобилем по полю `vin`. Содержит `auction_state`, `decision`, факты площадки, историю торгов и раундов этого лота, а также три независимых блока оценки: `desire` (`D`), `repair` (`R`) и `value` (`V`).
+- **`registry/vehicles/<line>/<VIN>.md`** — SSOT автомобиля (статичный паспорт `make`, `model`, `year`, `manufacture_year`, `trim`, `engine`, `body`, `drive`, `confirmed_packages`, `provenance` и внешние архивные раунды, не имеющие своей карточки лота; изменения паспорта проходят только через монотонный гейткипер `tools/registry.py:apply_vehicle_facts`). У `VIN` нет статусов решения; карточка создаётся один раз и остаётся в реестре навсегда.
+- **`registry/lots/<line>/<lot_id>.md`** — SSOT конкретного выставления (лота), связанного с автомобилем по полю `vin` (`schema_version: 3`, принцип Single Writer). Содержит слой владельца (`decision`, `decision_reason`, `decision_at`, `v_limit_usd`, `counteroffer_usd`), `auction_state` (гейткипер `apply_public_auction_state` / `apply_owner_decision`), доменные блоки `listing` (включая `listing.open_questions` — только `MONITOR`), `media` (только `THUMBS`), `history` (включая `iaai_item_id` — только `HISTORY`), `repair` (только `REPAIR`) и `value` (только `VALUE`). Ось **`desire` (`D`)** и объединённые открытые вопросы/предупреждения (`passport` / `listing` / `history` / `repair` / `staleness`) не хранятся в YAML лота, а вычисляются чистыми производными проекциями ядра `tools/registry.py`.
 - **`BOARD.md`** — автогенерируемая сводная доска, пересобираемая из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (`python3 tools/registry.py board`). Руками не редактируется.
 - **`state/`** — только глобальные/технические файлы вне конкретных карточек: `state/source_metrics.json` (статистика источников истории) и `state/excluded_lots.json` (кэш отсеянных на фильтрации не-подходящих лотов).
 
 ## Границы полномочий: `decision` vs `auction_state`
 
-- **`decision`** (`new | watching | bidding | rejected`) — решение владельца по лоту. **Меняет только владелец** (или агент по прямому указанию владельца через `tools/registry.py decide`; карта переходов и команды-рецепты — в [LOTS.md](LOTS.md)). Агенты мониторинга, истории и скоринга **никогда не перезаписывают `decision`** самовольно.
+- **`decision`** (`new | watching | bidding | rejected`), **`v_limit_usd`**, **`counteroffer_usd`** и ручной блок `## Заметки` — слой решений владельца (`Human Authority Boundary`). **Меняет только владелец** (или агент по прямому указанию владельца через `tools/registry.py decide` / `apply-batch`; карта переходов и команды-рецепты — в [LOTS.md](LOTS.md)). Автономные агенты (`MONITOR`, `TRIAGE`, `HISTORY`, `DESIRE`, `REPAIR`, `VALUE`, `THUMBS`) **никогда не перезаписывают** эти поля самовольно (кроме автосброса `counteroffer_usd` ядром `apply_public_auction_state` при выходе из `counteroffer` по новому будущему раунду).
 - **`auction_state`** разделён на два уровня:
-  - *публичные* (`upcoming | live | pending_result | not_sold | sold | disappeared`) — обновляются агентами и CLI по фактам площадок;
+  - *публичные* (`upcoming | live | pending_result | not_sold | sold | disappeared`) — обновляются через единый гейткипер `tools/registry.py:apply_public_auction_state` по фактам площадок;
   - *участнические* (`counteroffer | refused | won`, только при `decision: bidding`) — фиксируются **только со слов владельца**. Агенты `HISTORY` / `MONITOR` **никогда не затирают** `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold` / `pending_result` / `not_sold`) в рамках того же раунда.
-- Не трогай `rules/`, `searches/`, `AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md` без прямого указания владельца.
+- Не трогай `rules/`, `searches/`, `AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md` без прямого указания владельца.
 
 ## Как коммитить в `main`
 

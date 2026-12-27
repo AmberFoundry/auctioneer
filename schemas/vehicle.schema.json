@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Auctioneer Vehicle SSOT Card Frontmatter (v3)",
+  "description": "Formal schema for YAML frontmatter in registry/vehicles/<line>/<VIN>.md (schema_version: 3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entity",
+    "vin",
+    "line",
+    "vehicle",
+    "provenance",
+    "external_history_rounds"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 3 },
+    "entity": { "type": "string", "const": "vehicle" },
+    "vin": { "type": "string", "pattern": "^[A-HJ-NPR-Z0-9]{17}$" },
+    "line": { "type": "string", "minLength": 1 },
+    "vehicle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "make",
+        "model",
+        "year",
+        "manufacture_year",
+        "manufacture_date_raw",
+        "trim",
+        "engine",
+        "body",
+        "drive",
+        "confirmed_packages",
+        "window_sticker_source",
+        "first_seen_at"
+      ],
+      "properties": {
+        "make": { "type": ["string", "null"] },
+        "model": { "type": ["string", "null"] },
+        "year": { "type": ["integer", "null"], "minimum": 2000, "maximum": 2035 },
+        "manufacture_year": { "type": ["integer", "null"], "minimum": 2000, "maximum": 2035 },
+        "manufacture_date_raw": { "type": ["string", "null"] },
+        "trim": { "type": ["string", "null"] },
+        "engine": { "type": ["string", "null"] },
+        "body": { "type": ["string", "null"] },
+        "drive": { "type": ["string", "null"] },
+        "confirmed_packages": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "window_sticker_source": { "type": ["string", "null"] },
+        "first_seen_at": { "type": ["string", "null"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trim": { "$ref": "#/$defs/provenanceEntry" },
+        "manufacture_year": { "$ref": "#/$defs/provenanceEntry" },
+        "engine": { "$ref": "#/$defs/provenanceEntry" },
+        "body": { "$ref": "#/$defs/provenanceEntry" },
+        "drive": { "$ref": "#/$defs/provenanceEntry" },
+        "confirmed_packages": { "$ref": "#/$defs/provenanceEntry" }
+      }
+    },
+    "external_history_rounds": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
+  },
+  "$defs": {
+    "provenanceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "actor", "lot_id", "verified_at", "evidence"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "vin_rules_low",
+            "vpic",
+            "vin_rules_medium",
+            "vin_rules_high",
+            "triage_visual",
+            "door_sticker",
+            "window_sticker",
+            "owner"
+          ]
+        },
+        "actor": {
+          "type": "string",
+          "enum": ["monitor", "triage", "scoring", "owner"]
+        },
+        "lot_id": { "type": ["string", "null"], "pattern": "^[01]-\\d+$" },
+        "verified_at": { "type": ["string", "null"] },
+        "evidence": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

@@ -54,8 +54,9 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_AUDIT_FAIL = 5
 
-ALLOWED_THUMB_HOSTS = ("vis.iaai.com", "cs.copart.com", "vinscan.ge")
-LOCAL_THUMB_RE = re.compile(r"^thumbs/[01]-\d+\.webp$")
+ALLOWED_THUMB_HOSTS = reg.ALLOWED_THUMB_HOSTS
+LOCAL_THUMB_RE = reg.LOCAL_THUMB_RE
+validate_thumb_ref = reg.validate_thumb_ref
 VINSCAN_BASE_URL = "https://vinscan.ge"
 BID_RIDER_BASE_URL = "https://bid-rider.com"
 USER_AGENT = (
@@ -89,47 +90,6 @@ _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.S)
 HtmlFetcherFn = Callable[[str], tuple[int, str]]
 UrlVerifierFn = Callable[[str], bool]
 BytesFetcherFn = Callable[[str], bytes]
-
-
-# ---------------------------------------------------------------------------
-# Validation helpers (also called by tools/registry.py audit)
-# ---------------------------------------------------------------------------
-
-def validate_thumb_ref(
-    ref: Any,
-    *,
-    repo_root: Path | None = None,
-    check_local_exists: bool = False,
-) -> str | None:
-    """Validate a `thumb_url` or `thumb_fallback_url` value. Returns None if valid."""
-    if ref is None:
-        return None
-    if not isinstance(ref, str) or not ref.strip():
-        return f"invalid thumbnail reference `{ref!r}`"
-    s = ref.strip()
-    if s != ref or any(ch.isspace() for ch in s):
-        return f"thumbnail reference contains whitespace: `{ref!r}`"
-
-    if s.startswith("https://"):
-        parsed = urllib.parse.urlparse(s)
-        host = (parsed.hostname or "").lower()
-        if host not in ALLOWED_THUMB_HOSTS:
-            return f"disallowed thumbnail host `{host}` (allowed: {', '.join(ALLOWED_THUMB_HOSTS)})"
-        if not parsed.path or parsed.path == "/":
-            return f"thumbnail URL missing path: `{s}`"
-        return None
-
-    if LOCAL_THUMB_RE.fullmatch(s):
-        if check_local_exists and repo_root is not None:
-            local_file = repo_root / "docs" / s
-            if not local_file.is_file():
-                return f"local thumbnail file missing: `docs/{s}`"
-        return None
-
-    return (
-        f"invalid thumbnail reference `{s}` "
-        f"(expected https:// on {', '.join(ALLOWED_THUMB_HOSTS)} or `thumbs/<lot_id>.webp`)"
-    )
 
 
 def _is_webp_bytes(data: bytes) -> bool:
@@ -832,8 +792,8 @@ def resolve_registry_thumbs(
             continue
         if active_only and (lot.get("auction_state") in reg.FINAL_AUCTION_STATES or lot.get("decision") == "rejected"):
             continue
-        lst = lot.get("listing") or {}
-        if not refresh and lst.get("thumb_url"):
+        media = lot.get("media") or {}
+        if not refresh and media.get("thumb_url"):
             continue
         selected.append(lot)
 
@@ -870,14 +830,19 @@ def resolve_registry_thumbs(
     else:
         outcomes = []
 
+    now_iso = reg.utc_now_iso()
     for lot_obj, res in outcomes:
         lid = str(lot_obj["lot_id"])
         vin = str(lot_obj["vin"]).upper()
-        lst = lot_obj.setdefault("listing", {})
         if res["status"] == "ok" and res.get("thumb_url"):
             if write:
-                lst["thumb_url"] = res["thumb_url"]
-                lst["thumb_fallback_url"] = res.get("thumb_fallback_url")
+                media_src = "bid_rider" if res.get("source") == "bid_rider" else "vinscan"
+                lot_obj["media"] = {
+                    "thumb_url": res["thumb_url"],
+                    "thumb_fallback_url": res.get("thumb_fallback_url"),
+                    "source": media_src,
+                    "resolved_at": now_iso,
+                }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
             resolved.append(res)
             continue
@@ -888,8 +853,12 @@ def resolve_registry_thumbs(
         if fb_file is not None:
             if write:
                 rel_ref, size_b = save_local_webp_fallback(repo_root, lid, fb_file)
-                lst["thumb_url"] = rel_ref
-                lst["thumb_fallback_url"] = None
+                lot_obj["media"] = {
+                    "thumb_url": rel_ref,
+                    "thumb_fallback_url": None,
+                    "source": "local_webp",
+                    "resolved_at": now_iso,
+                }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
             else:
                 rel_ref, size_b = f"thumbs/{lid}.webp", fb_file.stat().st_size
@@ -903,8 +872,12 @@ def resolve_registry_thumbs(
         elif existing_local.is_file():
             rel_ref = f"thumbs/{lid}.webp"
             if write:
-                lst["thumb_url"] = rel_ref
-                lst["thumb_fallback_url"] = None
+                lot_obj["media"] = {
+                    "thumb_url": rel_ref,
+                    "thumb_fallback_url": None,
+                    "source": "local_webp",
+                    "resolved_at": now_iso,
+                }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
             fallback_local.append({
                 "lot_id": lid,
@@ -920,8 +893,12 @@ def resolve_registry_thumbs(
                 ext = "webp" if str(res["download_url"]).lower().endswith(".webp") else "jpg"
                 if write:
                     rel_ref, size_b = save_local_webp_from_bytes(repo_root, lid, raw_img, ext=ext)
-                    lst["thumb_url"] = rel_ref
-                    lst["thumb_fallback_url"] = None
+                    lot_obj["media"] = {
+                        "thumb_url": rel_ref,
+                        "thumb_fallback_url": None,
+                        "source": "local_webp",
+                        "resolved_at": now_iso,
+                    }
                     reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
                 else:
                     rel_ref, size_b = f"thumbs/{lid}.webp", len(raw_img)
@@ -1027,6 +1004,7 @@ def cmd_import_webp(args: argparse.Namespace) -> int:
         print("[error] No fallback images specified (use --lot/--image, --dir, or --manifest)", file=sys.stderr)
         return EXIT_ERROR
 
+    now_iso = reg.utc_now_iso()
     imported: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for lid, src in sorted(sources.items()):
@@ -1042,9 +1020,12 @@ def cmd_import_webp(args: argparse.Namespace) -> int:
         )
         lot_obj = lots[lid]
         vin = str(lot_obj["vin"]).upper()
-        lst = lot_obj.setdefault("listing", {})
-        lst["thumb_url"] = rel_ref
-        lst["thumb_fallback_url"] = None
+        lot_obj["media"] = {
+            "thumb_url": rel_ref,
+            "thumb_fallback_url": None,
+            "source": "local_webp",
+            "resolved_at": now_iso,
+        }
         if args.write:
             reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
         imported.append({"lot_id": lid, "thumb_url": rel_ref, "size_bytes": size_b})
@@ -1063,12 +1044,23 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     for lid, lot in sorted(lots.items()):
         lst = lot.get("listing") or {}
-        tu = lst.get("thumb_url")
-        tf = lst.get("thumb_fallback_url")
+        for legacy_k in ("thumb_url", "thumb_fallback_url"):
+            if legacy_k in lst:
+                errors.append(f"{lot.get('_path', lid)}: forbidden legacy listing.{legacy_k} (must live in lot.media)")
+        media = lot.get("media")
+        if media is not None and not isinstance(media, dict):
+            errors.append(f"{lot.get('_path', lid)}: media must be a mapping or null")
+            continue
+        m_dict = media or {}
+        tu = m_dict.get("thumb_url")
+        tf = m_dict.get("thumb_fallback_url")
+        msrc = m_dict.get("source")
+        if msrc is not None and msrc not in reg.MEDIA_SOURCES:
+            errors.append(f"{lot.get('_path', lid)}: media.source invalid `{msrc}`")
         for fld, val in (("thumb_url", tu), ("thumb_fallback_url", tf)):
             err = validate_thumb_ref(val, repo_root=repo_root, check_local_exists=True)
             if err:
-                errors.append(f"{lot.get('_path', lid)}: listing.{fld}: {err}")
+                errors.append(f"{lot.get('_path', lid)}: media.{fld}: {err}")
         if not tu:
             counts["missing"] += 1
         elif isinstance(tu, str) and tu.startswith("thumbs/"):

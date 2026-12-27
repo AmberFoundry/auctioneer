@@ -72,9 +72,9 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
                 newline="\n",
             )
 
-        # Seed one vehicle + two lots (testing relist, decision transitions, participant states, criteria narrowing)
+        # Seed one vehicle + one lot (schema_version: 3)
         self.v_q5 = {
-            "schema_version": 2,
+            "schema_version": 3,
             "entity": "vehicle",
             "vin": "WA1EAAFY0P2166632",
             "line": "audi-q5-2021-2024",
@@ -92,17 +92,20 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
                 "window_sticker_source": None,
                 "first_seen_at": "2026-12-22T07:06:00Z",
             },
+            "provenance": {
+                "trim": {"source": "vin_rules_high", "actor": "monitor", "lot_id": "0-46141803", "verified_at": "2026-12-22T07:06:00Z", "evidence": None},
+                "manufacture_year": {"source": "door_sticker", "actor": "triage", "lot_id": "0-46141803", "verified_at": "2026-12-22T07:06:00Z", "evidence": "B-pillar label 06/23"},
+            },
             "external_history_rounds": [],
         }
         self.l1 = {
-            "schema_version": 2,
+            "schema_version": 3,
             "entity": "lot",
             "lot_id": "0-46141803",
             "vin": "WA1EAAFY0P2166632",
             "line": "audi-q5-2021-2024",
             "platform": "IAAI",
             "url": "https://bid.cars/en/lot/0-46141803",
-            "iaai_item_id": "46641536",
             "first_seen_at": "2026-12-22T07:06:00Z",
             "last_seen_at": "2026-12-23T17:40:00Z",
             "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-22T0706Z.csv",
@@ -133,12 +136,12 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
                 "auction_start_gmt": "2026-12-29 17:30",
                 "current_bid_usd": 0,
                 "buy_now_usd": 16125,
+                "open_questions": [],
             },
+            "media": None,
             "history": None,
-            "desire": {"d_raw": 95.2, "d_display": 95.2, "d_min": 95.2, "d_max": 95.2, "provisional": False, "missing": [], "components": {"trim": 96.0, "mileage": 91.5, "engine": 100.0}},
             "repair": None,
             "value": None,
-            "open_questions": [],
         }
         reg.save_vehicle_card(self.tmp, self.v_q5, [self.l1])
         reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
@@ -223,6 +226,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
 
     def test_audit_validates_history_sources_and_renders_links(self) -> None:
         self.l1["history"] = {
+            "iaai_item_id": "46641536",
             "last_checked_at": "2026-12-25T10:00:00Z",
             "sold_confirmed": False,
             "latest_status": "Upcoming",
@@ -354,6 +358,183 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         corrupt["counteroffer_usd"] = 15000
         reg.save_lot_card(self.tmp, corrupt, self.v_q5, sibling_lots=[corrupt])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
+
+    def test_t6_vehicle_facts_precedence_authorization_validation_and_owner_override(self) -> None:
+        q5_rules = mini_yaml.load_yaml_file(self.tmp / "rules" / "audi-q5-2021-2024.yaml")
+        q5_search = reg.load_searches(self.tmp)["audi-q5-2021-2024"]
+        sc_cfg = reg.load_scoring_config(self.tmp)
+        v = reg.load_all_vehicles(self.tmp)["WA1EAAFY0P2166632"]
+
+        # 1) monitor is forbidden from writing manufacture_year or confirmed_packages
+        with self.assertRaises(PermissionError):
+            reg.apply_vehicle_facts(v, facts={"manufacture_year": 2022}, source="vin_rules_high", actor="monitor", observed_at="2026-12-27T00:00:00Z")
+        with self.assertRaises(PermissionError):
+            reg.apply_vehicle_facts(v, facts={"confirmed_packages": ["convenience"]}, source="vin_rules_high", actor="monitor", observed_at="2026-12-27T00:00:00Z")
+
+        # 2) triage is forbidden from confirmed_packages, conflicting mfg year/raw, or missing evidence
+        with self.assertRaises(PermissionError):
+            reg.apply_vehicle_facts(v, facts={"confirmed_packages": ["convenience"]}, source="triage_visual", actor="triage", observed_at="2026-12-27T00:00:00Z", evidence="photo")
+        with self.assertRaises(ValueError):
+            reg.apply_vehicle_facts(
+                v, facts={"manufacture_year": 2021, "manufacture_date_raw": "11/20"},
+                source="door_sticker", actor="triage", observed_at="2026-12-27T00:00:00Z", evidence="photo 8",
+            )
+        with self.assertRaises(ValueError):
+            reg.apply_vehicle_facts(
+                v, facts={"trim": "Prestige"}, source="triage_visual", actor="triage", observed_at="2026-12-27T00:00:00Z",
+                model_rules=q5_rules, search_cfg=q5_search, scoring_cfg=sc_cfg, evidence=None,
+            )
+
+        # 3) triage_visual (rank 50) upgrades vin_rules_high (rank 40); subsequent monitor vin_rules_high (rank 40) cannot downgrade!
+        res_up = reg.apply_vehicle_facts(
+            v, facts={"trim": "Prestige"}, source="triage_visual", actor="triage", observed_at="2026-12-27T01:00:00Z",
+            model_rules=q5_rules, search_cfg=q5_search, scoring_cfg=sc_cfg, lot_id="0-46141803", evidence="Photo 5: HUD + matrix headlights",
+        )
+        self.assertTrue(res_up["changed"])
+        self.assertIn("trim", res_up["applied"])
+        self.assertEqual(v["vehicle"]["trim"], "Prestige")
+        self.assertEqual(v["provenance"]["trim"]["evidence"], "Photo 5: HUD + matrix headlights")
+
+        res_down = reg.apply_vehicle_facts(
+            v, facts={"trim": "Premium"}, source="vin_rules_high", actor="monitor", observed_at="2026-12-27T02:00:00Z",
+            model_rules=q5_rules, search_cfg=q5_search, scoring_cfg=sc_cfg, lot_id="0-46141803",
+        )
+        self.assertFalse(res_down["changed"])
+        self.assertEqual(v["vehicle"]["trim"], "Prestige")
+        self.assertIn("trim", res_down["skipped_lower_precedence"])
+
+        # 4) Owner CLI `vehicle-set` (rank 80) overrides everything cleanly and updates linked lot card + BOARD
+        rc_own = reg.main([
+            "--repo-root", str(self.tmp), "vehicle-set",
+            "--vin", "WA1EAAFY0P2166632",
+            "--trim", "Premium",
+            "--packages", "convenience,panoramic_sunroof",
+            "--sticker-source", "Monroney PDF",
+            "--evidence", "Confirmed from dealer Monroney",
+        ])
+        self.assertEqual(rc_own, 0)
+        v_own = reg.load_all_vehicles(self.tmp)["WA1EAAFY0P2166632"]
+        self.assertEqual(v_own["vehicle"]["trim"], "Premium")
+        self.assertEqual(v_own["vehicle"]["confirmed_packages"], ["convenience", "panoramic_sunroof"])
+        self.assertEqual(v_own["provenance"]["trim"]["source"], "owner")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_t7_staleness_warning_when_mfg_year_changes_after_value_or_repair(self) -> None:
+        import scoring as sc  # noqa: WPS433
+
+        lot = reg.load_all_lots(self.tmp)["0-46141803"]
+        v = reg.load_all_vehicles(self.tmp)["WA1EAAFY0P2166632"]
+        lot["repair"] = {
+            "evaluated": True, "r_display": 10.0, "evaluated_at": "2026-12-26T10:00:00Z",
+            "gates": [{"code": "my2021_manufacture_year_unverified", "severity": "warning", "message": "unverified"}],
+            "blocking_issues": [],
+        }
+        lot["value"] = {
+            "status": "full", "reference_bid_usd": 12000, "evaluated_at": "2026-12-26T10:00:00Z",
+            "customs": {"manufacture_year": 2023},
+        }
+        reg.save_lot_card(self.tmp, lot, v, sibling_lots=[lot])
+
+        # Update manufacture_year to 2022 via owner override -> invalidates value (calculated for 2023) & repair MY gate!
+        reg.apply_vehicle_facts(
+            v, facts={"manufacture_year": 2022, "manufacture_date_raw": "12/22"},
+            source="owner", actor="owner", observed_at="2026-12-27T12:00:00Z", evidence="Updated label",
+        )
+        reg.save_vehicle_card(self.tmp, v, [lot])
+        reg.rerender_lots_for_vin(self.tmp, "WA1EAAFY0P2166632")
+
+        wbd = reg.collect_lot_warnings(lot, v)
+        self.assertEqual(len(wbd["staleness"]), 2)
+        self.assertTrue(any("VALUE" in w for w in wbd["staleness"]))
+        self.assertTrue(any("REPAIR" in w for w in wbd["staleness"]))
+
+        # Reflected in data.json open_questions & warnings_by_domain.staleness
+        bundle = reg.build_board_json(self.tmp)
+        jl = bundle["lots"][0]
+        self.assertEqual(len(jl["warnings_by_domain"]["staleness"]), 2)
+        self.assertTrue(any("VALUE" in q for q in jl["open_questions"]))
+
+        # Reflected in scoring.py plan missing_inputs
+        plan_out = self.tmp / "sc_plan.json"
+        self.assertEqual(sc.main(["--repo-root", str(self.tmp), "plan", "--axis", "all", "--lots", "0-46141803", "--out", str(plan_out)]), 0)
+        plan = json.loads(plan_out.read_text(encoding="utf-8"))
+        self.assertIn("value:stale_manufacture_year_changed", plan["lots"][0]["missing_inputs"])
+        self.assertIn("repair:stale_my2021_gate_resolved", plan["lots"][0]["missing_inputs"])
+
+    def test_t8_migrate_v2_to_v3_idempotency_and_notes_preservation(self) -> None:
+        import migrate_v2_to_v3 as mig  # noqa: WPS433
+
+        mig_root = Path(tempfile.mkdtemp(prefix="auctioneer-mig-test-"))
+        self.addCleanup(lambda: shutil.rmtree(mig_root, ignore_errors=True))
+        for sub in ("rules", "searches"):
+            shutil.copytree(REPO_ROOT / sub, mig_root / sub)
+        for sf in (mig_root / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+        # Write a raw v2 vehicle (MY2021 Q3 confirmed 2020) + raw v2 lot with legacy open_questions, thumb_url, desire, iaai_item_id, and manual note!
+        v2_veh = mig_root / "registry" / "vehicles" / "audi-q3-2021-2024" / "WA1DECF3XM1021745.md"
+        v2_veh.parent.mkdir(parents=True, exist_ok=True)
+        v2_veh.write_text(
+            "---\nschema_version: 2\nentity: vehicle\nvin: WA1DECF3XM1021745\nline: audi-q3-2021-2024\n"
+            "vehicle:\n  make: Audi\n  model: Q3\n  year: 2021\n  manufacture_year: 2020\n  manufacture_date_raw: '09/20'\n"
+            "  trim: Premium\n  engine: 45 TFSI\n  body: SUV\n  drive: AWD\n  confirmed_packages: []\n"
+            "  window_sticker_source: null\n  first_seen_at: 2026-12-22T07:06:00Z\nexternal_history_rounds: []\n---\n\n# Q3\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        v2_lot = mig_root / "registry" / "lots" / "audi-q3-2021-2024" / "0-46543770.md"
+        v2_lot.parent.mkdir(parents=True, exist_ok=True)
+        v2_lot.write_text(
+            "---\nschema_version: 2\nentity: lot\nlot_id: 0-46543770\nvin: WA1DECF3XM1021745\nline: audi-q3-2021-2024\n"
+            "platform: IAAI\nurl: https://bid.cars/en/lot/0-46543770\niaai_item_id: '46543770'\n"
+            "first_seen_at: 2026-12-22T07:06:00Z\nlast_seen_at: 2026-12-27T00:00:00Z\nfirst_snapshot: null\n"
+            "auction_state: upcoming\ndecision: new\ndecision_reason: null\ndecision_at: null\nv_limit_usd: null\ncounteroffer_usd: null\n"
+            "listing:\n  mileage_k: 40\n  mileage_conf: 100\n  odometer_status: Actual\n  seller: Geico\n  seller_approved: true\n"
+            "  seller_status: insurer\n  sale_doc: Salvage (OH)\n  export_ok: true\n  location: Columbus (OH)\n  damage: Front end\n"
+            "  secondary_damage: None\n  secondary_checked: true\n  vehicle_status: Run and Drive\n  airbags: Intact\n  keys: Present\n"
+            "  est_min_usd: 8000\n  est_max_usd: 12000\n  auction_start_gmt: 2026-12-30 14:30\n  current_bid_usd: 0\n  buy_now_usd: null\n"
+            "  thumb_url: https://vis.iaai.com/resizer?imageKeys=abc&width=400&height=300\n  thumb_fallback_url: https://vinscan.ge/api/img/abc.webp?w=400\n"
+            "history:\n  last_checked_at: 2026-12-26T12:00:00Z\n  sold_confirmed: false\n  latest_status: Upcoming\n  sale_type: On Approval\n  seller_reserve_usd: null\n  current_resolved: {}\n  rounds: []\n  unresolved_conflicts: []\n  sources: []\n  coverage: {}\n"
+            "desire:\n  d_raw: 72.186667\n  d_display: 72.2\n  d_min: 72.2\n  d_max: 72.2\n  provisional: false\n  missing: []\n"
+            "repair: null\nvalue: null\n"
+            "open_questions:\n"
+            "  - 'Фактический год выпуска 2020 (шильдик `09/20`): при декларировании в 2027 г. возраст > 6 лет, тройной акциз Грузии (+~$2 300).'\n"
+            "  - 'Уверенность по пробегу 4% (71k mi).'\n"
+            "  - 'Ручная заметка аналитика: проверить правую дверь.'\n"
+            "---\n\n# Q3 Lot\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        # First migration run
+        rep1 = mig.migrate_registry(mig_root, write=True)
+        self.assertEqual(rep1["vehicles_migrated"], 1)
+        self.assertEqual(rep1["lots_migrated"], 1)
+        self.assertEqual(rep1["desire_mismatches_count"], 0)
+        self.assertEqual(reg.main(["--repo-root", str(mig_root), "audit"]), 0)
+
+        lot_v3 = reg.load_all_lots(mig_root)["0-46543770"]
+        self.assertEqual(lot_v3["schema_version"], 3)
+        self.assertNotIn("desire", lot_v3)
+        self.assertNotIn("open_questions", lot_v3)
+        self.assertNotIn("iaai_item_id", lot_v3)
+        self.assertEqual(lot_v3["listing"]["open_questions"], ["Уверенность по пробегу 4% (71k mi)."])
+        self.assertEqual(lot_v3["media"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=abc&width=400&height=300")
+        self.assertEqual(lot_v3["history"]["iaai_item_id"], "46543770")
+        lot_md = v2_lot.read_text(encoding="utf-8")
+        self.assertIn("Ручная заметка аналитика: проверить правую дверь.", lot_md)
+        self.assertIn("тройной акциз Грузии", lot_md)
+
+        # Second migration run MUST be strictly idempotent (0 files written!)
+        rep2 = mig.migrate_registry(mig_root, write=True)
+        self.assertEqual(rep2["files_written"], 0)
+        self.assertEqual(rep2["vehicles_already_v3"], 1)
+        self.assertEqual(rep2["lots_already_v3"], 1)
+        self.assertEqual(reg.main(["--repo-root", str(mig_root), "audit"]), 0)
 
 
 if __name__ == "__main__":

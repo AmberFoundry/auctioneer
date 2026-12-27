@@ -38,8 +38,9 @@ D = sum(w_i * s_i) / sum(w_i)
 - реальный рост базового оснащения с годами учитывается **только в таблице `Комплектация × MY`** без двойного счёта;
 - влияние года на цену, рынок `myauto.ge` и 6-летнюю границу таможни Грузии отражается в [VALUE.md](VALUE.md).
 
-**Источники признаков (разделение `Vehicle` и `Lot`):**
-- Постоянные признаки (`year`, `trim`, `engine`, подтверждённые пакеты `confirmed_packages` по Window Sticker) берутся из паспорта автомобиля `registry/vehicles/<line>/<VIN>.md` (и при декодировании перепроверяются по VIN + `rules/<line>.yaml`).
+**Источники признаков (разделение `Vehicle` и `Lot`, производная проекция):**
+- Ось `D` является **чистой производной проекцией** ядра [`tools/registry.py`](tools/registry.py) (`compute_lot_desire`) — она **не хранится в YAML frontmatter лота** (`schema_version: 3`), а вычисляется детерминированно при рендере Markdown-карточки, `BOARD.md` и `docs/data.json`.
+- Постоянные признаки (`year`, `trim`, `engine`, подтверждённые пакеты `confirmed_packages` по Window Sticker) берутся из SSOT-паспорта `registry/vehicles/<line>/<VIN>.md`. Для подтверждённых нецелевых комплектаций вне профиля линейки (например, `SE` / `SEL` в `vw-tiguan-2021-2021`) проекция возвращает `null`.
 - Пробег (`mileage_k`) берётся из конкретного лота `registry/lots/<line>/<lot_id>.md`, так как одометр может расти между выставлениями.
 - Наличие опциональных пакетов **никогда не предполагается** из заголовка аукциона — только при документальном подтверждении (Window Sticker / Build Sheet).
 
@@ -177,17 +178,15 @@ s_mileage(v) = 100 * (1 - x^p),   0 <= v <= v_max
 
 ## 5. Независимый запуск CLI (`DESIRE`)
 
-Ось `D` считается **полностью офлайн** (без браузера) и обновляет только блок `desire` в `registry/lots/<line>/<lot_id>.md`, не трогая `repair` и `value`:
+Ось `D` вычисляется **полностью офлайн** (без браузера) как производная проекция при любом рендере карточек, `BOARD.md` и `docs/data.json` (в YAML лота `desire` не дублируется). Команда `tools/scoring.py desire` используется для построения сводного отчёта и для записи документальных пакетов (`confirmed_packages` / `window_sticker_source`) в паспорт `registry/vehicles/<line>/<VIN>.md` через `registry.apply_vehicle_facts()` с последующим перерендером связанных лотов и доски:
 
 ```bash
-# Пересчитать D по всем активным лотам (или по конкретному поиску / списку лотов)
+# Построить отчёт по D (и/или записать подтверждённые пакеты Window Sticker в паспорт VIN)
 python3 tools/scoring.py desire [--search audi-q5-2021-2024] [--lots 0-46141803] [--obs /tmp/packages.json] --write
 
 # Закоммитить обновлённые карточки и BOARD.md в main (или с --dry-run)
 python3 tools/scoring.py publish --report /tmp/desire_report.json [--dry-run]
 ```
-
-Также `tools/monitor.py publish` автоматически пересчитывает `D` для новых/обновлённых лотов сразу после сбора выдачи, чтобы [BOARD.md](BOARD.md) всегда был отсортирован по `D`.
 
 ## 6. Калибровка и контроль качества
 

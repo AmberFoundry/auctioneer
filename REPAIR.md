@@ -8,7 +8,7 @@
 
 Общая машиночитаемая инфраструктура для всех трёх осей: [`rules/scoring.yaml`](rules/scoring.yaml), [`schemas/raw_scoring.schema.json`](schemas/raw_scoring.schema.json), [`tools/scoring.py`](tools/scoring.py) и [`tests/test_scoring.py`](tests/test_scoring.py).
 
-**Принципиальная граница:** `R` относится к **конкретному лоту** (`registry/lots/<line>/<lot_id>.md`), а не ко всему `VIN` навсегда (если автомобиль восстановлен и позже снова выставлен на продажу, новый лот имеет собственные повреждения и собственный `R`). При этом обнаруженные при разборе фото постоянные факты паспорта (`manufacture_year` на шильдике двери, `confirmed_packages` по Window Sticker) записываются в `registry/vehicles/<line>/<VIN>.md`.
+**Принципиальная граница:** `R` относится к **конкретному лоту** (`registry/lots/<line>/<lot_id>.md`), а не ко всему `VIN` навсегда (если автомобиль восстановлен и позже снова выставлен на продажу, новый лот имеет собственные повреждения и собственный `R`). При этом обнаруженные при разборе фото постоянные факты паспорта (`manufacture_year` на шильдике двери, `confirmed_trim`, `confirmed_packages` по Window Sticker) записываются в `registry/vehicles/<line>/<VIN>.md` через гейткипер `registry.apply_vehicle_facts()` с обязательным `evidence` в корневом блоке `provenance`.
 
 ---
 
@@ -122,7 +122,7 @@ R = sum(w_i * r_i) / sum(w_i)
 
 ## 5. Независимый запуск CLI (`REPAIR`)
 
-Ось `R` запускается независимо от `DESIRE` и `VALUE` и обновляет только блок `repair` в `registry/lots/<line>/<lot_id>.md` (плюс постоянные `manufacture_year` / `confirmed_packages` в `registry/vehicles/<line>/<VIN>.md`, если переданы в `--obs`):
+Ось `R` запускается независимо от `DESIRE` и `VALUE` и обновляет только блок `repair` в `registry/lots/<line>/<lot_id>.md` (плюс постоянные `manufacture_year` / `confirmed_trim` / `confirmed_packages` в `registry/vehicles/<line>/<VIN>.md` через `registry.apply_vehicle_facts()`, если переданы в `--obs` с `evidence`). Если `vehicle.manufacture_year` обновился позже `repair.evaluated_at`, `scoring.py plan` и `collect_lot_warnings` помечают оценку `repair` как устаревшую (`staleness`):
 
 ```bash
 # 1. Проверить, какие лоты ждут визуального разбора R

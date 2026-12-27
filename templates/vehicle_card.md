@@ -1,5 +1,5 @@
 ---
-schema_version: 2
+schema_version: 3
 entity: vehicle
 vin: {vin}
 line: {line}
@@ -16,6 +16,7 @@ vehicle:
   confirmed_packages: []
   window_sticker_source: null
   first_seen_at: {first_seen_at}
+provenance: {}
 external_history_rounds: []
 ---
 

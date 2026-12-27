@@ -75,11 +75,11 @@ function vinscanWidth(u, w) {
 }
 
 export function thumbCandidates(lot, size = 'sm') {
-  const L = lot?.listing || {};
+  const M = lot?.media || lot?.listing || {};
   const out = [];
   const push = (u) => { if (isSafeThumb(u) && !out.includes(u)) out.push(u); };
-  const primary = L.thumb_url;
-  const fallback = L.thumb_fallback_url;
+  const primary = M.thumb_url;
+  const fallback = M.thumb_fallback_url;
   if (primary && LOCAL_THUMB.test(primary)) {
     push(primary);
     return out;

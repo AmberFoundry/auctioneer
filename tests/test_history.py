@@ -297,35 +297,39 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
 
         import registry as reg  # noqa: WPS433
 
-        # Lot 1: Q5 bidding + counteroffer (tests priority 0 and participant state overwrite protection!)
+        # Lot 1: Q5 watching (tests priority 0 and participant state overwrite protection!)
         v1 = {
-            "schema_version": 2, "entity": "vehicle", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
+            "schema_version": 3, "entity": "vehicle", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
             "vehicle": {"make": "Audi", "model": "Q5", "year": 2022, "manufacture_year": 2022, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+            "provenance": {
+                "manufacture_year": {"source": "door_sticker", "actor": "triage", "lot_id": "1-75017176", "verified_at": "2026-12-22T07:06:00Z", "evidence": "B-pillar 2022"},
+            },
             "external_history_rounds": [],
         }
         l1 = {
-            "schema_version": 2, "entity": "lot", "lot_id": "1-75017176", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
-            "platform": "Copart", "url": "https://bid.cars/en/lot/1-75017176", "iaai_item_id": None,
+            "schema_version": 3, "entity": "lot", "lot_id": "1-75017176", "vin": "WA1GAAFY3N2021106", "line": "audi-q5-2021-2024",
+            "platform": "Copart", "url": "https://bid.cars/en/lot/1-75017176",
             "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
             "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
             "v_limit_usd": None, "counteroffer_usd": None,
-            "listing": {"mileage_k": 72, "mileage_conf": 2, "odometer_status": "Actual", "seller": "Bristol West", "seller_approved": True, "seller_status": "insurer", "sale_doc": "SC (MO)", "export_ok": True, "location": "St. Louis (MO)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 8540, "est_max_usd": 12560, "auction_start_gmt": "2026-12-29 18:00", "current_bid_usd": 0, "buy_now_usd": 9899},
-            "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+            "listing": {"mileage_k": 72, "mileage_conf": 2, "odometer_status": "Actual", "seller": "Bristol West", "seller_approved": True, "seller_status": "insurer", "sale_doc": "SC (MO)", "export_ok": True, "location": "St. Louis (MO)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 8540, "est_max_usd": 12560, "auction_start_gmt": "2026-12-29 18:00", "current_bid_usd": 0, "buy_now_usd": 9899, "open_questions": []},
+            "media": None, "history": None, "repair": None, "value": None,
         }
         # Lot 2: Q3 new (priority 2, will flip to sold on recheck)
         v2 = {
-            "schema_version": 2, "entity": "vehicle", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
+            "schema_version": 3, "entity": "vehicle", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
             "vehicle": {"make": "Audi", "model": "Q3", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+            "provenance": {},
             "external_history_rounds": [],
         }
         l2 = {
-            "schema_version": 2, "entity": "lot", "lot_id": "0-41966163", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
-            "platform": "IAAI", "url": "https://bid.cars/en/lot/0-41966163", "iaai_item_id": None,
+            "schema_version": 3, "entity": "lot", "lot_id": "0-41966163", "vin": "WA1DECF31M1127887", "line": "audi-q3-2021-2024",
+            "platform": "IAAI", "url": "https://bid.cars/en/lot/0-41966163",
             "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:44:00Z", "first_snapshot": None,
             "auction_state": "upcoming", "decision": "new", "decision_reason": None, "decision_at": None,
             "v_limit_usd": None, "counteroffer_usd": None,
-            "listing": {"mileage_k": 52, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Progressive", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Rebuildable (FL)", "export_ok": True, "location": "Tampa North (FL)", "damage": "Left front", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 6910, "est_max_usd": 11820, "auction_start_gmt": "2026-12-24 14:30", "current_bid_usd": 25, "buy_now_usd": 10275},
-            "history": None, "desire": None, "repair": None, "value": None, "open_questions": [],
+            "listing": {"mileage_k": 52, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Progressive", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Rebuildable (FL)", "export_ok": True, "location": "Tampa North (FL)", "damage": "Left front", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 6910, "est_max_usd": 11820, "auction_start_gmt": "2026-12-24 14:30", "current_bid_usd": 25, "buy_now_usd": 10275, "open_questions": []},
+            "media": None, "history": None, "repair": None, "value": None,
         }
         reg.save_vehicle_card(td, v1, [l1])
         reg.save_lot_card(td, l1, v1, sibling_lots=[l1])
@@ -365,7 +369,11 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
 
             lots_after_1 = reg.load_all_lots(td)
             vehs_after_1 = reg.load_all_vehicles(td)
-            self.assertEqual(lots_after_1["0-41966163"]["iaai_item_id"], "42457596")
+            self.assertNotIn("iaai_item_id", lots_after_1["0-41966163"])
+            self.assertEqual(lots_after_1["0-41966163"]["history"]["iaai_item_id"], "42457596")
+            # Projected to root in data.json for frontend compatibility
+            json_lots = {x["lot_id"]: x for x in reg.build_board_json(td)["lots"]}
+            self.assertEqual(json_lots["0-41966163"]["iaai_item_id"], "42457596")
             self.assertEqual(len(lots_after_1["0-41966163"]["history"]["rounds"]), 1)
             # External archival round for 0-11111111 routed to Vehicle card (NOT cluttering registry/lots/)!
             self.assertEqual(len(vehs_after_1["WA1DECF31M1127887"]["external_history_rounds"]), 1)
@@ -498,6 +506,66 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
 
             lots2 = reg.load_all_lots(td)
             self.assertEqual([s["id"] for s in lots2["0-41966163"]["history"]["sources"]], ["iaai", "bid_rider"])
+            self.assertEqual(reg.main(["--repo-root", str(td), "audit"]), 0)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_t2_counteroffer_hhmm_comparison_and_reset_via_history_publish(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        try:
+            # Put 1-75017176 (listing.auction_start_gmt="2026-12-29 18:00") into bidding + counteroffer ($15,500)
+            self.assertEqual(
+                reg.main([
+                    "--repo-root", str(td), "decide",
+                    "--lot", "1-75017176",
+                    "--decision", "bidding",
+                    "--auction-state", "counteroffer",
+                    "--counteroffer", "15500",
+                ]),
+                0,
+            )
+
+            # Case A: Same timestamp formatted with 'T' ("2026-12-29T18:00:00Z" == "2026-12-29 18:00") ->
+            # MUST NOT falsely trigger new future round (old string comparison 'T' > ' ' bug!)
+            raw_same = td / "raw_co_same.json"
+            raw_same.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-29T16:00:00Z", "env": "local_browser",
+                "records": [{
+                    "vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176",
+                    "source": "copart", "coverage": "Data found",
+                    "current": {"status": "Upcoming", "current_bid_usd": 14000, "live_at_raw": "Tue. Dec 29, 2026 10:00 PM GMT+4"},
+                    "rounds": [],
+                }],
+            }), encoding="utf-8")
+            rep_same = td / "rep_co_same.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw_same), "--out", str(rep_same)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_same), "--no-git"]), 0)
+            lot_same = reg.load_all_lots(td)["1-75017176"]
+            self.assertEqual(lot_same["auction_state"], "counteroffer")
+            self.assertEqual(lot_same["counteroffer_usd"], 15500)
+            self.assertEqual(reg.main(["--repo-root", str(td), "audit"]), 0)
+
+            # Case B: Same day, strictly later future HH:MM (20:00 GMT vs 18:00 GMT, observed at 17:00 GMT) ->
+            # MUST transition to `upcoming` AND clear `counteroffer_usd = None` so audit stays 0!
+            raw_later = td / "raw_co_later.json"
+            raw_later.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-29T17:00:00Z", "env": "local_browser",
+                "records": [{
+                    "vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176",
+                    "source": "copart", "coverage": "Data found",
+                    "current": {"status": "Upcoming", "current_bid_usd": 500, "live_at_raw": "Wed. Dec 30, 2026 12:00 AM GMT+4"},
+                    "rounds": [],
+                }],
+            }), encoding="utf-8")
+            rep_later = td / "rep_co_later.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw_later), "--out", str(rep_later)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_later), "--no-git"]), 0)
+            lot_later = reg.load_all_lots(td)["1-75017176"]
+            self.assertEqual(lot_later["decision"], "bidding")
+            self.assertEqual(lot_later["auction_state"], "upcoming")
+            self.assertIsNone(lot_later["counteroffer_usd"])
             self.assertEqual(reg.main(["--repo-root", str(td), "audit"]), 0)
         finally:
             shutil.rmtree(td, ignore_errors=True)

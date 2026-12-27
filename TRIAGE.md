@@ -10,12 +10,11 @@
 
 ## Принцип деактивации (без изменения `decision`)
 
-Агент паспортного триажа **никогда не меняет `decision` владельца** ([AGENTS.md](AGENTS.md)). Он записывает **только объективные факты** в статичный паспорт `registry/vehicles/<line>/<VIN>.md` (`trim`, `manufacture_year`, `manufacture_date_raw`):
+Агент паспортного триажа **никогда не меняет `decision` владельца и не мутирует YAML карточек лотов** ([AGENTS.md](AGENTS.md)). Он записывает **только объективные факты** в статичный паспорт `registry/vehicles/<line>/<VIN>.md` через единый гейткипер ядра `tools/registry.py:apply_vehicle_facts` (`trim`, `manufacture_year`, `manufacture_date_raw` + обязательное доказательство `evidence` в корневом блоке `provenance` карточки VIN):
 
 - Если подтверждённая комплектация **подходит под критерии поиска** (например, `SE R-Line Black` для `vw-tiguan-2021-2021`):
-  - снимается открытый вопрос `unknown_vin`;
-  - автоматически пересчитывается точный балл **`DESIRE` (`D`)** вместо интервала `[D_min..D_max]`;
-  - при `manufacture_year: 2020` добавляется явное предупреждение о тройном акцизе Грузии (`+$2 300`).
+  - в производных проекциях (карточки лотов, `BOARD.md`, `docs/data.json`) автоматически снимается паспортный вопрос `unknown_vin` и вычисляется точный балл **`DESIRE` (`D`)** вместо интервала `[D_min..D_max]`;
+  - при `manufacture_year: 2020` производные проекции автоматически генерируют сигнал `excise_over_6y` (`⚠ акциз ×3 (2020)`) и предупреждение о тройном акцизе Грузии (`+$2 300`), которые **не затираются** последующими прогонами `MONITOR.md`.
 - Если подтверждённая комплектация **не подходит под критерии поиска** (например, обычный `SE` или `SEL` для `vw-tiguan-2021-2021`):
   - для лота со статусом `decision: new` система автоматически переводит его в корзину `hidden_out_of_criteria` (`trim_excluded:SE` / `trim_excluded:SEL`);
   - лот **исчезает** из рабочих таблиц [BOARD.md](BOARD.md), веб-доски (`docs/`), очередей [HISTORY.md](HISTORY.md) и `SCORING`;
@@ -82,11 +81,13 @@ lot_id	vin	confirmed_trim	manufacture_year	manufacture_date_raw	evidence
 
 ```bash
 python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --dry-run
-python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--commit --push]
+python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--force] [--commit --push]
 ```
 
+*(Поле `evidence` обязательно для подтверждения фактов триажа и сохраняется в `provenance.<field>.evidence` карточки VIN. Флаг `--force` разрешает перезапись факта того же ранга, но никогда не позволяет перебить более высокий источник `window_sticker` или `owner`.)*
+
 Что делает `apply`:
-1. Атомарно валидирует все записи (неизвестная комплектация или несоответствие `lot_id` ↔ `vin` прерывают запуск до записи файлов).
-2. Обновляет `registry/vehicles/<line>/<VIN>.md` (`trim`, `manufacture_year`, `manufacture_date_raw`).
-3. Для всех лотов этих VIN обновляет `open_questions` и `desire` (`D`) — подходящие получают точный `D`, нецелевые `new`-лоты деактивируются в `hidden_out_of_criteria`.
+1. Атомарно валидирует все записи (неизвестная комплектация, противоречие `manufacture_year` ↔ `manufacture_date_raw`, пустое `evidence` или несоответствие `lot_id` ↔ `vin` прерывают запуск до записи файлов).
+2. Обновляет **только** паспорт `registry/vehicles/<line>/<VIN>.md` через `tools/registry.py:apply_vehicle_facts` (`trim`, `manufacture_year`, `manufacture_date_raw` и `provenance`). YAML карточек лотов не мутируется.
+3. Перерендеривает Markdown-тело всех связанных лотов этого VIN (`rerender_lots_for_vin`) — производный `D`, снятие `unknown_vin`, сигнал `excise_over_6y` и предупреждение о тройном акцизе обновляются автоматически, а нецелевые `new`-лоты деактивируются в `hidden_out_of_criteria`.
 4. Пересобирает [BOARD.md](BOARD.md) и при `--commit` коммитит изменения прямо в `main`.

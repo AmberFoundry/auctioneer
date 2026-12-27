@@ -34,20 +34,19 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from mini_yaml import load_yaml_file  # noqa: E402
-import monitor  # noqa: E402
 import registry as reg  # noqa: E402
-import scoring as sc  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 
-MFG_DATE_MM_YYYY_RE = re.compile(r"^\s*(\d{1,2})\s*[/.\-]\s*(20\d{2})\s*$")
-MFG_DATE_MM_YY_RE = re.compile(r"^\s*(\d{1,2})\s*[/.\-]\s*(\d{2})\s*$")
-MFG_DATE_YYYY_MM_RE = re.compile(r"^\s*(20\d{2})\s*[/.\-]\s*(\d{1,2})\s*$")
-MFG_DATE_YEAR_ONLY_RE = re.compile(r"^\s*(20\d{2})\s*$")
+# Re-exported from registry core for backward compatibility
+parse_manufacture_year = reg.parse_manufacture_year
+normalize_confirmed_trim = reg.normalize_confirmed_trim
 
-UNKNOWN_VIN_QUESTION_SUBSTR = "Неизвестный/низкоуверенный код VIN"
-MFG_2020_WARNING_PREFIX = "Фактический год выпуска "
+_DOOR_STICKER_EVIDENCE_RE = re.compile(
+    r"(?:шильдик|табличк|sticker|label|b-pillar|tire|шин|\b2[135]5/[456][05]\s*r\d{2}\b)",
+    re.I,
+)
 
 
 def _parse_list_arg(raw: str | None) -> set[str] | None:
@@ -57,98 +56,20 @@ def _parse_list_arg(raw: str | None) -> set[str] | None:
     return set(tokens) or None
 
 
-def parse_manufacture_year(raw_year: Any, raw_date: str | None = None) -> int | None:
-    """Parse manufacture year from integer/string or raw door-jamb date (e.g. `03/21`, `11/2020`)."""
-    if raw_year not in (None, "", "null", "None", "-", "—"):
-        yr = int(str(raw_year).strip())
-        if not (2010 <= yr <= 2035):
-            raise ValueError(f"manufacture_year out of range: {yr}")
-        return yr
-    if not raw_date:
-        return None
-    s = str(raw_date).strip()
-    if not s or s.lower() in ("null", "none", "-", "—", "unknown", "unreadable"):
-        return None
-    m = MFG_DATE_MM_YYYY_RE.match(s)
-    if m:
-        month, yr = int(m.group(1)), int(m.group(2))
-        if not (1 <= month <= 12):
-            raise ValueError(f"Invalid month in manufacture_date_raw: {raw_date!r}")
-        return yr
-    m = MFG_DATE_MM_YY_RE.match(s)
-    if m:
-        month, yy = int(m.group(1)), int(m.group(2))
-        if not (1 <= month <= 12):
-            raise ValueError(f"Invalid month in manufacture_date_raw: {raw_date!r}")
-        return 2000 + yy
-    m = MFG_DATE_YYYY_MM_RE.match(s)
-    if m:
-        yr, month = int(m.group(1)), int(m.group(2))
-        if not (1 <= month <= 12):
-            raise ValueError(f"Invalid month in manufacture_date_raw: {raw_date!r}")
-        return yr
-    m = MFG_DATE_YEAR_ONLY_RE.match(s)
-    if m:
-        return int(m.group(1))
-    raise ValueError(f"Cannot parse manufacture year from manufacture_date_raw={raw_date!r}")
-
-
 def _allowed_trims_for_line(model_rules: dict[str, Any], search_cfg: dict[str, Any] | None) -> dict[str, str]:
-    """Return case-insensitive lookup `{lower_trim: canonical_trim}` for a model line."""
-    out: dict[str, str] = {}
-
-    def _add(val: Any) -> None:
-        s = str(val or "").strip()
-        if s and s.lower() != "unknown":
-            out.setdefault(s.lower(), s)
-
-    vpic_cfg = model_rules.get("vpic") or {}
-    for t in vpic_cfg.get("known_trims") or []:
-        _add(t)
-    for entry in (model_rules.get("vin_map") or {}).values():
-        if not isinstance(entry, dict):
-            continue
-        _add(entry.get("trim"))
-        for pt in entry.get("possible_trims") or []:
-            _add(pt)
-    if search_cfg:
-        tcfg = search_cfg.get("trims") or {}
-        for t in tcfg.get("include") or []:
-            _add(t)
-        for t in tcfg.get("exclude") or []:
-            _add(t)
-    return out
+    return reg.allowed_trims_for_line(model_rules, search_cfg)
 
 
-def normalize_confirmed_trim(
-    raw_trim: Any,
-    model_rules: dict[str, Any],
-    search_cfg: dict[str, Any] | None,
-) -> str | None:
-    """Validate and normalize a confirmed trim against line aliases + allowed trims."""
-    if raw_trim is None:
-        return None
-    s = str(raw_trim).strip()
-    if not s or s.lower() in ("null", "none", "-", "—"):
-        return None
-    if s.lower() == "unknown":
-        return "unknown"
-
-    aliases: dict[str, str] = {}
-    for src in (model_rules.get("trim_aliases") or {}, (model_rules.get("vpic") or {}).get("trim_aliases") or {}):
-        if isinstance(src, dict):
-            for k, v in src.items():
-                aliases[str(k).strip().lower()] = str(v).strip()
-
-    mapped = aliases.get(s.lower(), s)
-    allowed = _allowed_trims_for_line(model_rules, search_cfg)
-    canonical = allowed.get(mapped.lower())
-    if canonical is None:
-        valid_list = sorted(set(allowed.values()))
-        raise ValueError(
-            f"Unknown trim `{s}` for line `{model_rules.get('id')}`. Allowed trims: {valid_list}"
-        )
-    return canonical
+def _infer_triage_trim_source(explicit_source: Any, evidence: str | None) -> str:
+    if explicit_source is not None:
+        s = str(explicit_source).strip().lower()
+        if s in ("door_sticker", "triage_visual"):
+            return s
+        if s and s not in ("null", "none"):
+            raise ValueError(f"Invalid triage source `{explicit_source}` (expected `door_sticker` or `triage_visual`)")
+    if evidence and _DOOR_STICKER_EVIDENCE_RE.search(evidence):
+        return "door_sticker"
+    return "triage_visual"
 
 
 def load_triage_observations(paths: list[Path]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -209,7 +130,7 @@ def _load_line_configs(repo_root: Path) -> tuple[dict[str, Any], dict[str, dict[
         mpath = reg.resolve_model_rules_path(repo_root, str(scfg["model_rules"]))
         if mpath.exists():
             model_rules_by_line[line] = load_yaml_file(mpath)
-    scoring_cfg = sc.load_scoring_config(repo_root)
+    scoring_cfg = reg.load_scoring_config(repo_root)
     return common_rules, search_by_line, model_rules_by_line, scoring_cfg
 
 
@@ -326,13 +247,14 @@ def apply_triage_observations(
     *,
     observed_at: str | None = None,
     write: bool = False,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Atomically validate and apply passport triage observations without touching `decision`."""
+    """Atomically validate and apply passport triage observations ONLY to `registry/vehicles/`.
+
+    Never modifies owner `decision` or ANY YAML field of `registry/lots/` (desire, passport warnings,
+    and out-of-criteria deactivation are pure derived projections in `tools/registry.py`).
+    """
     common_rules, search_by_line, model_rules_by_line, scoring_cfg = _load_line_configs(repo_root)
-    profiles = scoring_cfg.get("profiles") or {}
-    va_cfg = scoring_cfg.get("value_assessment") or {}
-    decl_yr = int(va_cfg.get("default_declaration_year", 2027))
-    cliff = int((va_cfg.get("customs_georgia") or {}).get("excise_age_cliff", 6))
 
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
@@ -342,7 +264,8 @@ def apply_triage_observations(
 
     now_iso = observed_at or reg.utc_now_iso()
 
-    # Phase 1: Validate ALL observations atomically before mutating anything
+    # Phase 1: Validate ALL observations atomically on working copies via `reg.apply_vehicle_facts()`
+    working_vehicles: dict[str, dict[str, Any]] = {}
     validated: list[dict[str, Any]] = []
     for idx, obs in enumerate(observations):
         if not isinstance(obs, dict):
@@ -363,154 +286,122 @@ def apply_triage_observations(
         else:
             vin = str(raw_vin)
 
-        vobj = vehicles.get(vin)
-        if vobj is None:
+        if vin not in vehicles:
             raise ValueError(f"Observation #{idx}: vehicle VIN `{vin}` not found in registry/vehicles/")
 
-        line = str(vobj.get("line") or "")
+        v_copy = working_vehicles.get(vin)
+        if v_copy is None:
+            v_copy = json.loads(json.dumps(vehicles[vin]))
+            working_vehicles[vin] = v_copy
+
+        line = str(v_copy.get("line") or "")
         mrules = model_rules_by_line.get(line) or {}
         scfg = search_by_line.get(line)
 
         raw_trim = obs.get("confirmed_trim") if "confirmed_trim" in obs else obs.get("trim")
-        norm_trim = normalize_confirmed_trim(raw_trim, mrules, scfg)
-
         raw_mfg_date = str(obs.get("manufacture_date_raw") or "").strip() or None
         if raw_mfg_date and raw_mfg_date.lower() in ("null", "none", "-", "—"):
             raw_mfg_date = None
-        norm_mfg_year = parse_manufacture_year(obs.get("manufacture_year"), raw_mfg_date)
-
+        raw_mfg_yr = obs.get("manufacture_year")
         raw_body = str(obs.get("body") or "").strip() or None
         raw_drive = str(obs.get("drive") or "").strip() or None
         evidence = str(obs.get("evidence") or "").strip() or None
+
+        facts: dict[str, Any] = {}
+        if raw_trim not in (None, "", "null", "None", "-", "—"):
+            facts["trim"] = raw_trim
+        if raw_mfg_yr not in (None, "", "null", "None", "-", "—"):
+            facts["manufacture_year"] = raw_mfg_yr
+        if raw_mfg_date is not None:
+            facts["manufacture_date_raw"] = raw_mfg_date
+        if raw_body is not None:
+            facts["body"] = raw_body
+        if raw_drive is not None:
+            facts["drive"] = raw_drive
+
+        trim_source = _infer_triage_trim_source(obs.get("source"), evidence)
+        field_sources: dict[str, str] = {}
+        if "manufacture_year" in facts or "manufacture_date_raw" in facts:
+            field_sources["manufacture_year"] = "door_sticker"
+            field_sources["manufacture_date_raw"] = "door_sticker"
+
+        old_veh = dict(v_copy.get("vehicle") or {})
+        apply_res = {"changed": False, "applied": {}, "skipped_lower_precedence": {}, "warnings": []}
+        if facts:
+            apply_res = reg.apply_vehicle_facts(
+                v_copy,
+                facts=facts,
+                source=trim_source,
+                actor="triage",
+                observed_at=now_iso,
+                model_rules=mrules,
+                search_cfg=scfg,
+                scoring_cfg=scoring_cfg,
+                lot_id=raw_lid,
+                evidence=evidence,
+                allow_same_rank_overwrite=bool(force),
+                field_sources=field_sources,
+            )
 
         validated.append({
             "vin": vin,
             "lot_id": raw_lid,
             "line": line,
-            "confirmed_trim": norm_trim,
-            "manufacture_year": norm_mfg_year,
-            "manufacture_date_raw": raw_mfg_date,
-            "body": raw_body,
-            "drive": raw_drive,
+            "old_veh": old_veh,
+            "apply_res": apply_res,
             "evidence": evidence,
+            "source": trim_source,
         })
 
-    # Phase 2: Apply updates to vehicles and linked lots
+    # Phase 2: All items valid — build report & commit ONLY to registry/vehicles/ + re-render views
     updated_vehicles: list[dict[str, Any]] = []
     lot_outcomes: list[dict[str, Any]] = []
     touched_vins: set[str] = set()
-    touched_lids: set[str] = set()
+    rerendered_lids: set[str] = set()
+
+    for vin, v_copy in working_vehicles.items():
+        v_copy["_notes"] = vehicles[vin].get("_notes")
+        vehicles[vin] = v_copy
 
     for item in validated:
         vin = item["vin"]
         line = item["line"]
         vobj = vehicles[vin]
-        veh = vobj.setdefault("vehicle", {})
-
-        old_trim = veh.get("trim")
-        old_mfg = veh.get("manufacture_year")
-        old_mfg_raw = veh.get("manufacture_date_raw")
-        veh_changed = False
-
-        if item["confirmed_trim"] is not None and veh.get("trim") != item["confirmed_trim"]:
-            veh["trim"] = item["confirmed_trim"]
-            veh_changed = True
-        if item["manufacture_year"] is not None and veh.get("manufacture_year") != item["manufacture_year"]:
-            veh["manufacture_year"] = item["manufacture_year"]
-            veh_changed = True
-        if item["manufacture_date_raw"] is not None and veh.get("manufacture_date_raw") != item["manufacture_date_raw"]:
-            veh["manufacture_date_raw"] = item["manufacture_date_raw"]
-            veh_changed = True
-        if item["body"] is not None and veh.get("body") != item["body"]:
-            veh["body"] = item["body"]
-            veh_changed = True
-        if item["drive"] is not None and veh.get("drive") != item["drive"]:
-            veh["drive"] = item["drive"]
-            veh_changed = True
-
+        veh = vobj.get("vehicle") or {}
+        old_veh = item["old_veh"]
+        veh_changed = bool(item["apply_res"]["changed"])
         if veh_changed:
             touched_vins.add(vin)
 
+        old_trim = old_veh.get("trim")
+        old_mfg = old_veh.get("manufacture_year")
         updated_vehicles.append({
             "vin": vin,
             "line": line,
             "changed": veh_changed,
+            "source": item["source"],
             "trim": f"{old_trim} -> {veh.get('trim')}" if old_trim != veh.get("trim") else veh.get("trim"),
             "manufacture_year": f"{old_mfg} -> {veh.get('manufacture_year')}" if old_mfg != veh.get("manufacture_year") else veh.get("manufacture_year"),
-            "manufacture_date_raw": veh.get("manufacture_date_raw") or old_mfg_raw,
+            "manufacture_date_raw": veh.get("manufacture_date_raw") or old_veh.get("manufacture_date_raw"),
             "evidence": item["evidence"],
+            "skipped_lower_precedence": item["apply_res"]["skipped_lower_precedence"],
         })
 
         scfg = search_by_line.get(line)
-        profile = profiles.get(line)
         sibs = lots_by_vin.get(vin, [])
-
         for ldata in sibs:
             lid = ldata["lot_id"]
             dec = str(ldata.get("decision") or "new")
-            lot_changed = False
-
-            # Update open_questions: clear resolved unknown_vin, add >6y customs warning if mfg_year triggers cliff
-            oqs = list(ldata.get("open_questions") or [])
-            new_oqs = list(oqs)
-            if veh.get("trim") and str(veh.get("trim")).lower() != "unknown":
-                new_oqs = [q for q in new_oqs if UNKNOWN_VIN_QUESTION_SUBSTR not in str(q)]
-
-            mfg_yr = veh.get("manufacture_year")
-            if mfg_yr is not None:
-                # Replace any previous mfg-cliff warning before re-evaluating
-                new_oqs = [q for q in new_oqs if not str(q).startswith(MFG_2020_WARNING_PREFIX)]
-                if (decl_yr - int(mfg_yr)) > cliff:
-                    raw_tag = f" (шильдик `{veh['manufacture_date_raw']}`)" if veh.get("manufacture_date_raw") else ""
-                    new_oqs.append(
-                        f"{MFG_2020_WARNING_PREFIX}{mfg_yr}{raw_tag}: при декларировании в {decl_yr} г. возраст > {cliff} лет, тройной акциз Грузии (+~$2 300)."
-                    )
-
-            if new_oqs != oqs:
-                ldata["open_questions"] = new_oqs
-                lot_changed = True
-
             ok_criteria = True
             fail_reasons: list[str] = []
             if scfg is not None:
                 ok_criteria, fail_reasons = reg.evaluate_lot_against_search(vobj, ldata, scfg, common_rules)
 
-            outcome = "kept_active"
-            requires_owner_decision = False
-            new_d_display = (ldata.get("desire") or {}).get("d_display")
-
-            if ok_criteria:
-                if profile is not None:
-                    eff_trim = None if veh.get("trim") in (None, "", "unknown") else veh.get("trim")
-                    d_res = sc.compute_desirability(
-                        profile=profile,
-                        year=veh.get("year"),
-                        trim=eff_trim,
-                        engine=veh.get("engine"),
-                        mileage_k=(ldata.get("listing") or {}).get("mileage_k"),
-                        confirmed_packages=veh.get("confirmed_packages") or [],
-                    )
-                    d_res["computed_at"] = now_iso
-                    old_d_cmp = {k: v for k, v in (ldata.get("desire") or {}).items() if k != "computed_at"}
-                    new_d_cmp = {k: v for k, v in d_res.items() if k != "computed_at"}
-                    if old_d_cmp != new_d_cmp:
-                        ldata["desire"] = d_res
-                        lot_changed = True
-                    new_d_display = d_res.get("d_display")
-            else:
-                outcome = "deactivated_out_of_criteria"
-                if dec in ("watching", "bidding"):
-                    requires_owner_decision = True
-                # Clear stale provisional D when confirmed trim is not scored in this profile
-                if profile is not None:
-                    scored_trims = set((profile.get("trim_by_year") or {}).keys())
-                    if veh.get("trim") not in scored_trims and ldata.get("desire") is not None:
-                        ldata["desire"] = None
-                        new_d_display = None
-                        lot_changed = True
-
-            if lot_changed or veh_changed:
-                touched_lids.add(lid)
+            outcome = "kept_active" if ok_criteria else "deactivated_out_of_criteria"
+            requires_owner_decision = (not ok_criteria) and dec in ("watching", "bidding")
+            d_proj = reg.compute_lot_desire(vobj, ldata, scoring_cfg)
+            if veh_changed:
+                rerendered_lids.add(lid)
 
             lot_outcomes.append({
                 "lot_id": lid,
@@ -521,29 +412,25 @@ def apply_triage_observations(
                 "trim": veh.get("trim"),
                 "manufacture_year": veh.get("manufacture_year"),
                 "manufacture_date_raw": veh.get("manufacture_date_raw"),
-                "d_display": new_d_display,
+                "d_display": (d_proj or {}).get("d_display"),
                 "outcome": outcome,
                 "out_of_criteria_reasons": fail_reasons,
                 "requires_owner_decision": requires_owner_decision,
             })
 
-    if write and (touched_vins or touched_lids):
-        for lid in sorted(touched_lids):
-            ldata = lots[lid]
-            vin = str(ldata["vin"]).upper()
-            reg.save_lot_card(repo_root, ldata, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
-        for vin in sorted(touched_vins | {str(lots[lid]["vin"]).upper() for lid in touched_lids}):
-            if vin in vehicles:
-                reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []))
+    if write and touched_vins:
+        for vin in sorted(touched_vins):
+            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
         reg.write_board(repo_root, generated_at=now_iso, sync_vehicles=False)
 
     return {
         "schema_version": 1,
         "status": "ok",
         "observed_at": now_iso,
-        "written": bool(write and (touched_vins or touched_lids)),
+        "written": bool(write and touched_vins),
         "vehicles_updated_count": len(touched_vins),
-        "lots_updated_count": len(touched_lids),
+        "lots_updated_count": len(rerendered_lids),
         "kept_active_count": sum(1 for x in lot_outcomes if x["outcome"] == "kept_active"),
         "deactivated_count": sum(1 for x in lot_outcomes if x["outcome"] == "deactivated_out_of_criteria"),
         "vehicles": updated_vehicles,
@@ -598,7 +485,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
     obs_paths = [Path(p) for p in args.obs]
     observed_at, obs_rows = load_triage_observations(obs_paths)
     do_write = bool(args.write and not args.dry_run)
-    report = apply_triage_observations(repo_root, obs_rows, observed_at=observed_at, write=do_write)
+    report = apply_triage_observations(
+        repo_root,
+        obs_rows,
+        observed_at=observed_at,
+        write=do_write,
+        force=bool(args.force),
+    )
     report["committed"] = False
     if do_write and args.commit:
         report["committed"] = _git_commit_triage(repo_root, report, push=bool(args.push))
@@ -627,6 +520,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_apply.add_argument("--obs", required=True, nargs="+", help="Path(s) to triage observations JSON or TSV")
     sp_apply.add_argument("--write", action="store_true", help="Persist updates to registry/ and BOARD.md")
     sp_apply.add_argument("--dry-run", action="store_true", help="Validate and preview outcomes without writing files")
+    sp_apply.add_argument("--force", action="store_true", help="Allow overwriting an equal-rank triage fact with new evidence")
     sp_apply.add_argument("--commit", action="store_true", help="Commit changes to main (requires --write)")
     sp_apply.add_argument("--push", action="store_true", help="Push main after commit (requires --commit)")
     sp_apply.add_argument("--out", default=None, help="Optional output path for triage report JSON")

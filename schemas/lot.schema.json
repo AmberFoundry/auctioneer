@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Auctioneer Lot SSOT Card Frontmatter (v3)",
+  "description": "Formal schema for YAML frontmatter in registry/lots/<line>/<lot_id>.md (schema_version: 3). Derived projections (desire, aggregated open_questions) are omitted from SSOT YAML.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entity",
+    "lot_id",
+    "vin",
+    "line",
+    "platform",
+    "url",
+    "first_seen_at",
+    "last_seen_at",
+    "first_snapshot",
+    "auction_state",
+    "decision",
+    "decision_reason",
+    "decision_at",
+    "v_limit_usd",
+    "counteroffer_usd",
+    "listing",
+    "media",
+    "history",
+    "repair",
+    "value"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 3 },
+    "entity": { "type": "string", "const": "lot" },
+    "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
+    "vin": { "type": "string", "pattern": "^[A-HJ-NPR-Z0-9]{17}$" },
+    "line": { "type": "string", "minLength": 1 },
+    "platform": { "type": ["string", "null"], "enum": ["IAAI", "Copart", null] },
+    "url": { "type": ["string", "null"] },
+    "first_seen_at": { "type": ["string", "null"] },
+    "last_seen_at": { "type": ["string", "null"] },
+    "first_snapshot": { "type": ["string", "null"] },
+    "auction_state": {
+      "type": "string",
+      "enum": [
+        "upcoming",
+        "live",
+        "pending_result",
+        "not_sold",
+        "sold",
+        "disappeared",
+        "counteroffer",
+        "refused",
+        "won"
+      ]
+    },
+    "decision": {
+      "type": "string",
+      "enum": ["new", "watching", "bidding", "rejected"]
+    },
+    "decision_reason": { "type": ["string", "null"] },
+    "decision_at": { "type": ["string", "null"] },
+    "v_limit_usd": { "type": ["integer", "null"], "minimum": 1 },
+    "counteroffer_usd": { "type": ["integer", "null"], "minimum": 1 },
+    "listing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mileage_k",
+        "mileage_conf",
+        "odometer_status",
+        "seller",
+        "seller_approved",
+        "seller_status",
+        "sale_doc",
+        "export_ok",
+        "location",
+        "damage",
+        "secondary_damage",
+        "secondary_checked",
+        "vehicle_status",
+        "airbags",
+        "keys",
+        "est_min_usd",
+        "est_max_usd",
+        "auction_start_gmt",
+        "current_bid_usd",
+        "buy_now_usd",
+        "open_questions"
+      ],
+      "properties": {
+        "mileage_k": { "type": ["integer", "number", "null"], "minimum": 0 },
+        "mileage_conf": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "odometer_status": { "type": ["string", "null"] },
+        "seller": { "type": ["string", "null"] },
+        "seller_approved": { "type": ["boolean", "null"] },
+        "seller_status": { "type": ["string", "null"] },
+        "sale_doc": { "type": ["string", "null"] },
+        "export_ok": { "type": ["boolean", "null"] },
+        "location": { "type": ["string", "null"] },
+        "damage": { "type": ["string", "null"] },
+        "secondary_damage": { "type": ["string", "null"] },
+        "secondary_checked": { "type": "boolean" },
+        "vehicle_status": { "type": ["string", "null"] },
+        "airbags": { "type": ["string", "null"] },
+        "keys": { "type": ["string", "null"] },
+        "est_min_usd": { "type": ["integer", "null"] },
+        "est_max_usd": { "type": ["integer", "null"] },
+        "auction_start_gmt": { "type": ["string", "null"] },
+        "current_bid_usd": { "type": ["integer", "null"] },
+        "buy_now_usd": { "type": ["integer", "null"] },
+        "open_questions": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "media": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["thumb_url", "thumb_fallback_url", "source", "resolved_at"],
+      "properties": {
+        "thumb_url": { "type": ["string", "null"] },
+        "thumb_fallback_url": { "type": ["string", "null"] },
+        "source": {
+          "type": ["string", "null"],
+          "enum": ["vinscan", "bid_rider", "local_webp", null]
+        },
+        "resolved_at": { "type": ["string", "null"] }
+      }
+    },
+    "history": {
+      "type": ["object", "null"],
+      "properties": {
+        "iaai_item_id": { "type": ["string", "null"] },
+        "last_checked_at": { "type": ["string", "null"] },
+        "sold_confirmed": { "type": "boolean" },
+        "latest_status": { "type": ["string", "null"] },
+        "sale_type": { "type": ["string", "null"] },
+        "seller_reserve_usd": { "type": ["integer", "number", "null"] },
+        "last_known_seller_reserve": { "type": ["object", "null"] },
+        "current_resolved": { "type": ["object", "null"] },
+        "rounds": { "type": "array", "items": { "type": "object" } },
+        "unresolved_conflicts": { "type": "array", "items": { "type": "string" } },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "url"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "pattern": "^https?://" }
+            }
+          }
+        },
+        "coverage": { "type": "object" }
+      }
+    },
+    "repair": { "type": ["object", "null"] },
+    "value": { "type": ["object", "null"] }
+  }
+}

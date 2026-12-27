@@ -1,6 +1,6 @@
-import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20261227-1';
-import {decisionCard} from './decision.js?v=20261227-1';
-import {token} from './token.js?v=20261227-1';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20261227-2';
+import {decisionCard} from './decision.js?v=20261227-2';
+import {token} from './token.js?v=20261227-2';
 
 const id = new URLSearchParams(location.search).get('id') || '';
 const restoreScroll = keepScroll('lot-' + id);
@@ -41,6 +41,18 @@ const NODE = {structure: 'Силовая структура кузова', srs: 
 const BODY = {front_bumper: 'передний бампер', grille_radar: 'решётка и радар', radiator_core_support: 'передняя панель и радиаторы', hood: 'капот', headlight_left: 'левая фара', headlight_right: 'правая фара', fender_front_left: 'левое переднее крыло', fender_front_right: 'правое переднее крыло', door_front_left: 'левая передняя дверь', door_rear_left: 'левая задняя дверь', door_front_right: 'правая передняя дверь', door_rear_right: 'правая задняя дверь', quarter_rear_left: 'левая задняя четверть', quarter_rear_right: 'правая задняя четверть', rocker_sills: 'пороги', pillars_abc: 'стойки', rear_bumper: 'задний бампер', tailgate: 'крышка багажника', taillight_left: 'левый задний фонарь', taillight_right: 'правый задний фонарь', windshield: 'лобовое стекло', panoramic_roof: 'панорамная крыша', wheels_suspension_alignment: 'положение колёс'};
 const DAMAGE = {cosmetic: 'косметика', deformed: 'деформация', missing_or_destroyed: 'разрушен или отсутствует', not_visible: 'не видно на фото'};
 const SELLER = {insurer: 'страховая', likely_insurance: 'вероятно страховая'};
+const PROV_LABEL = {trim: 'комплектация', manufacture_year: 'год выпуска', confirmed_packages: 'пакеты', body: 'кузов', drive: 'привод'};
+
+function provenanceSummary(car) {
+  const byEv = new Map();
+  for (const [k, p] of Object.entries(car?.provenance || {})) {
+    const ev = p?.evidence && String(p.evidence).trim();
+    if (!ev) continue;
+    if (!byEv.has(ev)) byEv.set(ev, []);
+    byEv.get(ev).push(PROV_LABEL[k] || k);
+  }
+  return [...byEv.entries()].map(([ev, ks]) => `${ks.join(', ')}: ${text(ev)}`).join('; ');
+}
 
 const isWeb = (u) => /^https:\/\//.test(u || '');
 const noData = (v) => v == null || v === '---' ? 'нет данных' : v;
@@ -145,7 +157,7 @@ function render(data) {
     h('div', {class: 'two'},
       h('section', {class: 'card'}, copyHead('Лот', lot.lot_id), facts([['Пробег', `${L.mileage_k ?? '—'} тыс. миль, уверенность ${L.mileage_conf ?? '—'}%`], ['Повреждения', text(L.damage)], ['Вторичные', L.secondary_damage || (L.secondary_checked ? 'нет' : 'не проверены')], ['Состояние', text(L.vehicle_status)], ['Ключи', noData(L.keys)], ['Подушки', noData(L.airbags)], ['Оценка bid.cars', `${usd(L.est_min_usd)} – ${usd(L.est_max_usd)}`],
         ['Последний известный резерв', last?.amount_usd != null ? `${usd(last.amount_usd)}, ${day(last.observed_at)}` : '—'], ['Тип продажи', text(e.sale_type)], ['Продавец', `${text(L.seller)}${L.seller_status ? ` (${SELLER[L.seller_status] || L.seller_status})` : ''}`], ['Документ', text(L.sale_doc)], ['Экспорт', L.export_ok == null ? '—' : L.export_ok ? 'разрешён' : 'запрещён'], ['Место', text(L.location)], ['В выдаче', `${when(lot.first_seen_at)} – ${when(lot.last_seen_at)}`]])),
-      h('section', {class: 'card'}, copyHead('VIN', lot.vin), facts([['Модельный год', text(car.year)], ['Год выпуска', car.manufacture_year ?? 'Unknown'], ['Комплектация', trimName(car)], ['Двигатель', text(car.engine)], ['Кузов и привод', `${text(car.body)}, ${text(car.drive)}`], ['Подтверждённые пакеты', (car.confirmed_packages || []).join(', ') || '—'], ['Заводская наклейка', text(car.window_sticker_source)]]))),
+      h('section', {class: 'card'}, copyHead('VIN', lot.vin), facts([['Модельный год', text(car.year)], ['Год выпуска', car.manufacture_year ?? 'Unknown'], ['Комплектация', trimName(car)], ['Двигатель', text(car.engine)], ['Кузов и привод', `${text(car.body)}, ${text(car.drive)}`], ['Подтверждённые пакеты', (car.confirmed_packages || []).join(', ') || '—'], ['Заводская наклейка', text(car.window_sticker_source)], ...(provenanceSummary(car) ? [['Подтверждения', provenanceSummary(car)]] : [])]))),
     historyCard(lot, car), desireCard(lot), repairCard(lot), valueCard(lot),
     lot.open_questions?.length > 0 && card('Открытые вопросы', list(lot.open_questions.map(asText))),
     lot.notes && card('Заметки', h('p', {class: 'note'}, lot.notes)),

@@ -42,7 +42,7 @@ class TestPassportTriage(unittest.TestCase):
         ]
         for vin, lid, trim, mfg, dec, mk in seed:
             v = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "entity": "vehicle",
                 "vin": vin,
                 "line": "vw-tiguan-2021-2021",
@@ -60,18 +60,25 @@ class TestPassportTriage(unittest.TestCase):
                     "window_sticker_source": None,
                     "first_seen_at": "2026-12-25T22:48:00Z",
                 },
+                "provenance": {
+                    "trim": {
+                        "source": "vin_rules_low" if trim == "unknown" else "vin_rules_high",
+                        "actor": "monitor",
+                        "lot_id": lid,
+                        "verified_at": "2026-12-25T22:48:00Z",
+                        "evidence": None,
+                    },
+                },
                 "external_history_rounds": [],
             }
-            oqs = ["Неизвестный/низкоуверенный код VIN (`trim: unknown`): проверить комплектацию и пополнить `rules/*.yaml`."] if trim == "unknown" else []
             l = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "entity": "lot",
                 "lot_id": lid,
                 "vin": vin,
                 "line": "vw-tiguan-2021-2021",
                 "platform": "IAAI" if lid.startswith("0-") else "Copart",
                 "url": f"https://bid.cars/en/lot/{lid}/2021-Volkswagen-Tiguan-{vin}",
-                "iaai_item_id": None,
                 "first_seen_at": "2026-12-25T22:48:00Z",
                 "last_seen_at": "2026-12-25T22:48:00Z",
                 "first_snapshot": "snapshots/vw-tiguan-2021-2021/2026-12-25T2248Z.csv",
@@ -102,12 +109,12 @@ class TestPassportTriage(unittest.TestCase):
                     "auction_start_gmt": "2026-12-30 14:30",
                     "current_bid_usd": 0,
                     "buy_now_usd": None,
+                    "open_questions": [],
                 },
+                "media": None,
                 "history": None,
-                "desire": {"provisional": True, "d_raw": None, "d_display": None, "d_min": 31.7, "d_max": 86.7, "missing": ["trim"], "weights": {"trim": 0.55, "mileage": 0.45}, "components": {"trim": None, "mileage": 70.4}} if trim == "unknown" else None,
                 "repair": None,
                 "value": None,
-                "open_questions": oqs,
             }
             reg.save_vehicle_card(self.tmp, v, [l])
             reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
@@ -145,36 +152,47 @@ class TestPassportTriage(unittest.TestCase):
         self.assertEqual(rep["kept_active_count"], 2)
         self.assertEqual(rep["deactivated_count"], 1)
 
-        # Verify SSOT cards and BOARD / export-json buckets!
+        # Verify SSOT cards (v3: provenance + evidence in vehicle, derived desire/warnings in projections)
         vehicles = reg.load_all_vehicles(self.tmp)
         lots = reg.load_all_lots(self.tmp)
+        sc_cfg = reg.load_scoring_config(self.tmp)
 
-        # 1) 0-46302653: SE, decision STILL `new` (not overwritten!), desire cleared, bucket hidden_out_of_criteria
+        # 1) 0-46302653: SE, decision STILL `new`, provenance preserves evidence, derived desire is None
         self.assertEqual(vehicles["3VV2B7AX9MM033560"]["vehicle"]["trim"], "SE")
         self.assertEqual(vehicles["3VV2B7AX9MM033560"]["vehicle"]["manufacture_year"], 2020)
+        self.assertEqual(vehicles["3VV2B7AX9MM033560"]["provenance"]["trim"]["evidence"], "215/65 R17, light headliner")
         self.assertEqual(lots["0-46302653"]["decision"], "new")
-        self.assertIsNone(lots["0-46302653"]["desire"])
+        self.assertNotIn("desire", lots["0-46302653"])
+        self.assertIsNone(reg.compute_lot_desire(vehicles["3VV2B7AX9MM033560"], lots["0-46302653"], sc_cfg))
 
-        # 2) 1-79503096: SE R-Line Black, 2021, exact D computed, unknown_vin question cleared!
+        # 2) 1-79503096: SE R-Line Black, 2021, exact derived D, no passport warnings!
         self.assertEqual(vehicles["3VV2B7AX1MM110678"]["vehicle"]["trim"], "SE R-Line Black")
         self.assertEqual(vehicles["3VV2B7AX1MM110678"]["vehicle"]["manufacture_year"], 2021)
-        self.assertFalse(lots["1-79503096"]["desire"]["provisional"])
-        self.assertIsNotNone(lots["1-79503096"]["desire"]["d_display"])
-        self.assertEqual(lots["1-79503096"]["open_questions"], [])
+        d_795 = reg.compute_lot_desire(vehicles["3VV2B7AX1MM110678"], lots["1-79503096"], sc_cfg)
+        self.assertIsNotNone(d_795)
+        self.assertFalse(d_795["provisional"])
+        self.assertIsNotNone(d_795["d_display"])
+        w_795 = reg.collect_lot_warnings(lots["1-79503096"], vehicles["3VV2B7AX1MM110678"])
+        self.assertEqual(w_795["passport"], [])
+        self.assertEqual(w_795["listing"], [])
 
-        # 3) 1-75455756: bidding preserved, 2020 customs cliff warning added!
+        # 3) 1-75455756: bidding preserved, 2020 customs cliff warning derived in passport warnings!
         self.assertEqual(lots["1-75455756"]["decision"], "bidding")
         self.assertEqual(vehicles["3VV4B7AX2MM155900"]["vehicle"]["manufacture_year"], 2020)
-        self.assertTrue(any("тройной акциз" in q for q in lots["1-75455756"]["open_questions"]))
+        w_754 = reg.collect_lot_warnings(lots["1-75455756"], vehicles["3VV4B7AX2MM155900"])
+        self.assertTrue(any("тройной акциз" in q for q in w_754["passport"]))
 
-        # Export JSON confirms 0-46302653 is automatically hidden_out_of_criteria!
+        # Export JSON confirms 0-46302653 is automatically hidden_out_of_criteria, and 1-75455756 carries excise_over_6y!
         export_path = self.tmp / "data.json"
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(export_path)]), 0)
         bundle = json.loads(export_path.read_text(encoding="utf-8"))
         by_lot = {x["lot_id"]: x for x in bundle["lots"]}
         self.assertEqual(by_lot["0-46302653"]["board_bucket"], "hidden_out_of_criteria")
+        self.assertIsNone(by_lot["0-46302653"]["desire"])
         self.assertEqual(by_lot["1-79503096"]["board_bucket"], "new")
         self.assertEqual(by_lot["1-75455756"]["board_bucket"], "bidding")
+        self.assertIn("excise_over_6y", by_lot["1-75455756"]["signals"])
+        self.assertTrue(any("тройной акциз" in q for q in by_lot["1-75455756"]["open_questions"]))
 
         # Re-running triage plan returns 0 targets!
         plan2 = triage.build_triage_plan(self.tmp, search_filter="vw-tiguan-2021-2021")
@@ -186,8 +204,8 @@ class TestPassportTriage(unittest.TestCase):
         triage.apply_triage_observations(
             self.tmp,
             [
-                {"lot_id": "0-46302653", "confirmed_trim": "SE", "manufacture_year": 2021},
-                {"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2021},
+                {"lot_id": "0-46302653", "confirmed_trim": "SE", "manufacture_year": 2021, "evidence": "Photo 8: 215/65 R17"},
+                {"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2021, "evidence": "Photo 10: 255/40 R20"},
             ],
             write=True,
         )
@@ -228,8 +246,8 @@ class TestPassportTriage(unittest.TestCase):
             triage.apply_triage_observations(
                 self.tmp,
                 [
-                    {"lot_id": "0-46302653", "confirmed_trim": "SE"},
-                    {"lot_id": "1-79503096", "confirmed_trim": "TotallyFakeTrim"},
+                    {"lot_id": "0-46302653", "confirmed_trim": "SE", "evidence": "Photo 8: 215/65 R17"},
+                    {"lot_id": "1-79503096", "confirmed_trim": "TotallyFakeTrim", "evidence": "Photo 9"},
                 ],
                 write=True,
             )
@@ -242,14 +260,76 @@ class TestPassportTriage(unittest.TestCase):
         obs_path.write_text(json.dumps({
             "schema_version": 1,
             "observed_at": "2026-12-27T01:05:00Z",
-            "lots": [{"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2021}],
+            "lots": [{"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2021, "evidence": "Photo 10: 255/40 R20, label 04/21"}],
         }), encoding="utf-8")
         rc = sc.main(["--repo-root", str(self.tmp), "desire", "--lots", "1-79503096", "--obs", str(obs_path), "--write"])
         self.assertEqual(rc, 0)
         vehicles = reg.load_all_vehicles(self.tmp)
         lots = reg.load_all_lots(self.tmp)
         self.assertEqual(vehicles["3VV2B7AX1MM110678"]["vehicle"]["trim"], "SE R-Line Black")
-        self.assertFalse(lots["1-79503096"]["desire"]["provisional"])
+        self.assertNotIn("desire", lots["1-79503096"])
+        d = reg.compute_lot_desire(vehicles["3VV2B7AX1MM110678"], lots["1-79503096"], reg.load_scoring_config(self.tmp))
+        self.assertIsNotNone(d)
+        self.assertFalse(d["provisional"])
+
+    def test_t1_and_t4_monitor_after_triage_preserves_passport_evidence_excise_and_derived_desire(self) -> None:
+        # 1) Triage confirms 1-79503096 as SE R-Line Black, manufacture_year=2020 (10/20) with evidence,
+        #    and 0-46302653 as non-target SE (derived D = None).
+        triage.apply_triage_observations(
+            self.tmp,
+            [
+                {"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2020, "manufacture_date_raw": "10/20", "evidence": "Photo 9: 255/40 R20, label 10/20"},
+                {"lot_id": "0-46302653", "confirmed_trim": "SE", "manufacture_year": 2021, "manufacture_date_raw": "03/21", "evidence": "Photo 7: 215/65 R17, label 03/21"},
+            ],
+            write=True,
+        )
+
+        # 2) Run a subsequent full MONITOR build + publish on 1-79503096 (pos4=2 ambiguous VIN!)
+        raw_p = self.tmp / "raw_after_triage.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T10:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-79503096", "vin": "3VV2B7AX1MM110678", "year": 2021, "horsepower": 184,
+                "mileage_k": 50, "seller": "State Farm Group Insurance", "seller_approved": True,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-30 14:30", "current_bid_usd": 1200, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        rep_p = self.tmp / "build_after_triage.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "vw-tiguan-2021-2021", "--raw", str(raw_p), "--out", str(rep_p)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+
+        # Passport + provenance + evidence MUST survive MONITOR untouched!
+        v = reg.load_all_vehicles(self.tmp)["3VV2B7AX1MM110678"]
+        self.assertEqual(v["vehicle"]["trim"], "SE R-Line Black")
+        self.assertEqual(v["vehicle"]["manufacture_year"], 2020)
+        self.assertEqual(v["provenance"]["trim"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
+        self.assertEqual(v["provenance"]["manufacture_year"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
+
+        # +~$2 300 excise warning & excise_over_6y signal MUST survive MONITOR in card MD, BOARD.md, and data.json!
+        lot_md_1 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
+        self.assertIn("+~$2 300", lot_md_1)
+        self.assertNotIn("trim: unknown", lot_md_1)
+        board_md = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
+        self.assertIn("акциз ×3 (2020)", board_md)
+        bundle = reg.build_board_json(self.tmp)
+        by_lot = {x["lot_id"]: x for x in bundle["lots"]}
+        self.assertIn("excise_over_6y", by_lot["1-79503096"]["signals"])
+        self.assertTrue(any("+~$2 300" in w for w in by_lot["1-79503096"]["warnings_by_domain"]["passport"]))
+        self.assertTrue(any("+~$2 300" in q for q in by_lot["1-79503096"]["open_questions"]))
+        # T4: desire omitted from YAML, exact for SE R-Line Black, None for confirmed SE, zero diff on repeat publish!
+        for lobj in reg.load_all_lots(self.tmp).values():
+            self.assertNotIn("desire", lobj)
+        self.assertIsNone(by_lot["0-46302653"]["desire"])
+        self.assertFalse(by_lot["1-79503096"]["desire"]["provisional"])
+
+        # Repeat publish with identical observation -> zero diff on card Markdown!
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+        lot_md_2 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
+        self.assertEqual(lot_md_1, lot_md_2)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
 
 if __name__ == "__main__":

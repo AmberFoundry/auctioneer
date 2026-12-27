@@ -143,7 +143,7 @@ discount_pct(b) = equity(b) / effective_market_value * 100%
 b_max(T)        = max { b >= 0 : C(b) <= T }
 ```
 
-Где `T` — целевой ориентир полной себестоимости: паритет `T_parity = effective_market_value`, целевой дисконт `T_15` (15%) / `T_20` (20%) либо индивидуальный лимит `v_limit_usd` владельца на лот.
+Где `T` — целевой ориентир полной себестоимости: паритет `T_parity = effective_market_value`, целевой дисконт `T_15` (15%) / `T_20` (20%) либо опциональный целевой потолок all-in `target_all_in_usd` внутри блока `lot.value` *(не путать с корневым `lot.v_limit_usd` — лимитом ставки владельца на аукционе, который задаётся исключительно через `tools/registry.py decide` / `apply-batch` и никогда не читается/не перезаписывается модулем `scoring.py`)*.
 
 Расчёт ведётся для `repair_expected` и `repair_high` и сопоставляется с `Current Bid`, `Seller Reserve` и `Buy Now` из карточки лота.
 
@@ -158,7 +158,7 @@ Copart Salvage, `b = \$10 000`, брокер `\$350`, логистика `\$2 35
 
 ## 6. Независимый запуск CLI (`VALUE`)
 
-Ось `V` запускается независимо от `DESIRE` и `REPAIR` и обновляет только блок `value` в `registry/lots/<line>/<lot_id>.md` (не затирая `desire` и `repair`):
+Ось `V` запускается независимо от `DESIRE` и `REPAIR` и обновляет **только** блок `value` в `registry/lots/<line>/<lot_id>.md` (не трогая `repair` и корневой `lot.v_limit_usd` владельца; для целевого all-in потолка в `--obs` используется `value_inputs.target_all_in_usd`, с обратно-совместимым алиасом `v_limit_usd` и флагом `--target-all-in` в `calc-v`). Если `vehicle.manufacture_year` изменился позже `value.evaluated_at`, `scoring.py plan` и карточка лота помечают расчёт `V` предупреждением об устаревании (`staleness`):
 
 ```bash
 # 1. Быстрый standalone-калькулятор экономики и b_max (без записи в реестр)

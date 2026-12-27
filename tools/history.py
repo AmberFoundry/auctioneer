@@ -572,7 +572,7 @@ def discover_target_lots(
             "auction_state": str(lot.get("auction_state") or "upcoming"),
             "decision": str(lot.get("decision") or "new"),
             "decision_reason": lot.get("decision_reason"),
-            "iaai_item_id": lot.get("iaai_item_id"),
+            "iaai_item_id": hist.get("iaai_item_id") if isinstance(hist, dict) else None,
             "card_path": lot.get("_path"),
             "vehicle_path": (veh_obj or {}).get("_path"),
             "url": lot.get("url"),
@@ -719,7 +719,7 @@ def build_history_sources(
                 "url": url,
             }
 
-    effective_iaai_id = iaai_item_id or lot.get("iaai_item_id")
+    effective_iaai_id = iaai_item_id or ((lot.get("history") or {}).get("iaai_item_id") if isinstance(lot.get("history"), dict) else None)
     for sid, entry in (coverage_entries or {}).items():
         src = smap.get(sid)
         if isinstance(entry, dict):
@@ -2300,6 +2300,16 @@ def cmd_publish(args: argparse.Namespace) -> int:
     observed_at = str(report.get("observed_at") or utc_now_iso())
     dry_run = bool(args.dry_run)
 
+    # Sync main with origin/main BEFORE loading registry cards (protects concurrent owner decisions)
+    if not dry_run and not args.no_git:
+        _run_git(repo_root, ["fetch", "origin"], check=True)
+        cur_branch = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=True).stdout.strip()
+        if cur_branch != "main":
+            _run_git(repo_root, ["checkout", "main"], check=True)
+        behind = int(_run_git(repo_root, ["rev-list", "--count", "HEAD..origin/main"], check=True).stdout.strip() or "0")
+        if behind > 0:
+            _run_git(repo_root, ["rebase", "--autostash", "origin/main"], check=True)
+
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
     lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2323,14 +2333,19 @@ def cmd_publish(args: argparse.Namespace) -> int:
 
         lid_real = target_lot["lot_id"]
         incoming_state = v.get("incoming_public_auction_state") or _map_history_status_to_public_auction_state(v)
-        old_live = str(((target_lot.get("history") or {}).get("current_resolved") or {}).get("live_at_gmt") or (target_lot.get("listing") or {}).get("auction_start_gmt") or "")
-        new_live = str((v.get("current_resolved") or {}).get("live_at_gmt") or "")
-        has_new_future = bool(new_live and new_live > old_live and new_live[:10] >= observed_at[:10])
-        merged_state = reg.merge_auction_state(
-            target_lot.get("auction_state"),
+        incoming_live = (v.get("current_resolved") or {}).get("live_at_gmt")
+        preview_lot = {
+            "auction_state": target_lot.get("auction_state"),
+            "decision": target_lot.get("decision"),
+            "counteroffer_usd": target_lot.get("counteroffer_usd"),
+            "listing": target_lot.get("listing"),
+            "history": target_lot.get("history"),
+        }
+        state_res = reg.apply_public_auction_state(
+            preview_lot,
             incoming_state,
-            target_lot.get("decision"),
-            has_new_future_round=has_new_future,
+            observed_at=observed_at,
+            incoming_event_gmt=incoming_live,
         )
 
         # Partition rounds: lot's own rounds vs external archival rounds (not in registry/lots/)
@@ -2346,13 +2361,16 @@ def cmd_publish(args: argparse.Namespace) -> int:
         updates.append({
             "lot_id": lid_real,
             "vin": vin,
-            "old_auction_state": target_lot.get("auction_state"),
-            "new_auction_state": merged_state,
+            "old_auction_state": state_res["old_auction_state"],
+            "new_auction_state": state_res["new_auction_state"],
+            "cleared_counteroffer_usd": state_res["cleared_counteroffer_usd"],
             "decision": target_lot.get("decision"),
             "lot_rounds_count": len(lot_rounds),
             "external_rounds_count": len(ext_rounds),
             "_target_lot": target_lot,
             "_vrep": v,
+            "_incoming_state": incoming_state,
+            "_incoming_live": incoming_live,
             "_lot_rounds": lot_rounds,
             "_ext_rounds": ext_rounds,
         })
@@ -2378,9 +2396,14 @@ def cmd_publish(args: argparse.Namespace) -> int:
         vin = u["vin"]
         prev_hist = lot.get("history") if isinstance(lot.get("history"), dict) else {}
 
-        lot["auction_state"] = u["new_auction_state"]
-        if vrep.get("iaai_item_id"):
-            lot["iaai_item_id"] = str(vrep["iaai_item_id"])
+        # Apply public auction_state transition + counteroffer_usd invariant via single core gatekeeper
+        reg.apply_public_auction_state(
+            lot,
+            u["_incoming_state"],
+            observed_at=observed_at,
+            incoming_event_gmt=u["_incoming_live"],
+        )
+        eff_iaai_id = str(vrep["iaai_item_id"]) if vrep.get("iaai_item_id") else prev_hist.get("iaai_item_id")
         raw_cov = vrep.get("coverage") or {}
         merged_cov = dict(prev_hist.get("coverage") or {})
         for k, c in raw_cov.items():
@@ -2392,9 +2415,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
             smap,
             registry_order,
             existing_sources=prev_hist.get("sources"),
-            iaai_item_id=lot.get("iaai_item_id"),
+            iaai_item_id=eff_iaai_id,
         )
         lot["history"] = {
+            "iaai_item_id": eff_iaai_id,
             "last_checked_at": observed_at,
             "sold_confirmed": bool(vrep.get("sold_confirmed")),
             "latest_status": (vrep.get("current_resolved") or {}).get("status"),

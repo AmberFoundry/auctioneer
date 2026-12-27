@@ -31,6 +31,10 @@
             "description": "Package keys from rules/scoring.yaml confirmed via Window Sticker / Build Sheet (e.g. convenience, panoramic_sunroof)."
           },
           "window_sticker_source": { "type": ["string", "null"] },
+          "evidence": {
+            "type": ["string", "null"],
+            "description": "Factual evidence for passport updates (e.g. door jamb sticker photo or Window Sticker reference; persisted into vehicle.provenance)."
+          },
           "restoration_risk": {
             "type": "object",
             "properties": {
@@ -91,7 +95,14 @@
               "market_vin_tier": { "type": ["string", "null"], "enum": ["light", "medium", "heavy", null] },
               "effective_market_value_usd": { "type": ["number", "null"] },
               "market_source": { "type": ["string", "null"] },
-              "v_limit_usd": { "type": ["number", "null"] }
+              "target_all_in_usd": {
+                "type": ["number", "null"],
+                "description": "Optional target all-in landed+repair cost cap T (USD) to solve b_max(T) inside lot.value. Never modifies owner lot.v_limit_usd."
+              },
+              "v_limit_usd": {
+                "type": ["number", "null"],
+                "description": "Deprecated input alias for target_all_in_usd inside value_inputs; never writes to root lot.v_limit_usd."
+              }
             }
           }
         }
