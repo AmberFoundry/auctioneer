@@ -49,7 +49,41 @@ EXIT_AUDIT_FAIL = 5
 
 LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
-STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")
+STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")  # legacy 2-letter regex; kept for import compatibility
+_TRAILING_PAREN_RE = re.compile(r"\s*\(([^()]+)\)\s*$")
+
+# US states (50) + DC + US territories (PR, GU, AS, MP, VI) + Canadian provinces & territories (13)
+_JURISDICTION_CODES: frozenset[str] = frozenset({
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
+    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
+    "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
+    "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
+    "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+    "DC",
+    "PR", "GU", "AS", "MP", "VI",
+    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE",
+    "QC", "SK", "YT",
+})
+
+_JURISDICTION_NAMES: frozenset[str] = frozenset({
+    "alabama", "alaska", "arizona", "arkansas", "california",
+    "colorado", "connecticut", "delaware", "florida", "georgia",
+    "hawaii", "idaho", "illinois", "indiana", "iowa",
+    "kansas", "kentucky", "louisiana", "maine", "maryland",
+    "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
+    "montana", "nebraska", "nevada", "new hampshire", "new jersey",
+    "new mexico", "new york", "north carolina", "north dakota", "ohio",
+    "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina",
+    "south dakota", "tennessee", "texas", "utah", "vermont",
+    "virginia", "washington", "west virginia", "wisconsin", "wyoming",
+    "district of columbia", "washington dc", "washington d.c.",
+    "puerto rico", "guam", "american samoa", "northern mariana islands",
+    "u.s. virgin islands", "us virgin islands", "virgin islands",
+    "alberta", "british columbia", "manitoba", "new brunswick",
+    "newfoundland and labrador", "newfoundland", "northwest territories",
+    "nova scotia", "nunavut", "ontario", "prince edward island",
+    "quebec", "saskatchewan", "yukon",
+})
 
 RAW_SEARCH_ALLOWED_COLUMNS: set[str] = {
     # Колонки TSV из MONITOR.md (Шаг 1)
@@ -315,15 +349,26 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
     }
 
 
+def _strip_jurisdiction_suffix(raw: str) -> str:
+    s = raw.strip()
+    m = _TRAILING_PAREN_RE.search(s)
+    if not m:
+        return s
+    inner = re.sub(r"\s+", " ", m.group(1)).strip()
+    if inner.upper() in _JURISDICTION_CODES or inner.lower() in _JURISDICTION_NAMES:
+        return s[:m.start()].strip()
+    return s
+
+
 def classify_sale_doc(sale_doc: str | None, common_rules: dict[str, Any]) -> str:
     raw = (sale_doc or "").strip()
     if not raw or raw in ("---", "N/A", "No information"):
         return "unverified"
-    base = STATE_SUFFIX_RE.sub("", raw).strip()
+    base = _strip_jurisdiction_suffix(raw)
     doc_rules = common_rules.get("sale_documents", {})
 
     for pat in doc_rules.get("parts_only_patterns", []):
-        if re.search(pat, base):
+        if re.search(pat, raw) or re.search(pat, base):
             return "parts_only"
     for pat in doc_rules.get("clean_patterns", []):
         if re.search(pat, base):

@@ -173,6 +173,83 @@ class TestDomainRules(unittest.TestCase):
         self.assertEqual(monitor.evaluate_seller("ABC Motors Auto Sales", True, "salvage", self.common)["decision"], "exclude")
         self.assertEqual(monitor.evaluate_seller("---", None, "salvage", self.common)["decision"], "needs_detail")
 
+    def test_sale_doc_full_jurisdiction_allowlist_and_seller_matrix(self) -> None:
+        # Full state/province names, multi-word, and mixed case (real bid.cars strings)
+        for sd in (
+            "SC (California)",
+            "SC (Missouri)",
+            "ST (Colorado)",
+            "ST (New Hampshire)",
+            "SC (New york)",
+            "ST (South dakota)",
+            "SC (Ontario)",
+            "SC (Puerto Rico)",
+            "ST (British Columbia)",
+            "SC (Newfoundland and Labrador)",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "salvage")
+
+        for sd in (
+            "CT (Arizona)",
+            "CT (District of Columbia)",
+            "CT (West Virginia)",
+            "CT (Washington D.C.)",
+            "CT (OK)",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "clean")
+
+        for sd in (
+            "SM (New York)",
+            "PS (Colorado)",
+            "BS (Washington)",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "unverified")
+
+        # Real composite strings with non-trailing parentheses
+        for sd in (
+            "Regular (South dakota) - salvage",
+            "Salvage (Massachusetts) - repairable-collision",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "salvage")
+
+        # Guard against naive paren stripping: never strip non-jurisdiction notes or parts_only markers
+        for sd in (
+            "Clear (Parts Only)",
+            "Clean (Non-Repairable)",
+            "Clear (Junk)",
+            "Clear (Parts Only) (CA)",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "parts_only")
+
+        for sd in (
+            "CT (Unknown Status)",
+            "ST (Arbitrary Note)",
+            "CT (ZZ)",
+        ):
+            with self.subTest(sale_doc=sd):
+                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "unverified")
+
+        # Seller evaluation combined with full-state sale_doc classification
+        ct_az_cls = monitor.classify_sale_doc("CT (Arizona)", self.common)
+        ev_no_info_ct = monitor.evaluate_seller("No information", True, ct_az_cls, self.common)
+        self.assertEqual(ev_no_info_ct["decision"], "exclude")
+        self.assertEqual(ev_no_info_ct["exclude_reason"], "seller_no_info_clean_title")
+
+        ev_ins_ct = monitor.evaluate_seller("Insurance Company", True, ct_az_cls, self.common)
+        self.assertEqual(ev_ins_ct["decision"], "keep")
+        self.assertIn("check_doc", ev_ins_ct["flags"])
+        self.assertNotIn("doc_unverified", ev_ins_ct["flags"])
+
+        sc_ca_cls = monitor.classify_sale_doc("SC (California)", self.common)
+        ev_geico_sc = monitor.evaluate_seller("Geico", True, sc_ca_cls, self.common)
+        self.assertEqual(ev_geico_sc["decision"], "keep")
+        self.assertEqual(ev_geico_sc["flags"], [])
+
     def test_damage_exclusions_primary_and_secondary(self) -> None:
         self.assertTrue(monitor.check_damage_exclusions("Collision", "Front end", "Water/Flood", self.common, self.q5_search)[0])
         self.assertTrue(monitor.check_damage_exclusions("Rollover", "Front end", None, self.common, self.q5_search)[0])
@@ -2832,6 +2909,60 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         # Audit temp repo after publish -> exit code 0
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_plan_and_build_full_state_sale_doc_seller_filtering_and_flags(self) -> None:
+        raw_tsv = self.tmp / "raw_h4_sale_doc.tsv"
+        raw_tsv.write_text(
+            "# all=3 observed_at=2026-12-28T10:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-96000001\tWA1EAAFY1R2006001\t2024\t261HP\t15,000 mi Actual\tNo information\tyes\tCT (Arizona)\tyes\tPhoenix (AZ)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 15:00 GMT\t$500\t\tupcoming\n"
+            "1-96000002\tWA1EAAFY3R2006002\t2024\t261HP\t18,000 mi Actual\tInsurance Company\tyes\tCT (Arizona)\tyes\tPhoenix (AZ)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 15:00 GMT\t$500\t\tupcoming\n"
+            "1-96000003\tWA1EAAFY5R2006003\t2024\t261HP\t20,000 mi Actual\tGeico\tyes\tSC (California)\tyes\tLos Angeles (CA)\tRear\tRun and Drive\t$12,000 - $17,000\t2026-12-30 15:00 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+
+        plan_out = self.tmp / "plan_h4.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "plan",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--out", str(plan_out),
+            ]),
+            monitor.EXIT_OK,
+        )
+        plan = json.loads(plan_out.read_text(encoding="utf-8"))
+        self.assertEqual(plan["excluded_by_reason"].get("seller_no_info_clean_title"), 1)
+        self.assertEqual([d["lot_id"] for d in plan["detail_urls"]], ["1-96000002", "1-96000003"])
+
+        det_tsv = self.tmp / "det_h4_sale_doc.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-96000002\tWA1EAAFY3R2006002\tInsurance Company\tyes\tCT (Arizona)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
+            "1-96000003\tWA1EAAFY5R2006003\tGeico\tyes\tSC (California)\tyes\tRear\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_h4.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--details", str(det_tsv),
+                "--out", str(build_out),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep["excluded_by_reason"].get("seller_no_info_clean_title"), 1)
+        self.assertEqual(rep["passed_count"], 2)
+        by_id = {lot["lot_id"]: lot for lot in rep["passing"]}
+        self.assertNotIn("1-96000001", by_id)
+        self.assertEqual(by_id["1-96000002"]["_meta"]["doc_class"], "clean")
+        self.assertIn("check_doc", by_id["1-96000002"]["_meta"]["flags"])
+        self.assertNotIn("doc_unverified", by_id["1-96000002"]["_meta"]["flags"])
+        self.assertEqual(by_id["1-96000003"]["_meta"]["doc_class"], "salvage")
+        self.assertEqual(by_id["1-96000003"]["_meta"]["flags"], [])
 
 
 if __name__ == "__main__":

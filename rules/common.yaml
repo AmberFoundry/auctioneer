@@ -38,7 +38,7 @@ seller:
     - wholesaler
 
 sale_documents:
-  # Регулярные выражения (case-insensitive) проверяются к названию документа БЕЗ суффикса штата `(XX)`
+  # Регулярные выражения (case-insensitive) проверяются к названию документа БЕЗ суффикса штата США или провинции Канады (2-буквенный код `(XX)` или полное название в скобках)
   # Порядок проверки: parts_only -> clean -> salvage -> unverified_codes -> fallback unverified
   parts_only_patterns:
     - "(?i)\\bjunk\\b"

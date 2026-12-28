@@ -223,6 +223,32 @@ class TestRestorationRiskAndGeorgiaValue(unittest.TestCase):
         )
         self.assertNotIn("doc_unverified", {g["code"] for g in gates_clean_sc})
 
+        # Clean title with full state name (CT (Arizona)) must raise flag_check_doc, NOT doc_unverified
+        gates_ct_az = sc.extract_non_tech_gates(
+            lot_meta={"year": 2023, "canonical_trim": "Premium Plus", "vehicle_status": "Run and Drive", "damage": "Rear"},
+            fact={"export_ok": True, "sale_doc": "CT (Arizona)", "seller_status": "insurer"},
+            common_rules=self.common,
+            profile=self.q5,
+            obs={},
+            declaration_year=2027,
+        )
+        codes_ct_az = {g["code"] for g in gates_ct_az}
+        self.assertIn("flag_check_doc", codes_ct_az)
+        self.assertNotIn("doc_unverified", codes_ct_az)
+
+        # Parts-only qualifier inside parentheses must NEVER be stripped into a clean title
+        gates_parts_only = sc.extract_non_tech_gates(
+            lot_meta={"year": 2023, "canonical_trim": "Premium Plus", "vehicle_status": "Run and Drive", "damage": "Rear"},
+            fact={"export_ok": True, "sale_doc": "Clear (Parts Only)", "seller_status": "insurer"},
+            common_rules=self.common,
+            profile=self.q5,
+            obs={},
+            declaration_year=2027,
+        )
+        codes_parts_only = {g["code"] for g in gates_parts_only}
+        self.assertIn("doc_parts_only", codes_parts_only)
+        self.assertNotIn("flag_check_doc", codes_parts_only)
+
         rr = sc.compute_restoration_risk(
             self.cfg,
             obs_rr={
@@ -566,6 +592,56 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertIn("Заметка авто 2", (root / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1BAAFY2M2137978.md").read_text(encoding="utf-8"))
             self.assertIn("Заметка лота 2", (root / "registry" / "lots" / "audi-q5-2021-2024" / "1-78334577.md").read_text(encoding="utf-8"))
             self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
+
+    def test_value_uses_clean_title_schedule_for_full_state_ct_and_not_for_parts_only(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        with tempfile.TemporaryDirectory(prefix="auctioneer_score_saledoc_") as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            shutil.copytree(REPO_ROOT / "rules", root / "rules")
+            shutil.copytree(REPO_ROOT / "searches", root / "searches")
+            for sf in (root / "searches").glob("*.yaml"):
+                sf.write_text(
+                    re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            seed = [
+                ("WA1BAAFY3P2137981", "1-78334581", "CT (Arizona)"),
+                ("WA1BAAFY5P2137982", "1-78334582", "Clear (Parts Only)"),
+            ]
+            for vin, lid, sale_doc in seed:
+                v = {
+                    "schema_version": 3, "entity": "vehicle", "vin": vin, "line": "audi-q5-2021-2024",
+                    "vehicle": {"make": "Audi", "model": "Q5", "year": 2023, "manufacture_year": 2023, "manufacture_date_raw": "03/23", "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-28T00:00:00Z"},
+                    "provenance": {},
+                    "external_history_rounds": [],
+                }
+                l = {
+                    "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                    "platform": "Copart", "url": f"https://bid.cars/en/lot/{lid}",
+                    "first_seen_at": "2026-12-28T00:00:00Z", "last_seen_at": "2026-12-28T00:00:00Z", "first_snapshot": None,
+                    "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+                    "v_limit_usd": None, "counteroffer_usd": None,
+                    "listing": {"mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Insurance Company", "seller_approved": True, "seller_status": "insurer", "sale_doc": sale_doc, "export_ok": True, "location": "Phoenix (AZ)", "damage": "Rear", "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-30 15:00", "current_bid_usd": 5000, "buy_now_usd": None, "open_questions": []},
+                    "media": None, "history": None, "repair": None, "value": None,
+                }
+                reg.save_vehicle_card(root, v, [l])
+                reg.save_lot_card(root, l, v, sibling_lots=[l])
+
+            rep_out = Path(tmp) / "rep_v.json"
+            self.assertEqual(
+                sc.main(["--repo-root", str(root), "value", "--lots", "1-78334581,1-78334582", "--out", str(rep_out)]),
+                0,
+            )
+            rep = json.loads(rep_out.read_text(encoding="utf-8"))
+            by_id = {x["lot_id"]: x for x in rep["lots"]}
+            # CT (Arizona) -> is_clean_title=True -> copart_clean fee schedule
+            self.assertEqual(by_id["1-78334581"]["value"]["fees_at_ref_bid"]["schedule"], "copart_clean")
+            # Clear (Parts Only) -> parts_only (is_clean_title=False) -> copart_salvage fee schedule
+            self.assertEqual(by_id["1-78334582"]["value"]["fees_at_ref_bid"]["schedule"], "copart_salvage")
 
 
 if __name__ == "__main__":

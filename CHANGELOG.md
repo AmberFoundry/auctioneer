@@ -21,6 +21,10 @@
 
 ## 2026-12-28 (UTC)
 
+- **Классификация `sale_doc` с полными названиями штатов/провинций и удаление дублирования в [`tools/scoring.py`](tools/scoring.py):**
+  - в [`tools/monitor.py`](tools/monitor.py) добавлен регистронезависимый allowlist юрисдикций США и Канады (`_JURISDICTION_CODES`, `_JURISDICTION_NAMES`) и функция `_strip_jurisdiction_suffix`: `classify_sale_doc` теперь снимает и 2-буквенные коды `(XX)`, и полные названия штатов/территорий США и провинций Канады, не затрагивая смысловые пометки в скобках (`(Parts Only)`, `(Non-Repairable)`, `(Junk)`, `(Unknown Status)`), с двойной проверкой `parts_only_patterns` по `raw` и `base`;
+  - устранены обход фильтра `seller_no_info_clean_title` и потеря `flag: check_doc` на `CT (<State>)`, а также ложный `doc: unverified` на `SC`/`ST (<State>)`;
+  - из [`tools/scoring.py`](tools/scoring.py) удалены оба дублирующих regex-костыля `re.sub(r"\s*\([^)]+\)\s*$", ...)` перед `classify_sale_doc` (единый SSOT в `tools/monitor.py`), уточнён комментарий в [`rules/common.yaml`](rules/common.yaml), закрыт пункт в [`BACKLOG.md`](BACKLOG.md) и добавлены автотесты в [`tests/test_monitor.py`](tests/test_monitor.py) и [`tests/test_scoring.py`](tests/test_scoring.py).
 - **Исправление обработки `404` (`status: not_found`) в [`tools/monitor.py`](tools/monitor.py):**
   - в `evaluate_lots` добавлен опциональный параметр `details_not_found_ids`: лоты с `404` отсекаются в начале Pass 1 (`excluded_by_reason["detail_not_found"]`) до декодирования VIN и NHTSA vPIC, не попадают в `passing`/снапшот/`unverified_sellers` и не кэшируются в `state/excluded_lots.json`; `cmd_build` передаёт `set(details_not_found)` в `evaluate_lots`, сохраняя покрытие `plan.detail_urls` и `details_not_found` в отчёте;
   - в `cmd_publish` существующие карточки `registry/lots/` из `details_not_found` (как попавшие в `diff.disappeared_lots`, так и отсутствовавшие в предыдущем снапшоте) переводятся в `disappeared` через гейткипер `apply_public_auction_state` (с сохранением защищённых статусов и без создания фантомных карточек для новых `404`-лотов); в `disappeared_summary` добавлено поле `detail_not_found` и обновлена сортировка;

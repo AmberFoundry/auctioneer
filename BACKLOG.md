@@ -27,12 +27,7 @@
 
 ## Инструменты (`tools/`)
 
-### 3. Классификация `sale_doc` с полным названием штата в `tools/monitor.py`
-- **Контекст:** регулярка `STATE_SUFFIX_RE` в [`tools/monitor.py`](tools/monitor.py) сейчас отрезает только двухбуквенный суффикс `(CA)`, но не полное название штата `(California)` / `(Ohio)`. Из-за этого стандартные salvage-коды вроде `SC (California)` и `ST (Ohio)` попадают в `doc: unverified` и создают шум в открытых вопросах.
-- **Триггер к действию:** при следующем пересмотре правил документов/экспорта (`rules/common.yaml`).
-- **Возможное решение:** расширить `STATE_SUFFIX_RE` для снятия полных названий штатов США в скобках и добавить юнит-тест в `tests/test_monitor.py`.
-
-### 4. JS-экстрактор `bid.cars` (бывший «Режим B» `MONITOR.md`) — заморожен под тегом `archive/monitor-mode-b-2026-12`
+### 3. JS-экстрактор `bid.cars` (бывший «Режим B» `MONITOR.md`) — заморожен под тегом `archive/monitor-mode-b-2026-12`
 - **Где сохранена реализация:** аннотированный Git-тег `archive/monitor-mode-b-2026-12` на коммите-якоре `7aebea9` (последний коммит `main`, содержащий полный стек Режима B). Извлечение файлов из архива:
   ```bash
   git checkout archive/monitor-mode-b-2026-12 -- tools/bidcars_extract.js tools/bidcars_selectors.json tests/test_extract.mjs
