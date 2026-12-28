@@ -1681,6 +1681,7 @@ def evaluate_lots(
     model_rules: dict[str, Any],
     registry_index: dict[str, Any],
     details_map: dict[str, dict[str, Any]] | None = None,
+    details_not_found_ids: set[str] | None = None,
     *,
     vpic_mode: str = "off",
     vpic_cache_path: Path | None = None,
@@ -1688,6 +1689,7 @@ def evaluate_lots(
     vpic_fetcher: Any = None,
 ) -> dict[str, Any]:
     details_map = details_map or {}
+    not_found_ids = {str(x).strip() for x in (details_not_found_ids or set()) if str(x).strip()}
     facts_map = registry_index.get("facts") or {}
     known_lots = registry_index.get("lots") or {}
     known_vins = registry_index.get("vins") or {}
@@ -1714,6 +1716,9 @@ def evaluate_lots(
     prepared: list[dict[str, Any]] = []
     vpic_candidates: list[dict[str, Any]] = []
     for lot_id in sorted(dedup_raw.keys()):
+        if lot_id in not_found_ids:
+            funnel["detail_not_found"] += 1
+            continue
         item = dedup_raw[lot_id]
         detail = details_map.get(lot_id) if details_map.get(lot_id, {}).get("status") == "ok" else None
         cached = facts_map.get(lot_id)
@@ -2256,6 +2261,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         model_rules,
         reg_idx,
         details_map=details_map,
+        details_not_found_ids=set(details_not_found),
         vpic_mode=vpic_mode,
         vpic_cache_path=repo_root / "state" / "vpic_cache.json",
         vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
@@ -2600,16 +2606,22 @@ def cmd_publish(args: argparse.Namespace) -> int:
 
     # 3. Mark disappeared lots via core gatekeeper (preserving terminal & tracked states)
     raw_seen_ids = set(report.get("raw_lot_ids") or [])
+    details_not_found_set = {str(x).strip() for x in (report.get("details_not_found") or []) if str(x).strip()}
     disappeared_summary: list[dict[str, Any]] = []
+    handled_disappeared_ids: set[str] = set()
     for disp in (report.get("diff") or {}).get("disappeared_lots") or []:
-        dlid = str(disp.get("lot_id") or "")
+        dlid = str(disp.get("lot_id") or "").strip()
+        if dlid:
+            handled_disappeared_ids.add(dlid)
         absent_from_raw = dlid not in raw_seen_ids
+        detail_not_found = dlid in details_not_found_set
+        gone_from_site = absent_from_raw or detail_not_found
         dlot = lots.get(dlid)
         if dlot is not None:
             old_st = dlot.get("auction_state")
             dec = dlot.get("decision") or "new"
             new_st = old_st
-            if absent_from_raw:
+            if gone_from_site:
                 st_res = reg.apply_public_auction_state(dlot, "disappeared", observed_at=observed_at)
                 new_st = st_res["new_auction_state"]
                 if new_st != old_st:
@@ -2622,6 +2634,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 "old_auction_state": old_st,
                 "new_auction_state": new_st,
                 "absent_from_raw": absent_from_raw,
+                "detail_not_found": detail_not_found,
                 "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
                 "last_bid_usd": disp.get("last_bid_usd") or "",
             })
@@ -2634,12 +2647,46 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 "old_auction_state": None,
                 "new_auction_state": None,
                 "absent_from_raw": absent_from_raw,
+                "detail_not_found": detail_not_found,
                 "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
                 "last_bid_usd": disp.get("last_bid_usd") or "",
             })
 
+    for dlid in sorted(details_not_found_set - handled_disappeared_ids):
+        dlot = lots.get(dlid)
+        if dlot is None:
+            continue
+        old_st = dlot.get("auction_state")
+        dec = dlot.get("decision") or "new"
+        st_res = reg.apply_public_auction_state(dlot, "disappeared", observed_at=observed_at)
+        new_st = st_res["new_auction_state"]
+        if new_st != old_st:
+            lots_marked_disappeared.append(dlid)
+        dvin = str(dlot.get("vin") or "")
+        dveh = (vehicles.get(dvin.upper()) or {}).get("vehicle") or {}
+        dlst = dlot.get("listing") or {}
+        last_bid = dlst.get("current_bid_usd")
+        disappeared_summary.append({
+            "lot_id": dlid,
+            "vin": dvin,
+            "trim": reg._trim_display(dveh) if dveh else "",
+            "decision": dec,
+            "old_auction_state": old_st,
+            "new_auction_state": new_st,
+            "absent_from_raw": dlid not in raw_seen_ids,
+            "detail_not_found": True,
+            "last_auction_start_gmt": str(dlst.get("auction_start_gmt") or ""),
+            "last_bid_usd": "" if last_bid is None else str(last_bid),
+        })
+
     _dec_order = {"bidding": 0, "watching": 1, "new": 2, "rejected": 3}
-    disappeared_summary.sort(key=lambda x: (_dec_order.get(str(x.get("decision")), 4), not x["absent_from_raw"], x["lot_id"]))
+    disappeared_summary.sort(
+        key=lambda x: (
+            _dec_order.get(str(x.get("decision")), 4),
+            not (x["absent_from_raw"] or x.get("detail_not_found", False)),
+            x["lot_id"],
+        )
+    )
 
     # Persist MONITOR's own updates BEFORE delegating thumbnail resolution to tools/thumbs.py
     touched_lids = set(lots_created) | set(lots_updated) | set(lots_marked_disappeared)

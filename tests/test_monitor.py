@@ -1024,7 +1024,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             monitor.EXIT_LAYOUT,
         )
 
-        # 2) Detail `not_found` (404 in TSV) succeeds and records `details_not_found`
+        # 2) Detail `not_found` (404 in TSV) succeeds, excludes lot from snapshot, and records `details_not_found`
         det_404 = self.tmp / "det_404.tsv"
         det_404.write_text(
             "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
@@ -1036,7 +1036,11 @@ class TestEndToEndPipeline(unittest.TestCase):
             monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_404), "--out", str(rep_404)]),
             0,
         )
-        self.assertEqual(json.loads(rep_404.read_text(encoding="utf-8"))["details_not_found"], ["1-85000001"])
+        rep_404_data = json.loads(rep_404.read_text(encoding="utf-8"))
+        self.assertEqual(rep_404_data["details_not_found"], ["1-85000001"])
+        self.assertEqual(rep_404_data["passed_count"], 0)
+        self.assertEqual(rep_404_data["excluded_by_reason"].get("detail_not_found"), 1)
+        self.assertEqual(rep_404_data["unverified_sellers"], [])
 
         # 3) Publish `new_lots_summary` (sorted by D desc) + `disappeared_summary` (Variant B + sold protection)
         # Seed previous snapshot with:
@@ -1628,7 +1632,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertFalse(excl_path.exists())
 
         # 12) Valid edge cases -> EXIT_OK (0):
-        # 12a) status=not_found covers missing lot with empty payload fields -> EXIT_OK (0)
+        # 12a) status=not_found covers missing lot with empty payload fields -> EXIT_OK (0) and excludes 404 lot
         det_mix_404 = self.tmp / "det_mix_404.tsv"
         det_mix_404.write_text(
             "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tstatus\n"
@@ -1639,6 +1643,10 @@ class TestEndToEndPipeline(unittest.TestCase):
         rc, out = run_build(det_mix_404)
         self.assertEqual(rc, monitor.EXIT_OK)
         self.assertEqual(out["details_not_found"], ["1-91000002"])
+        self.assertEqual(out["passed_count"], 1)
+        self.assertEqual([x["lot_id"] for x in out["passing"]], ["1-91000001"])
+        self.assertEqual(out["excluded_by_reason"].get("detail_not_found"), 1)
+        self.assertEqual(out["unverified_sellers"], [])
 
         # 12b) Bare JSON list `[...]` covering all required lots -> EXIT_OK (0)
         det_bare_list = self.tmp / "det_bare_list.json"
@@ -1711,10 +1719,16 @@ class TestEndToEndPipeline(unittest.TestCase):
             "1-92000001\tWA1CAAFY5R2002001\t\t\t\t\tNOT_FOUND\n",
             encoding="utf-8",
         )
+        loaded_nf_upper = monitor.load_raw_details_input(det_nf_upper)
+        self.assertEqual(len(loaded_nf_upper["lots"]), 1)
+        self.assertEqual(loaded_nf_upper["lots"][0]["status"], "not_found")
+        self.assertNotIn("vehicle_status", loaded_nf_upper["lots"][0])
+
         rc, out = run_cli("build", raw_tsv, det_nf_upper)
         self.assertEqual(rc, monitor.EXIT_OK)
         self.assertEqual(out["details_not_found"], ["1-92000001"])
-        self.assertEqual(out["passing"][0]["status"], "Stationary")  # NOT overwritten with "NOT_FOUND"!
+        self.assertEqual(out["passed_count"], 0)
+        self.assertEqual(out["excluded_by_reason"].get("detail_not_found"), 1)
 
         det_blk_row_upper = self.tmp / "det_blk_row_upper.tsv"
         det_blk_row_upper.write_text(
@@ -1750,6 +1764,8 @@ class TestEndToEndPipeline(unittest.TestCase):
         rc, out = run_cli("build", raw_tsv, det_json_nf)
         self.assertEqual(rc, monitor.EXIT_OK)
         self.assertEqual(out["details_not_found"], ["1-92000001"])
+        self.assertEqual(out["passed_count"], 0)
+        self.assertEqual(out["excluded_by_reason"].get("detail_not_found"), 1)
 
         det_json_blk = self.tmp / "det_json_blk.json"
         det_json_blk.write_text(json.dumps({
@@ -2499,6 +2515,322 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(plan_al2["detail_urls"], [])
 
         # --- Scenario 6: registry.py audit == 0 on temp repo after publish ---
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_detail_not_found_excludes_new_lot_transitions_existing_and_skips_vpic_and_cache(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        def seed_lot(
+            *,
+            lot_id: str,
+            vin: str,
+            year: int = 2024,
+            trim: str = "Prestige",
+            decision: str = "new",
+            auction_state: str = "upcoming",
+            secondary_checked: bool = False,
+            current_bid_usd: int = 1500,
+            auction_start_gmt: str = "2026-12-30 14:30",
+        ) -> None:
+            v = {
+                "schema_version": 3,
+                "entity": "vehicle",
+                "vin": vin,
+                "line": "audi-q5-2021-2024",
+                "vehicle": {
+                    "make": "Audi",
+                    "model": "Q5",
+                    "year": year,
+                    "manufacture_year": None,
+                    "manufacture_date_raw": None,
+                    "trim": trim,
+                    "engine": "45 TFSI",
+                    "body": "SUV",
+                    "drive": "AWD",
+                    "confirmed_packages": [],
+                    "window_sticker_source": None,
+                    "first_seen_at": "2026-12-22T07:06:00Z",
+                },
+                "provenance": {},
+                "external_history_rounds": [],
+            }
+            l = {
+                "schema_version": 3,
+                "entity": "lot",
+                "lot_id": lot_id,
+                "vin": vin,
+                "line": "audi-q5-2021-2024",
+                "platform": "IAAI" if lot_id.startswith("0-") else "Copart",
+                "url": f"https://bid.cars/en/lot/{lot_id}",
+                "first_seen_at": "2026-12-22T07:06:00Z",
+                "last_seen_at": "2026-12-22T07:06:00Z",
+                "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-22T0706Z.csv",
+                "auction_state": auction_state,
+                "decision": decision,
+                "decision_reason": None,
+                "decision_at": None,
+                "v_limit_usd": None,
+                "counteroffer_usd": None,
+                "listing": {
+                    "mileage_k": 18,
+                    "mileage_conf": 100,
+                    "odometer_status": "Actual",
+                    "seller": "Arbella Insurance Company",
+                    "seller_approved": True,
+                    "seller_status": "insurer",
+                    "sale_doc": "Salvage (MA)",
+                    "export_ok": True,
+                    "location": "Boston (MA)",
+                    "damage": "Front end",
+                    "secondary_damage": "None" if secondary_checked else None,
+                    "secondary_checked": secondary_checked,
+                    "vehicle_status": "Run and Drive",
+                    "airbags": "Intact",
+                    "keys": "Present",
+                    "est_min_usd": 12000,
+                    "est_max_usd": 18000,
+                    "auction_start_gmt": auction_start_gmt,
+                    "current_bid_usd": current_bid_usd,
+                    "buy_now_usd": None,
+                    "open_questions": [],
+                },
+                "media": None,
+                "history": None,
+                "repair": None,
+                "value": None,
+            }
+            reg.save_vehicle_card(self.tmp, v, [l])
+            reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
+
+        # --- 1) Direct evaluate_lots invariant check: 404 lot skipped in Pass 1 BEFORE decode_vin / NHTSA vPIC ---
+        common_rules, search_cfg, model_rules = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
+        reg_idx = monitor.load_registry_index(self.tmp)
+        raw_direct = {
+            "observed_at": "2026-12-28T08:00:00Z",
+            "lots": [{
+                "lot_id": "1-95000001",
+                "vin": "WA1ZZAFY5R2005001",  # unknown VIN code ZZ -> would trigger vPIC fallback if not skipped
+                "year": 2024,
+                "horsepower": 201,
+                "odometer_mi": 15000,
+                "seller": "---",
+                "seller_approved": None,
+                "sale_doc": "Salvage (OH)",
+                "export_ok": True,
+                "damage": "Front end",
+                "status": "Run and Drive",
+            }],
+        }
+        vpic_called = False
+
+        def _forbid_vpic(_batch: list[tuple[str, int | None]]) -> list[dict]:
+            nonlocal vpic_called
+            vpic_called = True
+            raise AssertionError("NHTSA vPIC fetcher must not be called for 404 lots")
+
+        ev_direct = monitor.evaluate_lots(
+            raw_direct,
+            common_rules,
+            search_cfg,
+            model_rules,
+            reg_idx,
+            details_not_found_ids={"1-95000001"},
+            vpic_mode="auto",
+            vpic_cache_path=self.tmp / "state" / "vpic_cache.json",
+            vpic_fetcher=_forbid_vpic,
+        )
+        self.assertFalse(vpic_called)
+        self.assertEqual(ev_direct["total_raw"], 1)
+        self.assertEqual(ev_direct["passed_count"], 0)
+        self.assertEqual(ev_direct["passing"], [])
+        self.assertEqual(ev_direct["detail_urls"], [])
+        self.assertEqual(ev_direct["excluded_by_reason"], {"detail_not_found": 1})
+        self.assertEqual(ev_direct["raw_lot_ids"], ["1-95000001"])
+        self.assertEqual(ev_direct["unverified_sellers"], [])
+        self.assertEqual(ev_direct["relisted_lots"], [])
+        self.assertEqual(ev_direct["unknown_vin_codes"], [])
+        self.assertEqual(ev_direct["vin_power_mismatches"], [])
+        self.assertEqual(ev_direct["vpic_fetched_count"], 0)
+
+        # --- 2-5) Full E2E build (--write-snapshot --update-cache) + publish (--no-git --thumbs-mode off) ---
+        # Prepare registry state:
+        #   - 0-46473155 (in prev snapshot, decision=new, upcoming, secondary_checked=False) -> 404 -> MUST become disappeared!
+        #   - 0-46616776 (in prev snapshot, decision=watching, pending_result, secondary_checked=False) -> 404 -> MUST stay pending_result!
+        #   - 1-95000002 (NOT in prev snapshot, existing decision=new, upcoming, secondary_checked=False) -> 404 -> MUST become disappeared!
+        #   - 1-95000003 (NOT in prev snapshot, existing decision=watching, sold) -> 404 -> MUST stay sold!
+        #   - 1-95000004 (in prev snapshot, existing decision=new, upcoming, unverified) -> dealer in details -> excluded & cached (NOT 404), sorts after 404!
+        #   - 1-95000001 (brand-new lot, unknown VIN WA1ZZAFY5R2005001) -> 404 -> NO lot/vehicle card created, NO vPIC, NO excluded cache!
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46616776", "--decision", "watching", "--auction-state", "pending_result"]),
+            0,
+        )
+        vehs_cur = reg.load_all_vehicles(self.tmp)
+        lots_cur = reg.load_all_lots(self.tmp)
+        for lid in ("0-46473155", "0-46616776"):
+            lobj = lots_cur[lid]
+            lobj["listing"]["secondary_checked"] = False
+            lobj["listing"]["secondary_damage"] = None
+            reg.save_lot_card(self.tmp, lobj, vehs_cur[lobj["vin"]], sibling_lots=[lobj])
+
+        seed_lot(
+            lot_id="1-95000002", vin="WA1CAAFY7R2005002", trim="Prestige",
+            decision="new", auction_state="upcoming", secondary_checked=False,
+            current_bid_usd=1500, auction_start_gmt="2026-12-30 14:30",
+        )
+        seed_lot(
+            lot_id="1-95000003", vin="WA1CAAFY9R2005003", trim="Prestige",
+            decision="watching", auction_state="sold", secondary_checked=True,
+            current_bid_usd=9200, auction_start_gmt="2026-12-25 14:30",
+        )
+        seed_lot(
+            lot_id="1-95000004", vin="WA1CAAFY0R2005004", trim="Prestige",
+            decision="new", auction_state="upcoming", secondary_checked=False,
+            current_bid_usd=700, auction_start_gmt="2026-12-30 16:00",
+        )
+        prev_csv = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
+        prev_csv.write_text(
+            prev_csv.read_text(encoding="utf-8")
+            + "1-95000004,Copart,2024,Prestige 45 TFSI,WA1CAAFY0R2005004,18,100,---,unverified,Salvage (MA),yes,Boston (MA),Front end,Run and Drive,12000,18000,2026-12-30 16:00,700,,https://bid.cars/en/lot/1-95000004\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        raw_404_tsv = self.tmp / "raw_h3_404.tsv"
+        raw_404_tsv.write_text(
+            "# all=6 observed_at=2026-12-28T08:15:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "0-46473155\tWA1BAAFY6M2096293\t2021\t261HP\t35,000 mi Actual\tState Farm Group Insurance\tyes\tSalvage (MO)\tyes\tSt. Louis (IL)\tRight front\tRun and Drive\t$10,350 - $14,160\t2026-12-30 14:30 GMT\t$3,650\t\tupcoming\n"
+            "0-46616776\tWA1EAAFY0R2054190\t2024\t261HP\t15,200 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tLeft front\tRun and Drive\t$12,740 - $19,430\t2026-12-30 14:30 GMT\t$0\t\tupcoming\n"
+            "1-95000001\tWA1ZZAFY5R2005001\t2024\t261HP\t15,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-95000002\tWA1CAAFY7R2005002\t2024\t261HP\t18,000 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$1,500\t\tupcoming\n"
+            "1-95000003\tWA1CAAFY9R2005003\t2024\t261HP\t18,000 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$9,200\t\tupcoming\n"
+            "1-95000004\tWA1CAAFY0R2005004\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 16:00 GMT\t$700\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_404_tsv = self.tmp / "det_h3_404.tsv"
+        det_404_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "0-46473155\tWA1BAAFY6M2096293\t\t\t\t\tnot_found\n"
+            "0-46616776\tWA1EAAFY0R2054190\t\t\t\t\tnot_found\n"
+            "1-95000001\tWA1ZZAFY5R2005001\t\t\t\t\tnot_found\n"
+            "1-95000002\tWA1CAAFY7R2005002\t\t\t\t\tnot_found\n"
+            "1-95000003\tWA1CAAFY9R2005003\t\t\t\t\tnot_found\n"
+            "1-95000004\tWA1CAAFY0R2005004\tMetro Auto Sales\tno\tSalvage (MA)\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+
+        build_out_path = self.tmp / "build_h3_404.json"
+        buf_build = io.StringIO()
+        with (
+            mock.patch.object(monitor.vin_validator, "fetch_vpic_batch", side_effect=AssertionError("vPIC must not run for 404 lots")),
+            contextlib.redirect_stdout(buf_build),
+        ):
+            rc_build = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_404_tsv),
+                "--details", str(det_404_tsv),
+                "--vpic-mode", "auto",
+                "--write-snapshot",
+                "--update-cache",
+                "--out", str(build_out_path),
+            ])
+        self.assertEqual(rc_build, monitor.EXIT_OK)
+        rep = json.loads(build_out_path.read_text(encoding="utf-8"))
+        self.assertEqual(rep["passed_count"], 0)
+        self.assertEqual(rep["passing"], [])
+        self.assertEqual(rep["excluded_by_reason"].get("detail_not_found"), 5)
+        self.assertEqual(
+            rep["details_not_found"],
+            ["0-46473155", "0-46616776", "1-95000001", "1-95000002", "1-95000003"],
+        )
+        self.assertEqual(rep["vpic_fetched_count"], 0)
+        self.assertEqual(rep["unverified_sellers"], [])
+        self.assertEqual(rep["unknown_vin_codes"], [])
+        self.assertEqual(
+            sorted(d["lot_id"] for d in rep["diff"]["disappeared_lots"]),
+            ["0-46473155", "0-46616776", "1-95000004"],
+        )
+
+        # Verify state/excluded_lots.json caches ONLY the verified dealer lot, NEVER any 404 lot
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        self.assertTrue(excl_path.exists())
+        excl_lots = json.loads(excl_path.read_text(encoding="utf-8"))["lots"]
+        self.assertIn("1-95000004", excl_lots)
+        for nf_lid in ("0-46473155", "0-46616776", "1-95000001", "1-95000002", "1-95000003"):
+            self.assertNotIn(nf_lid, excl_lots)
+
+        # Publish and verify registry + disappeared_summary
+        buf_pub = io.StringIO()
+        with contextlib.redirect_stdout(buf_pub):
+            rc_pub = monitor.main([
+                "--repo-root", str(self.tmp), "publish",
+                "--report", str(build_out_path),
+                "--no-git",
+                "--thumbs-mode", "off",
+            ])
+        self.assertEqual(rc_pub, monitor.EXIT_OK)
+        pub_out = json.loads(buf_pub.getvalue())
+
+        # New 404 lot (1-95000001 / WA1ZZAFY5R2005001) MUST NOT create lot or vehicle cards
+        self.assertEqual(pub_out["lots_created"], [])
+        self.assertEqual(pub_out["vehicles_created"], [])
+        self.assertFalse((self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "1-95000001.md").exists())
+        self.assertFalse((self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1ZZAFY5R2005001.md").exists())
+
+        # Existing upcoming 404 lots (both in prev snapshot and absent from prev snapshot) -> disappeared
+        self.assertEqual(pub_out["lots_marked_disappeared"], ["0-46473155", "1-95000002"])
+        lots_after = reg.load_all_lots(self.tmp)
+        self.assertNotIn("1-95000001", lots_after)
+        self.assertEqual(lots_after["0-46473155"]["auction_state"], "disappeared")
+        self.assertEqual(lots_after["1-95000002"]["auction_state"], "disappeared")
+        # Protected states preserved despite 404!
+        self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
+        self.assertEqual(lots_after["1-95000003"]["auction_state"], "sold")
+        # Filtered-out non-404 lot stays upcoming!
+        self.assertEqual(lots_after["1-95000004"]["auction_state"], "upcoming")
+
+        # Verify disappeared_summary contents and sort order:
+        #   watching+404 (0-46616776, 1-95000003) -> new+404 (0-46473155, 1-95000002) -> new+filtered (1-95000004)
+        ds = pub_out["disappeared_summary"]
+        self.assertEqual(
+            [x["lot_id"] for x in ds],
+            ["0-46616776", "1-95000003", "0-46473155", "1-95000002", "1-95000004"],
+        )
+        ds_by_id = {x["lot_id"]: x for x in ds}
+        self.assertNotIn("1-95000001", ds_by_id)
+
+        self.assertFalse(ds_by_id["0-46473155"]["absent_from_raw"])
+        self.assertTrue(ds_by_id["0-46473155"]["detail_not_found"])
+        self.assertEqual(ds_by_id["0-46473155"]["old_auction_state"], "upcoming")
+        self.assertEqual(ds_by_id["0-46473155"]["new_auction_state"], "disappeared")
+
+        self.assertFalse(ds_by_id["0-46616776"]["absent_from_raw"])
+        self.assertTrue(ds_by_id["0-46616776"]["detail_not_found"])
+        self.assertEqual(ds_by_id["0-46616776"]["old_auction_state"], "pending_result")
+        self.assertEqual(ds_by_id["0-46616776"]["new_auction_state"], "pending_result")
+
+        self.assertFalse(ds_by_id["1-95000002"]["absent_from_raw"])
+        self.assertTrue(ds_by_id["1-95000002"]["detail_not_found"])
+        self.assertEqual(ds_by_id["1-95000002"]["trim"], "Prestige 45 TFSI")
+        self.assertEqual(ds_by_id["1-95000002"]["old_auction_state"], "upcoming")
+        self.assertEqual(ds_by_id["1-95000002"]["new_auction_state"], "disappeared")
+        self.assertEqual(ds_by_id["1-95000002"]["last_auction_start_gmt"], "2026-12-30 14:30")
+        self.assertEqual(ds_by_id["1-95000002"]["last_bid_usd"], "1500")
+
+        self.assertFalse(ds_by_id["1-95000003"]["absent_from_raw"])
+        self.assertTrue(ds_by_id["1-95000003"]["detail_not_found"])
+        self.assertEqual(ds_by_id["1-95000003"]["old_auction_state"], "sold")
+        self.assertEqual(ds_by_id["1-95000003"]["new_auction_state"], "sold")
+
+        self.assertFalse(ds_by_id["1-95000004"]["absent_from_raw"])
+        self.assertFalse(ds_by_id["1-95000004"]["detail_not_found"])
+        self.assertEqual(ds_by_id["1-95000004"]["old_auction_state"], "upcoming")
+        self.assertEqual(ds_by_id["1-95000004"]["new_auction_state"], "upcoming")
+
+        # Audit temp repo after publish -> exit code 0
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
 

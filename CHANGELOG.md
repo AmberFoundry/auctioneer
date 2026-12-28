@@ -21,6 +21,10 @@
 
 ## 2026-12-28 (UTC)
 
+- **Исправление обработки `404` (`status: not_found`) в [`tools/monitor.py`](tools/monitor.py):**
+  - в `evaluate_lots` добавлен опциональный параметр `details_not_found_ids`: лоты с `404` отсекаются в начале Pass 1 (`excluded_by_reason["detail_not_found"]`) до декодирования VIN и NHTSA vPIC, не попадают в `passing`/снапшот/`unverified_sellers` и не кэшируются в `state/excluded_lots.json`; `cmd_build` передаёт `set(details_not_found)` в `evaluate_lots`, сохраняя покрытие `plan.detail_urls` и `details_not_found` в отчёте;
+  - в `cmd_publish` существующие карточки `registry/lots/` из `details_not_found` (как попавшие в `diff.disappeared_lots`, так и отсутствовавшие в предыдущем снапшоте) переводятся в `disappeared` через гейткипер `apply_public_auction_state` (с сохранением защищённых статусов и без создания фантомных карточек для новых `404`-лотов); в `disappeared_summary` добавлено поле `detail_not_found` и обновлена сортировка;
+  - синхронизирован [`MONITOR.md`](MONITOR.md) и обновлены/добавлены регрессионные тесты в [`tests/test_monitor.py`](tests/test_monitor.py).
 - **Повторный добор `secondary_checked: false` (Вариант А) и fail-closed защита `--details` ([`tools/monitor.py`](tools/monitor.py)):**
   - в `evaluate_lots` возврат на проверку `Secondary Damage` распространён на все активные не-`rejected` и не-финальные (`sold`/`won`) лоты с `secondary_checked: false` (причина `secondary_damage_unchecked` для существующих карточек `registry/lots/` и `new_lot_secondary_damage` для новых; устранено противоречие с [`MONITOR.md`](MONITOR.md));
   - в `cmd_build` добавлена fail-closed проверка `incomplete_secondary_detail_ids`: при `status=ok` с пустой ячейкой `secondary_damage` для лотов, требующих проверки вторичных повреждений, возвращается `EXIT_INCOMPLETE (2)` до записи снапшота и `state/excluded_lots.json`;
