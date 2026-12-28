@@ -88,6 +88,11 @@ DETAIL_PAYLOAD_COLUMNS: set[str] = {
 
 DETAIL_ROW_STATUSES: set[str] = {"ok", "blocked", "not_found", "layout_error"}
 
+SECONDARY_DETAIL_REASONS: set[str] = {
+    "new_lot_secondary_damage",
+    "secondary_damage_unchecked",
+}
+
 # Standard ISO 3779 10th-char VIN model-year fallback (2010–2039 cycle; model_rules.year_codes takes priority)
 ISO3779_VIN_YEAR_CODES: dict[str, int] = {
     "A": 2010, "B": 2011, "C": 2012, "D": 2013, "E": 2014,
@@ -632,7 +637,8 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
         }
         lots_seen[lid] = info
         vins_seen[vin].append(info)
-        facts[lid] = {
+        prev_excl = facts.get(lid) or {}
+        reg_fact: dict[str, Any] = {
             "vin": vin,
             "seller": lst.get("seller"),
             "seller_approved": lst.get("seller_approved"),
@@ -645,6 +651,21 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
             "keys": lst.get("keys"),
             "odometer_status": lst.get("odometer_status"),
         }
+        if not reg_fact["secondary_checked"] and prev_excl.get("secondary_checked"):
+            reg_fact["secondary_damage"] = prev_excl.get("secondary_damage")
+            reg_fact["secondary_checked"] = True
+            if prev_excl.get("loss_type"):
+                reg_fact["loss_type"] = prev_excl.get("loss_type")
+        if (
+            reg_fact.get("seller_status") in (None, "", "unverified")
+            and prev_excl.get("seller_status") in ("insurer", "likely_insurance", "non_insurer")
+        ):
+            reg_fact["seller"] = prev_excl.get("seller")
+            reg_fact["seller_approved"] = prev_excl.get("seller_approved")
+            reg_fact["seller_status"] = prev_excl.get("seller_status")
+        if prev_excl.get("loss_type") and not reg_fact.get("loss_type"):
+            reg_fact["loss_type"] = prev_excl.get("loss_type")
+        facts[lid] = reg_fact
 
     return {
         "lots": lots_seen,
@@ -1849,6 +1870,7 @@ def evaluate_lots(
         vin_siblings = [h for h in known_vins.get(vin, []) if h.get("lot_id") != lot_id]
         is_new_lot = lot_known is None
         is_rejected_lot = lot_known is not None and lot_known.get("decision") == "rejected"
+        is_final_lot = lot_known is not None and lot_known.get("auction_state") in reg.FINAL_AUCTION_STATES
         is_relist = is_new_lot and bool(vin_siblings)
 
         if is_relist:
@@ -1867,11 +1889,13 @@ def evaluate_lots(
             })
 
         needs_reasons: list[str] = []
-        if not is_rejected_lot:
+        if not is_rejected_lot and not is_final_lot:
             if seller_eval["decision"] == "needs_detail":
                 needs_reasons.append("seller_missing_or_unverified")
-            if is_new_lot and not secondary_checked:
-                needs_reasons.append("new_lot_secondary_damage")
+            if not secondary_checked:
+                needs_reasons.append(
+                    "new_lot_secondary_damage" if is_new_lot else "secondary_damage_unchecked"
+                )
 
         if needs_reasons:
             detail_urls.append({
@@ -2244,15 +2268,32 @@ def cmd_build(args: argparse.Namespace) -> int:
             for d in ev["detail_urls"]
             if d["lot_id"] not in covered_detail_ids
         })
-        if missing_detail_ids:
-            out = {
-                "status": "incomplete",
-                "exit_code": EXIT_INCOMPLETE,
-                "reason": (
+        incomplete_secondary_detail_ids = sorted({
+            d["lot_id"]
+            for d in ev["detail_urls"]
+            if d["lot_id"] in details_map
+            and (set(d.get("reasons") or []) & SECONDARY_DETAIL_REASONS)
+        })
+        if missing_detail_ids or incomplete_secondary_detail_ids:
+            reason_parts: list[str] = []
+            if missing_detail_ids:
+                reason_parts.append(
                     "Файл --details не покрывает все лоты из plan.detail_urls "
                     f"(пропущено {len(missing_detail_ids)}: {', '.join(missing_detail_ids)})."
-                ),
+                )
+            if incomplete_secondary_detail_ids:
+                reason_parts.append(
+                    "В файле --details (status=ok) оставлена пустая ячейка secondary_damage для лотов, "
+                    "требующих проверки вторичных повреждений "
+                    f"({len(incomplete_secondary_detail_ids)}: {', '.join(incomplete_secondary_detail_ids)}); "
+                    "укажите None (если на странице '---' или 'None') либо фактическое значение со страницы."
+                )
+            out: dict[str, Any] = {
+                "status": "incomplete",
+                "exit_code": EXIT_INCOMPLETE,
+                "reason": " ".join(reason_parts),
                 "missing_detail_ids": missing_detail_ids,
+                "incomplete_secondary_detail_ids": incomplete_secondary_detail_ids,
             }
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return EXIT_INCOMPLETE

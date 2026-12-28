@@ -131,8 +131,8 @@ python3 tools/monitor.py plan \
 ### Шаг 3. Фаза 2 — дообогащение страниц лотов (только `plan.detail_urls`)
 
 В `plan.detail_urls` попадают **только**:
-- не-`rejected` лоты без подтверждённого продавца в выдаче (`seller: ---` или неясный бейдж `?`), у которых ещё нет подтверждённого `seller_status` (`insurer` / `likely_insurance` / `non_insurer`) в `registry/lots/` или `state/excluded_lots.json` (включая существующие в `registry/lots/` лоты со статусом `seller_status: unverified`);
-- новые кандидаты в реестр (`lot_id` отсутствует в `registry/lots/`), у которых ещё не проверено `Secondary Damage`.
+- не-`rejected` и не-финальные (`auction_state` не `sold`/`won`) лоты без подтверждённого продавца в выдаче (`seller: ---` или неясный бейдж `?`), у которых ещё нет подтверждённого `seller_status` (`insurer` / `likely_insurance` / `non_insurer`) в `registry/lots/` или `state/excluded_lots.json` (включая существующие в `registry/lots/` лоты со статусом `seller_status: unverified`);
+- все не-`rejected` и не-финальные (`auction_state` не `sold`/`won`) лоты, у которых ещё не проверено `Secondary Damage` (`secondary_checked: false` — как новые кандидаты `new_lot_secondary_damage`, так и существующие карточки `registry/lots/` `secondary_damage_unchecked`).
 
 Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в шаге 4 не передаётся).
 
@@ -146,9 +146,9 @@ python3 tools/monitor.py plan \
 lot_id	vin	seller	seller_approved	sale_doc	export_ok	loss_type	primary_damage	secondary_damage	status	airbags	keys
 1-81707936	WA1DECF32R1157505	No information	yes	Cert of title-salvage (OH)	yes	Collision	Front end	None	Run and Drive	Intact	Present
 ```
-- В колонке `secondary_damage` при отсутствии вторичного повреждения (`---` / `None` на странице) **обязательно писать `None`**, а не оставлять ячейку пустой (пустая ячейка трактуется как `secondary_checked: false`, добавляет открытый вопрос и возвращает лот в `plan.detail_urls` на следующем прогоне; прочерк `---` CLI также нормализует в `None`).
+- В колонке `secondary_damage` для лотов с непроверенным `Secondary Damage` (`status=ok`) **обязательно** заполнять значение: при отсутствии вторичного повреждения (`---` / `None` на странице) писать `None` (прочерк `---` CLI также нормализует в `None`), иначе `build` **отклонит сбор кодом `2` (`incomplete`, поле `incomplete_secondary_detail_ids`)** без записи снапшота и `state/excluded_lots.json`. (Если в `registry/lots/` уже есть активная не-`rejected` и не-финальная карточка с `secondary_checked: false`, `plan` автоматически вернёт её в `plan.detail_urls` до подтверждения.)
 - В колонке `loss_type` переносить поле `Loss` со страницы лота (если на странице `---` или поля нет — оставить ячейку пустой; при наличии составного `Loss | Primary` в сырой выдаче CLI сохранит префикс автоматически).
-- **Структурная валидация и полнота `--details`:** `build` до фильтрации и vPIC проверяет верхнеуровневый статус (`# status=blocked|layout_error|incomplete`), разделитель Tab (`\t`), обязательную колонку `lot_id`, allowlist допустимых имён колонок (опечатка в заголовке вроде `sec_damage`, пробелы вместо `Tab`, дубликаты колонок, лишние табы в строке, пустой файл, невалидные/дублирующиеся `lot_id`, битый `vin`, пустая строка со `status=ok` или нулевое пересечение с `--raw` → код `4` `layout_error`), а затем проверяет полноту покрытия всех лотов из `plan.detail_urls` (непокрытые лоты → код `2` `incomplete` с `missing_detail_ids` **без** записи снапшота и `state/excluded_lots.json`).
+- **Структурная валидация и полнота `--details`:** `build` до фильтрации и vPIC проверяет верхнеуровневый статус (`# status=blocked|layout_error|incomplete`), разделитель Tab (`\t`), обязательную колонку `lot_id`, allowlist допустимых имён колонок (опечатка в заголовке вроде `sec_damage`, пробелы вместо `Tab`, дубликаты колонок, лишние табы в строке, пустой файл, невалидные/дублирующиеся `lot_id`, битый `vin`, пустая строка со `status=ok` или нулевое пересечение с `--raw` → код `4` `layout_error`), а затем проверяет полноту покрытия всех лотов из `plan.detail_urls` и заполненность `secondary_damage` для требующих проверки лотов со `status=ok` (непокрытые лоты или пустая `secondary_damage` → код `2` `incomplete` с `missing_detail_ids` и `incomplete_secondary_detail_ids` **без** записи снапшота и `state/excluded_lots.json`).
 
 ### Шаг 4. Сборка снапшота, расчёт diff и подготовка обновлений (`build`)
 
@@ -167,7 +167,7 @@ python3 tools/monitor.py build \
 
 Проверить код выхода `build` перед Шагом 5:
 - `0` — перейти к Шагу 5 (`publish`);
-- `2` (`incomplete`) — неполный сбор (`All (N)` не совпал или `--details` не покрывает все лоты из `plan.detail_urls` — в выводе `missing_detail_ids`, снапшот и `state/excluded_lots.json` не записаны); не запускать `publish`, отметить поиск как неполный и перейти к следующему;
+- `2` (`incomplete`) — неполный сбор (`All (N)` не совпал, `--details` не покрывает все лоты из `plan.detail_urls` или в `status=ok` оставлена пустая `secondary_damage` — в выводе `missing_detail_ids` и `incomplete_secondary_detail_ids`, снапшот и `state/excluded_lots.json` не записаны); не запускать `publish`, отметить поиск как неполный и перейти к следующему;
 - `3` (`blocked`) или `4` (`layout_error`, в т. ч. при структурной ошибке `--details`: пробелы вместо `Tab`, опечатка в колонке, пустой файл, лишние табы, сдвиг колонок, несовпадение с `--raw`) — немедленно остановить весь запуск и сообщить в отчёте;
 - `1` — диагностировать ошибку и не запускать `publish`.
 
@@ -204,7 +204,7 @@ python3 tools/monitor.py publish --report /tmp/build_<id>.json
 |---:|---|---|
 | `0` | Успех | Продолжить пайплайн |
 | `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
-| `2` | Неполный сбор (`All (N)` не совпал или `--details` не покрывает все лоты из `plan.detail_urls`) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» (и `missing_detail_ids` при наличии) в отчёте |
+| `2` | Неполный сбор (`All (N)` не совпал, `--details` не покрывает все лоты из `plan.detail_urls` или в `status=ok` не заполнена `secondary_damage`) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» (и `missing_detail_ids` / `incomplete_secondary_detail_ids` при наличии) в отчёте |
 | `3` | Блокировка сайта / Cloudflare / CAPTCHA | Не обходить защиту; в фоновом запуске — **немедленно остановить весь запуск**, в интерактивном — пауза для ручного прохождения владельцем либо стоп |
 | `4` | Сломана вёрстка `bid.cars` или структура TSV/JSON (`--raw` / `--details`, `layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
 | `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |

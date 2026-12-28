@@ -21,6 +21,11 @@
 
 ## 2026-12-28 (UTC)
 
+- **Повторный добор `secondary_checked: false` (Вариант А) и fail-closed защита `--details` ([`tools/monitor.py`](tools/monitor.py)):**
+  - в `evaluate_lots` возврат на проверку `Secondary Damage` распространён на все активные не-`rejected` и не-финальные (`sold`/`won`) лоты с `secondary_checked: false` (причина `secondary_damage_unchecked` для существующих карточек `registry/lots/` и `new_lot_secondary_damage` для новых; устранено противоречие с [`MONITOR.md`](MONITOR.md));
+  - в `cmd_build` добавлена fail-closed проверка `incomplete_secondary_detail_ids`: при `status=ok` с пустой ячейкой `secondary_damage` для лотов, требующих проверки вторичных повреждений, возвращается `EXIT_INCOMPLETE (2)` до записи снапшота и `state/excluded_lots.json`;
+  - в `load_registry_index` реализован монотонный merge подтверждённых фактов из `state/excluded_lots.json` поверх непроверенных полей карточек `registry/lots/` (`secondary_checked: false`, `seller_status: unverified`, `loss_type`), исключающий бесконечный цикл в `plan.detail_urls` для существующих лотов, отсеянных на Шаге 3;
+  - синхронизирован [`MONITOR.md`](MONITOR.md) и обновлены/добавлены автотесты в [`tests/test_monitor.py`](tests/test_monitor.py).
 - **Паритет структурной валидации `--raw` с `--details` и фикс `status` в ошибках валидации ([`tools/monitor.py`](tools/monitor.py)):**
   - добавлен allowlist допустимых колонок `RAW_SEARCH_ALLOWED_COLUMNS` (колонки `MONITOR.md` Шаг 1 + канонические поля и алиасы из `schemas/raw_search.schema.json` / `_normalize_raw_lot_record`);
   - усилена `validate_raw_search`: fail-fast с кодом `4` (`layout_error`) до `evaluate_lots`, NHTSA vPIC и записи снапшота/кэша при пустых именах колонок в заголовке TSV, неизвестных колонках, дубликатах колонок и строках данных с лишними табуляциями (`tsv_extra_column_rows`), с формированием предупреждения о лишних табуляциях в одном месте без дублирования;

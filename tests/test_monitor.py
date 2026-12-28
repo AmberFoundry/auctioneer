@@ -862,6 +862,13 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(git(self.tmp, "status", "--porcelain").stdout.strip(), "")
 
     def test_details_tsv_loss_type_preservation_and_dash_normalization(self) -> None:
+        import contextlib
+        import io
+
+        snap_dir = self.tmp / "snapshots" / "audi-q5-2021-2024"
+        initial_snaps = sorted(p.name for p in snap_dir.glob("*.csv"))
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+
         raw_tsv = self.tmp / "raw_loss.tsv"
         raw_tsv.write_text(
             "# all=4 observed_at=2026-12-26T22:00:00Z\n"
@@ -870,18 +877,45 @@ class TestEndToEndPipeline(unittest.TestCase):
             "1-83000001\tWA1GAAFY5R2000801\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tCollision | Front end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
             # 2) raw has "Front end"; details reveals loss_type="Rollover" -> MUST exclude as damage_loss:rollover!
             "1-83000002\tWA1GAAFY5R2000802\t261HP\t19,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
-            # 3) raw has "Collision | Rear"; details leaves secondary_damage EMPTY -> secondary_checked stays False
+            # 3) raw has "Collision | Rear"; details has empty loss_type -> preserves "Collision | Rear"; empty secondary_damage is rejected fail-closed!
             "1-83000003\tWA1GAAFY5R2000803\t261HP\t20,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tCollision | Rear\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n"
             # 4) raw has "Front end"; details supplies explicit loss_type="Collision" & secondary_damage="None"
             "1-83000004\tWA1GAAFY5R2000804\t261HP\t21,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\tMon 28 Dec, 18:30 GMT+4\t$500\t\tOpened auction\n",
             encoding="utf-8",
         )
+
+        # Fail-closed check: empty secondary_damage for 1-83000003 (status=ok) MUST return EXIT_INCOMPLETE (2) without writing snapshot/cache!
+        det_empty_sec = self.tmp / "det_loss_empty_sec.tsv"
+        det_empty_sec.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "1-83000001\tWA1GAAFY5R2000801\tGeico\tyes\tSalvage (OH)\tyes\t---\tFront end\t---\tRun and Drive\tIntact\tPresent\n"
+            "1-83000002\tWA1GAAFY5R2000802\tGeico\tyes\tSalvage (OH)\tyes\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
+            "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\t\tRun and Drive\tIntact\tPresent\n"
+            "1-83000004\tWA1GAAFY5R2000804\tGeico\tyes\tSalvage (OH)\tyes\tCollision\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        buf_inc = io.StringIO()
+        with contextlib.redirect_stdout(buf_inc):
+            rc_inc = monitor.main([
+                "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv), "--details", str(det_empty_sec),
+                "--write-snapshot", "--update-cache",
+            ])
+        self.assertEqual(rc_inc, monitor.EXIT_INCOMPLETE)
+        out_inc = json.loads(buf_inc.getvalue())
+        self.assertEqual(out_inc["status"], "incomplete")
+        self.assertEqual(out_inc["missing_detail_ids"], [])
+        self.assertEqual(out_inc["incomplete_secondary_detail_ids"], ["1-83000003"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # Happy path: 1-83000003 has explicit secondary_damage=None while keeping loss_type="" and raw "Collision | Rear"
         det_tsv = self.tmp / "det_loss.tsv"
         det_tsv.write_text(
             "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
             "1-83000001\tWA1GAAFY5R2000801\tGeico\tyes\tSalvage (OH)\tyes\t---\tFront end\t---\tRun and Drive\tIntact\tPresent\n"
             "1-83000002\tWA1GAAFY5R2000802\tGeico\tyes\tSalvage (OH)\tyes\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
-            "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\t\tRun and Drive\tIntact\tPresent\n"
+            "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\tNone\tRun and Drive\tIntact\tPresent\n"
             "1-83000004\tWA1GAAFY5R2000804\tGeico\tyes\tSalvage (OH)\tyes\tCollision\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
             encoding="utf-8",
         )
@@ -914,10 +948,11 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertTrue(by_id["1-83000001"]["_meta"]["secondary_checked"])
         self.assertNotIn("secondary_unchecked", by_id["1-83000001"]["_meta"]["flags"])
 
-        # 1-83000003: preserved "Collision | Rear", empty secondary_damage stays unchecked
+        # 1-83000003: preserved "Collision | Rear" with explicit None secondary_damage
         self.assertEqual(by_id["1-83000003"]["damage"], "Collision | Rear")
-        self.assertFalse(by_id["1-83000003"]["_meta"]["secondary_checked"])
-        self.assertIn("secondary_unchecked", by_id["1-83000003"]["_meta"]["flags"])
+        self.assertEqual(by_id["1-83000003"]["secondary_damage"], "None")
+        self.assertTrue(by_id["1-83000003"]["_meta"]["secondary_checked"])
+        self.assertNotIn("secondary_unchecked", by_id["1-83000003"]["_meta"]["flags"])
 
         # 1-83000004: explicit loss_type combined cleanly with primary_damage
         self.assertEqual(by_id["1-83000004"]["damage"], "Collision | Front end")
@@ -2072,6 +2107,399 @@ class TestEndToEndPipeline(unittest.TestCase):
             rc, out = run_raw(subcmd, raw_canonical_aliases)
             self.assertEqual(rc, monitor.EXIT_OK, subcmd)
             self.assertEqual(out["status"], "ok", subcmd)
+
+    def test_secondary_checked_backfill_and_incomplete_secondary_guard(self) -> None:
+        import contextlib
+        import io
+
+        sec_open_q = "Вторичное повреждение не проверено (rules/common.md, разд. 3)."
+        snap_dir = self.tmp / "snapshots" / "audi-q5-2021-2024"
+        initial_snaps = sorted(p.name for p in snap_dir.glob("*.csv"))
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        self.assertFalse(excl_path.exists())
+
+        def seed_lot(
+            *,
+            lot_id: str,
+            vin: str,
+            year: int = 2024,
+            trim: str = "Prestige",
+            decision: str = "watching",
+            decision_reason: str | None = None,
+            auction_state: str = "upcoming",
+            secondary_checked: bool = False,
+            secondary_damage: str | None = None,
+            seller: str = "Arbella Insurance Company",
+            seller_approved: bool | None = True,
+            seller_status: str = "insurer",
+        ) -> None:
+            v = {
+                "schema_version": 3,
+                "entity": "vehicle",
+                "vin": vin,
+                "line": "audi-q5-2021-2024",
+                "vehicle": {
+                    "make": "Audi",
+                    "model": "Q5",
+                    "year": year,
+                    "manufacture_year": None,
+                    "manufacture_date_raw": None,
+                    "trim": trim,
+                    "engine": "45 TFSI",
+                    "body": "SUV",
+                    "drive": "AWD",
+                    "confirmed_packages": [],
+                    "window_sticker_source": None,
+                    "first_seen_at": "2026-12-22T07:06:00Z",
+                },
+                "provenance": {},
+                "external_history_rounds": [],
+            }
+            open_qs = [] if secondary_checked else [sec_open_q]
+            l = {
+                "schema_version": 3,
+                "entity": "lot",
+                "lot_id": lot_id,
+                "vin": vin,
+                "line": "audi-q5-2021-2024",
+                "platform": "IAAI" if lot_id.startswith("0-") else "Copart",
+                "url": f"https://bid.cars/en/lot/{lot_id}",
+                "first_seen_at": "2026-12-22T07:06:00Z",
+                "last_seen_at": "2026-12-22T07:06:00Z",
+                "first_snapshot": "snapshots/audi-q5-2021-2024/2026-12-22T0706Z.csv",
+                "auction_state": auction_state,
+                "decision": decision,
+                "decision_reason": decision_reason,
+                "decision_at": None,
+                "v_limit_usd": None,
+                "counteroffer_usd": None,
+                "listing": {
+                    "mileage_k": 15,
+                    "mileage_conf": 100,
+                    "odometer_status": "Actual",
+                    "seller": seller,
+                    "seller_approved": seller_approved,
+                    "seller_status": seller_status,
+                    "sale_doc": "Salvage (MA)",
+                    "export_ok": True,
+                    "location": "Boston (MA)",
+                    "damage": "Front end",
+                    "secondary_damage": secondary_damage,
+                    "secondary_checked": secondary_checked,
+                    "vehicle_status": "Run and Drive",
+                    "airbags": "Intact",
+                    "keys": "Present",
+                    "est_min_usd": 12000,
+                    "est_max_usd": 18000,
+                    "auction_start_gmt": "2026-12-30 14:30",
+                    "current_bid_usd": 0,
+                    "buy_now_usd": None,
+                    "open_questions": open_qs,
+                },
+                "media": None,
+                "history": None,
+                "repair": None,
+                "value": None,
+            }
+            reg.save_vehicle_card(self.tmp, v, [l])
+            reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
+
+        def run_cli(
+            subcmd: str,
+            raw_path: Path,
+            *,
+            det_path: Path | None = None,
+            write_side_effects: bool = False,
+            out_path: Path | None = None,
+        ) -> tuple[int, dict]:
+            argv = [
+                "--repo-root", str(self.tmp), subcmd,
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_path),
+                "--vpic-mode", "off",
+            ]
+            if subcmd == "build":
+                if det_path is not None:
+                    argv.extend(["--details", str(det_path)])
+                if write_side_effects:
+                    argv.extend(["--write-snapshot", "--update-cache"])
+            if out_path is not None:
+                argv.extend(["--out", str(out_path)])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        # Prepare existing registry cards with secondary_checked=False:
+        #   - 0-46616776 (watching, upcoming) -> MUST be re-checked
+        #   - 0-46473155 (new, upcoming)      -> MUST be re-checked
+        #   - 1-70783406 (rejected, upcoming) -> MUST NOT be re-checked
+        vehs_init = reg.load_all_vehicles(self.tmp)
+        lots_init = reg.load_all_lots(self.tmp)
+        for lid in ("0-46616776", "0-46473155", "1-70783406"):
+            lobj = lots_init[lid]
+            lobj["listing"]["secondary_checked"] = False
+            lobj["listing"]["secondary_damage"] = None
+            lobj["listing"]["open_questions"] = [sec_open_q]
+            reg.save_lot_card(self.tmp, lobj, vehs_init[lobj["vin"]], sibling_lots=[lobj])
+
+        # Seed final lots (sold & won) with secondary_checked=False -> MUST NOT be re-checked
+        seed_lot(lot_id="1-94000001", vin="WA1CAAFY5R2004001", decision="watching", auction_state="sold", secondary_checked=False)
+        seed_lot(lot_id="1-94000002", vin="WA1CAAFY7R2004002", decision="bidding", auction_state="won", secondary_checked=False)
+        # Seed existing lot with secondary_checked=True and seller_status=unverified (for scenario 4b)
+        seed_lot(
+            lot_id="1-94000003", vin="WA1CAAFY9R2004003", decision="watching", auction_state="upcoming",
+            secondary_checked=True, secondary_damage="None",
+            seller="---", seller_approved=None, seller_status="unverified",
+        )
+        # Seed existing lots for anti-loop scenario 5 (secondary_checked=False; one insurer, one unverified seller)
+        seed_lot(lot_id="1-94000004", vin="WA1CAAFY0R2004004", decision="watching", auction_state="upcoming", secondary_checked=False)
+        seed_lot(
+            lot_id="1-94000005", vin="WA1CAAFY2R2004005", decision="new", auction_state="upcoming",
+            secondary_checked=False, seller="---", seller_approved=None, seller_status="unverified",
+        )
+
+        # --- Scenarios 1 & 2: plan selects active non-rejected non-final unchecked lots and skips rejected/sold/won ---
+        raw_backfill = self.tmp / "raw_h2_backfill.tsv"
+        raw_backfill.write_text(
+            "# all=5 observed_at=2026-12-28T07:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "0-46616776\tWA1EAAFY0R2054190\t2024\t261HP\t15,200 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "0-46473155\tWA1BAAFY6M2096293\t2021\t261HP\t25,000 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$10,000 - $14,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-70783406\tWA1GAAFY1R2000111\t2024\t261HP\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$11,000 - $15,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000001\tWA1CAAFY5R2004001\t2024\t261HP\t15,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000002\tWA1CAAFY7R2004002\t2024\t261HP\t15,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        rc, plan = run_cli("plan", raw_backfill)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual([d["lot_id"] for d in plan["detail_urls"]], ["0-46473155", "0-46616776"])
+        for d in plan["detail_urls"]:
+            self.assertEqual(d["reasons"], ["secondary_damage_unchecked"])
+
+        # --- Scenario 3: fail-closed when secondary_damage is empty or column omitted (existing, new, and combo) ---
+        # 3a) Existing lot with empty secondary_damage cell
+        det_exist_empty = self.tmp / "det_h2_exist_empty.tsv"
+        det_exist_empty.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "0-46473155\tWA1BAAFY6M2096293\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
+            "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\t\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_backfill, det_path=det_exist_empty, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["missing_detail_ids"], [])
+        self.assertEqual(out["incomplete_secondary_detail_ids"], ["0-46616776"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # 3b) Missing secondary_damage column altogether in TSV
+        det_no_sec_col = self.tmp / "det_h2_no_sec_col.tsv"
+        det_no_sec_col.write_text(
+            "lot_id\tvin\tseller\tseller_approved\n"
+            "0-46473155\tWA1BAAFY6M2096293\tArbella Insurance Company\tyes\n"
+            "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_backfill, det_path=det_no_sec_col, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["missing_detail_ids"], [])
+        self.assertEqual(out["incomplete_secondary_detail_ids"], ["0-46473155", "0-46616776"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # 3c) New lot empty secondary_damage + simultaneous missing_detail_ids and incomplete_secondary_detail_ids
+        raw_combo = self.tmp / "raw_h2_combo.tsv"
+        raw_combo.write_text(
+            "# all=3 observed_at=2026-12-28T07:05:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "0-46616776\tWA1EAAFY0R2054190\t2024\t261HP\t15,200 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000010\tWA1CAAFY1R2004010\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000011\tWA1CAAFY3R2004011\t2024\t261HP\t19,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tRear\tRun and Drive\t$11,000 - $16,000\t2026-12-30 15:00 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_new_empty = self.tmp / "det_h2_new_empty.tsv"
+        det_new_empty.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
+            "1-94000010\tWA1CAAFY1R2004010\tGeico\tyes\tSalvage (OH)\t\tRun and Drive\n"
+            "1-94000011\tWA1CAAFY3R2004011\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_combo, det_path=det_new_empty, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["missing_detail_ids"], [])
+        self.assertEqual(out["incomplete_secondary_detail_ids"], ["1-94000010"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        det_both_missing_and_inc = self.tmp / "det_h2_combo.tsv"
+        det_both_missing_and_inc.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
+            "1-94000010\tWA1CAAFY1R2004010\tGeico\tyes\tSalvage (OH)\t\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_combo, det_path=det_both_missing_and_inc, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out["status"], "incomplete")
+        self.assertEqual(out["missing_detail_ids"], ["1-94000011"])
+        self.assertEqual(out["incomplete_secondary_detail_ids"], ["1-94000010"])
+        self.assertIn("1-94000011", out["reason"])
+        self.assertIn("1-94000010", out["reason"])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+
+        # --- Complete Scenario 1: backfill with None / --- + publish clears secondary_checked & open_questions ---
+        det_backfill_ok = self.tmp / "det_h2_backfill_ok.tsv"
+        det_backfill_ok.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
+            "0-46473155\tWA1BAAFY6M2096293\tArbella Insurance Company\tyes\tSalvage (MA)\t---\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        build_bf_path = self.tmp / "build_h2_backfill.json"
+        rc, rep_bf = run_cli(
+            "build", raw_backfill, det_path=det_backfill_ok, write_side_effects=True, out_path=build_bf_path,
+        )
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(rep_bf["passed_count"], 5)
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "publish",
+                "--report", str(build_bf_path), "--no-git", "--thumbs-mode", "off",
+            ]),
+            monitor.EXIT_OK,
+        )
+        lots_after_bf = reg.load_all_lots(self.tmp)
+        for lid in ("0-46616776", "0-46473155"):
+            lst = lots_after_bf[lid]["listing"]
+            self.assertTrue(lst["secondary_checked"], lid)
+            self.assertEqual(lst["secondary_damage"], "None", lid)
+            self.assertFalse(
+                any("Вторичное повреждение не проверено" in q for q in (lst.get("open_questions") or [])),
+                f"{lid} still has secondary open_question: {lst.get('open_questions')}",
+            )
+
+        # Repeat plan MUST now return empty detail_urls!
+        rc, plan_after_bf = run_cli("plan", raw_backfill)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(plan_after_bf["detail_urls"], [])
+
+        # --- Scenario 4a: no false positive on already-excluded dealer / Rollover with empty secondary_damage ---
+        raw_excl_empty = self.tmp / "raw_h2_excl_empty.tsv"
+        raw_excl_empty.write_text(
+            "# all=2 observed_at=2026-12-28T07:10:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-94000020\tWA1CAAFY5R2004020\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000021\tWA1CAAFY7R2004021\t2024\t261HP\t19,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_excl_empty = self.tmp / "det_h2_excl_empty.tsv"
+        det_excl_empty.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tloss_type\tsecondary_damage\tstatus\n"
+            "1-94000020\tWA1CAAFY5R2004020\tMetro Auto Sales\tno\tSalvage (OH)\t\t\tRun and Drive\n"
+            "1-94000021\tWA1CAAFY7R2004021\tGeico\tyes\tSalvage (OH)\tRollover\t\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out_excl = run_cli("build", raw_excl_empty, det_path=det_excl_empty, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out_excl["passed_count"], 0)
+        self.assertEqual(out_excl["excluded_by_reason"].get("damage_loss:rollover"), 1)
+        self.assertTrue(
+            any(k.startswith("seller_non_insurer") or k == "seller_not_approved" for k in out_excl["excluded_by_reason"]),
+            out_excl["excluded_by_reason"],
+        )
+        excl_data = json.loads(excl_path.read_text(encoding="utf-8"))["lots"]
+        self.assertIn("1-94000020", excl_data)
+        self.assertIn("1-94000021", excl_data)
+
+        # --- Scenario 4b: existing lot with secondary_checked=True + seller_status=unverified + seller-only TSV (no secondary_damage col) ---
+        raw_seller_only = self.tmp / "raw_h2_seller_only.tsv"
+        raw_seller_only.write_text(
+            "# all=1 observed_at=2026-12-28T07:15:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-94000003\tWA1CAAFY9R2004003\t2024\t261HP\t15,000 mi Actual\t---\t?\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        rc, plan_so = run_cli("plan", raw_seller_only)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(len(plan_so["detail_urls"]), 1)
+        self.assertEqual(plan_so["detail_urls"][0]["lot_id"], "1-94000003")
+        self.assertEqual(plan_so["detail_urls"][0]["reasons"], ["seller_missing_or_unverified"])
+
+        det_seller_only = self.tmp / "det_h2_seller_only.tsv"
+        det_seller_only.write_text(
+            "lot_id\tseller\tseller_approved\n"
+            "1-94000003\tGeico\tyes\n",
+            encoding="utf-8",
+        )
+        rc, out_so = run_cli("build", raw_seller_only, det_path=det_seller_only)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out_so["passed_count"], 1)
+        self.assertEqual(out_so["passing"][0]["seller_status"], "insurer")
+
+        # Also verify seller still remaining unverified after status=ok does NOT fail-closed
+        det_seller_still_unv = self.tmp / "det_h2_seller_still_unv.tsv"
+        det_seller_still_unv.write_text(
+            "lot_id\tseller\tseller_approved\n"
+            "1-94000003\tNo information\t?\n",
+            encoding="utf-8",
+        )
+        rc, out_so_unv = run_cli("build", raw_seller_only, det_path=det_seller_still_unv)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out_so_unv["passing"][0]["seller_status"], "unverified")
+
+        # --- Scenario 5: anti-loop (load_registry_index monotonic merge over stale registry/lots/ cards) ---
+        raw_antiloop = self.tmp / "raw_h2_antiloop.tsv"
+        raw_antiloop.write_text(
+            "# all=2 observed_at=2026-12-28T07:20:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-94000004\tWA1CAAFY0R2004004\t2024\t261HP\t15,000 mi Actual\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            "1-94000005\tWA1CAAFY2R2004005\t2024\t261HP\t15,000 mi Actual\t---\t?\tSalvage (MA)\tyes\tBoston (MA)\tFront end\tRun and Drive\t$12,000 - $18,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        rc, plan_al1 = run_cli("plan", raw_antiloop)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual([d["lot_id"] for d in plan_al1["detail_urls"]], ["1-94000004", "1-94000005"])
+
+        det_antiloop = self.tmp / "det_h2_antiloop.tsv"
+        det_antiloop.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "1-94000004\tWA1CAAFY0R2004004\tArbella Insurance Company\tyes\tSalvage (MA)\tWater/Flood\tRun and Drive\n"
+            "1-94000005\tWA1CAAFY2R2004005\tBad Dealer Motors\tno\tSalvage (MA)\t\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out_al = run_cli("build", raw_antiloop, det_path=det_antiloop, write_side_effects=True)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out_al["passed_count"], 0)
+        self.assertEqual(out_al["excluded_by_reason"].get("damage_secondary:water"), 1)
+        self.assertTrue(
+            any(k.startswith("seller_non_insurer") or k == "seller_not_approved" for k in out_al["excluded_by_reason"]),
+            out_al["excluded_by_reason"],
+        )
+
+        # Verify registry/lots/ cards remain unchanged (still secondary_checked=False / seller_status=unverified)
+        lots_stale = reg.load_all_lots(self.tmp)
+        self.assertFalse(lots_stale["1-94000004"]["listing"]["secondary_checked"])
+        self.assertFalse(lots_stale["1-94000005"]["listing"]["secondary_checked"])
+        self.assertEqual(lots_stale["1-94000005"]["listing"]["seller_status"], "unverified")
+
+        # Repeat plan MUST immediately exclude both via merged excluded_lots.json facts and NOT loop them into detail_urls!
+        rc, plan_al2 = run_cli("plan", raw_antiloop)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(plan_al2["excluded_by_reason"].get("damage_secondary:water"), 1)
+        self.assertTrue(
+            any(k.startswith("seller_non_insurer") or k == "seller_not_approved" for k in plan_al2["excluded_by_reason"]),
+            plan_al2["excluded_by_reason"],
+        )
+        self.assertEqual(plan_al2["detail_urls"], [])
+
+        # --- Scenario 6: registry.py audit == 0 on temp repo after publish ---
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
 
 if __name__ == "__main__":
