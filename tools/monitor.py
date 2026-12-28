@@ -4,8 +4,8 @@
 Subcommands:
   plan        Validate raw search JSON/TSV, run phase-1 filters & registry/cache lookup, emit minimal detail_urls.
   build       Merge lot details, run full filters/VIN/diff, write LF CSV snapshot & update excluded-lot cache.
-  publish     Upsert registry/vehicles/ + registry/lots/, auto-compute DESIRE (D), rebuild BOARD.md, commit to main.
-  audit       Audit rules, searches, historical snapshots (non-breaking on criteria edits), and registry SSOT.
+  publish     Upsert registry/vehicles/ + registry/lots/, resolve missing thumbs via tools/thumbs.py, rebuild BOARD.md (derived DESIRE D), commit to main.
+  audit       Audit rules, searches, state caches, and historical snapshots (non-breaking on criteria edits).
 
 Exit codes:
   0  Success
@@ -102,8 +102,8 @@ RAW_SEARCH_ALLOWED_COLUMNS: set[str] = {
 }
 
 DETAIL_ALLOWED_COLUMNS: set[str] = {
-    "lot_id", "vin", "status", "vehicle_status", "reason", "url", "observed_at",
-    "seller", "seller_approved", "sale_doc", "export_ok",
+    "lot_id", "vin", "row_status", "vehicle_status", "reason", "url", "observed_at",
+    "seller", "seller_approved", "sale_doc", "export_ok", "location",
     "loss_type", "primary_damage", "secondary_damage",
     "odometer", "odometer_mi", "mileage", "mileage_k", "odometer_status",
     "airbags", "keys",
@@ -112,7 +112,7 @@ DETAIL_ALLOWED_COLUMNS: set[str] = {
 }
 
 DETAIL_PAYLOAD_COLUMNS: set[str] = {
-    "seller", "seller_approved", "sale_doc", "export_ok",
+    "seller", "seller_approved", "sale_doc", "export_ok", "location",
     "loss_type", "primary_damage", "secondary_damage",
     "odometer", "odometer_mi", "mileage", "mileage_k", "odometer_status",
     "vehicle_status", "airbags", "keys",
@@ -255,6 +255,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             "year_out_of_rule_years": False,
             "unknown_vin": True,
             "vin_power_mismatch": False,
+            "rule_note_warning": None,
             "warnings": [f"Некорректный формат VIN: {vin!r}"],
         }
 
@@ -288,6 +289,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
     rule_years = [int(y) for y in (entry.get("years") or [])] if isinstance(entry, dict) else []
     year_out_of_rule_years = bool(entry and rule_years and year_from_vin is not None and year_from_vin not in rule_years)
 
+    rule_note_warning: str | None = None
     if not entry:
         trim = "unknown"
         engine = None
@@ -309,7 +311,8 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             trim = "unknown"
             formatted_trim = "unknown"
             if entry.get("note"):
-                warnings.append(str(entry["note"]))
+                rule_note_warning = str(entry["note"])
+                warnings.append(rule_note_warning)
             else:
                 warnings.append(
                     f"Код VIN `{code}` имеет низкую/неизвестную уверенность (`{confidence}`); требуется ручная проверка."
@@ -345,6 +348,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         "year_out_of_rule_years": year_out_of_rule_years,
         "unknown_vin": unknown_vin,
         "vin_power_mismatch": vin_power_mismatch,
+        "rule_note_warning": rule_note_warning,
         "warnings": warnings,
     }
 
@@ -408,7 +412,7 @@ def evaluate_seller(
 
     if low not in generic_names and low not in likely_names:
         for kw in non_insurer_kws:
-            if kw in low:
+            if re.search(rf"\b{re.escape(kw)}\b", low):
                 return {
                     "decision": "exclude",
                     "seller_status": "non_insurer",
@@ -531,6 +535,9 @@ def check_search_vehicle_filters(
 
     odo_range = site_cfg.get("odometer_mi")
     if odo_range and mileage_k is not None:
+        min_mi = int(odo_range[0])
+        if min_mi > 0 and mileage_k < (min_mi / 1000.0):
+            return f"mileage_under_min:{mileage_k}k"
         max_k = int(odo_range[1]) // 1000
         if mileage_k > max_k:
             return f"mileage_over_max:{mileage_k}k"
@@ -548,7 +555,7 @@ def check_search_vehicle_filters(
     eng_exclude = {str(e).lower() for e in eng_cfg.get("exclude", [])}
     eng_include = {str(e).lower() for e in eng_cfg.get("include", [])}
     eng = decoded.get("engine")
-    if eng:
+    if eng and str(eng).lower() != "unknown":
         if str(eng).lower() in eng_exclude:
             return f"engine_excluded:{eng}"
         if eng_include and str(eng).lower() not in eng_include:
@@ -587,58 +594,83 @@ def save_excluded_lots_cache(cache_path: Path, cache: dict[str, Any]) -> None:
     cache_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+def _passport_field_rank(provenance: dict[str, Any], field: str) -> int:
+    entry = provenance.get(field)
+    if isinstance(entry, dict):
+        return reg.VEHICLE_SOURCE_RANK.get(str(entry.get("source") or ""), 0)
+    return 0
+
+
 def _apply_vehicle_passport_override(
     decoded: dict[str, Any],
     passport: dict[str, Any] | None,
     model_rules: dict[str, Any],
+    *,
+    line: str | None = None,
 ) -> dict[str, Any]:
     """Reuse an already-verified vehicle passport (trim/body/drive/engine) from registry/vehicles/.
 
-    Prevents already-triaged ambiguous VINs (e.g. VW Tiguan MY2021 pos4=2 confirmed as SE, SEL,
-    or SE R-Line Black) from falling back to `unknown` on subsequent monitor runs or relists.
+    Enforces monotonic precedence using `reg.VEHICLE_SOURCE_RANK`:
+      - skips passports belonging to a different model `line`;
+      - applies `passport.trim` when `decoded["unknown_vin"]` is True OR when
+        `passport.provenance.trim` has strictly higher rank than the current decode;
+      - applies `passport.{engine,body,drive}` when missing/unknown OR strictly higher rank.
     """
     if not passport or not decoded.get("valid"):
         return decoded
+    if line and passport.get("line") and str(passport.get("line")) != str(line):
+        return decoded
+
+    p_prov = passport.get("provenance") if isinstance(passport.get("provenance"), dict) else {}
+    decode_prov = reg.decode_source_to_provenance(decoded.get("decode_source"), decoded.get("confidence"))
+    decode_rank = reg.VEHICLE_SOURCE_RANK.get(decode_prov, 0)
 
     p_trim = str(passport.get("trim") or "").strip()
-    p_engine = passport.get("engine")
-    p_body = passport.get("body")
-    p_drive = passport.get("drive")
+    p_trim_valid = bool(p_trim) and p_trim.lower() != "unknown"
+    p_trim_rank = _passport_field_rank(p_prov, "trim")
 
     updated = dict(decoded)
     updated["warnings"] = list(decoded.get("warnings") or [])
+    trim_fmt = str(model_rules.get("trim_format", "{trim}"))
 
-    if decoded.get("unknown_vin") and p_trim and p_trim.lower() != "unknown":
-        trim_fmt = str(model_rules.get("trim_format", "{trim}"))
-        eff_engine = decoded.get("engine") or p_engine
-        eff_body = decoded.get("body") if decoded.get("body") not in (None, "", "unknown") else p_body
-        eff_drive = decoded.get("drive") if decoded.get("drive") not in (None, "", "unknown") else p_drive
+    changed_trim_or_engine = False
+    for fld in ("engine", "body", "drive"):
+        p_val = passport.get(fld)
+        if p_val in (None, "") or str(p_val).strip().lower() == "unknown":
+            continue
+        p_val_s = str(p_val).strip()
+        cur_val = updated.get(fld)
+        cur_missing = cur_val in (None, "") or str(cur_val).strip().lower() == "unknown"
+        if cur_missing or _passport_field_rank(p_prov, fld) > decode_rank:
+            if updated.get(fld) != p_val_s:
+                updated[fld] = p_val_s
+                if fld == "engine":
+                    changed_trim_or_engine = True
+
+    if p_trim_valid and (decoded.get("unknown_vin") or p_trim_rank > decode_rank):
+        rule_note = decoded.get("rule_note_warning")
         updated.update({
             "trim": p_trim,
-            "engine": eff_engine,
-            "body": eff_body,
-            "drive": eff_drive,
-            "formatted_trim": trim_fmt.format(trim=p_trim, engine=eff_engine or "").strip(),
+            "formatted_trim": trim_fmt.format(trim=p_trim, engine=updated.get("engine") or "").strip(),
             "confidence": "passport",
             "decode_source": "vehicle_passport",
             "unknown_vin": False,
+            "rule_note_warning": None,
             "warnings": [
                 w
                 for w in updated["warnings"]
                 if "отсутствует в таблице правил" not in w
                 and "низкую/неизвестную уверенность" not in w
-                and "Код VIN `2` в MY2021 объединяет" not in w
+                and (not rule_note or w != rule_note)
             ],
         })
         return updated
 
-    # Even when trim is already known, fill missing/unknown body/drive/engine from verified passport
-    if updated.get("body") in (None, "", "unknown") and p_body not in (None, "", "unknown"):
-        updated["body"] = p_body
-    if updated.get("drive") in (None, "", "unknown") and p_drive not in (None, "", "unknown"):
-        updated["drive"] = p_drive
-    if not updated.get("engine") and p_engine:
-        updated["engine"] = p_engine
+    if changed_trim_or_engine and updated.get("trim") not in (None, "", "unknown"):
+        updated["formatted_trim"] = trim_fmt.format(
+            trim=updated["trim"],
+            engine=updated.get("engine") or "",
+        ).strip()
     return updated
 
 
@@ -660,6 +692,7 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
             "engine": veh.get("engine"),
             "body": veh.get("body"),
             "drive": veh.get("drive"),
+            "provenance": vobj.get("provenance") or {},
         }
 
     facts: dict[str, dict[str, Any]] = {}
@@ -884,9 +917,23 @@ _TZ_ABBR_OFFSETS_MIN: dict[str, int] = {
     "EET": 2 * 60, "EEST": 3 * 60,
     "GET": 4 * 60,
 }
-_TRAILING_GMT_TZ_RE = re.compile(
-    r"(?:^|\s)(?:GMT|UTC)(?:\s*([+-])(\d{1,2})(?::(\d{2}))?)?\s*$",
+_ISO_START_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?"
+    r"(?:\s*(AM|PM))?"
+    r"(?:\s*(?:"
+    r"(Z)"
+    r"|(?:GMT|UTC)(?:\s*([+-])(?:(\d{2})(\d{2})|(\d{1,2})(?::(\d{2}))?))?"
+    r"|([+-])(\d{2}):?(\d{2})"
+    r"|(EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|GET)"
+    r"))?$",
     re.I,
+)
+_TRAILING_GMT_TZ_RE = re.compile(
+    r"(?:^|\s)(?:GMT|UTC)(?:\s*([+-])(?:(\d{2})(\d{2})|(\d{1,2})(?::(\d{2}))?))?\s*$",
+    re.I,
+)
+_TRAILING_ISO_OFFSET_RE = re.compile(
+    r"(?:^|\s)([+-])(\d{2}):?(\d{2})\s*$",
 )
 _TRAILING_ABBR_TZ_RE = re.compile(
     r"(?:^|\s)(EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|GET)\s*$",
@@ -895,25 +942,47 @@ _TRAILING_ABBR_TZ_RE = re.compile(
 _CANONICAL_SALE_STATUSES = {"upcoming", "live", "sold", "on_approval", "ended", "archived", "unknown"}
 
 
-def _apply_ampm(hour: int, ampm: str | None) -> int:
+def _parse_offset_minutes(sign_ch: str, raw_h: str, raw_m: str | None) -> int | None:
+    hrs = int(raw_h)
+    mins = int(raw_m) if raw_m else 0
+    if hrs > 14 or mins >= 60:
+        return None
+    sign = -1 if sign_ch == "-" else 1
+    return sign * (hrs * 60 + mins)
+
+
+def _apply_ampm(hour: int, ampm: str | None) -> int | None:
     if not ampm:
-        return hour
+        return hour if 0 <= hour <= 23 else None
+    if not (1 <= hour <= 12):
+        return None
     ap = ampm.upper()
     if ap == "AM":
         return 0 if hour == 12 else hour
     if ap == "PM":
         return hour if hour == 12 else hour + 12
-    return hour
+    return None
 
 
 def _extract_trailing_tz_minutes(s: str) -> tuple[int, str] | None:
     gm = _TRAILING_GMT_TZ_RE.search(s)
     if gm:
-        sign = -1 if gm.group(1) == "-" else 1
-        hrs = int(gm.group(2)) if gm.group(2) else 0
-        mins = int(gm.group(3)) if gm.group(3) else 0
-        offset_min = sign * (hrs * 60 + mins)
+        if gm.group(1):
+            raw_h = gm.group(2) if gm.group(2) is not None else gm.group(4)
+            raw_m = gm.group(3) if gm.group(2) is not None else gm.group(5)
+            offset_min = _parse_offset_minutes(gm.group(1), str(raw_h), raw_m)
+            if offset_min is None:
+                return None
+        else:
+            offset_min = 0
         cleaned = s[: gm.start()].strip().rstrip(",")
+        return offset_min, cleaned
+    im = _TRAILING_ISO_OFFSET_RE.search(s)
+    if im:
+        offset_min = _parse_offset_minutes(im.group(1), im.group(2), im.group(3))
+        if offset_min is None:
+            return None
+        cleaned = s[: im.start()].strip().rstrip(",")
         return offset_min, cleaned
     am = _TRAILING_ABBR_TZ_RE.search(s)
     if am:
@@ -971,24 +1040,31 @@ def normalize_auction_start_gmt(raw: Any, *, ref_dt: datetime | None = None) -> 
     s = str(raw).strip()
     if not s or s.upper() in ("TBD", "N/A", "-", "—"):
         return None
-    m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?(?:\s*(?:Z|(?:GMT|UTC)(?:\s*([+-])(\d{1,2})(?::(\d{2}))?)?|(EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|GET)))?$",
-        s,
-        re.I,
-    )
+    m = _ISO_START_RE.match(s)
     if m:
-        hour = _apply_ampm(int(m.group(2)), m.group(4))
+        hour = _apply_ampm(int(m.group(2)), m.group(5))
         minute = int(m.group(3))
+        if hour is None or not (0 <= minute <= 59):
+            return None
         try:
             dt = datetime.strptime(m.group(1), "%Y-%m-%d").replace(hour=hour, minute=minute, tzinfo=timezone.utc)
         except ValueError:
-            return s
+            return None
         offset_min = 0
-        if m.group(6):
-            sign = -1 if m.group(5) == "-" else 1
-            offset_min = sign * (int(m.group(6)) * 60 + (int(m.group(7)) if m.group(7) else 0))
-        elif m.group(8):
-            offset_min = _TZ_ABBR_OFFSETS_MIN[m.group(8).upper()]
+        if m.group(7):
+            raw_h = m.group(8) if m.group(8) is not None else m.group(10)
+            raw_m = m.group(9) if m.group(8) is not None else m.group(11)
+            parsed_off = _parse_offset_minutes(m.group(7), str(raw_h), raw_m)
+            if parsed_off is None:
+                return None
+            offset_min = parsed_off
+        elif m.group(12):
+            parsed_off = _parse_offset_minutes(m.group(12), m.group(13), m.group(14))
+            if parsed_off is None:
+                return None
+            offset_min = parsed_off
+        elif m.group(15):
+            offset_min = _TZ_ABBR_OFFSETS_MIN[m.group(15).upper()]
         if offset_min:
             dt = dt - timedelta(minutes=offset_min)
         return dt.strftime("%Y-%m-%d %H:%M")
@@ -1000,38 +1076,36 @@ def normalize_auction_start_gmt(raw: Any, *, ref_dt: datetime | None = None) -> 
         dm = _DMY_DATE_RE.match(cleaned)
         if dm:
             mon = _MONTH_MAP.get(dm.group(2).lower())
-            if mon is not None:
+            hour = _apply_ampm(int(dm.group(4)), dm.group(6))
+            minute = int(dm.group(5))
+            if mon is not None and hour is not None and 0 <= minute <= 59:
                 day = int(dm.group(1))
-                hour = _apply_ampm(int(dm.group(4)), dm.group(6))
-                minute = int(dm.group(5))
                 if dm.group(3):
                     try:
                         dt = datetime(int(dm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_min)
                         return dt.strftime("%Y-%m-%d %H:%M")
                     except ValueError:
-                        pass
-                else:
-                    dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
-                    if dt is not None:
-                        return dt.strftime("%Y-%m-%d %H:%M")
+                        return None
+                dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
+                if dt is not None:
+                    return dt.strftime("%Y-%m-%d %H:%M")
         mm = _MDY_DATE_RE.match(cleaned)
         if mm:
             mon = _MONTH_MAP.get(mm.group(1).lower())
-            if mon is not None:
+            hour = _apply_ampm(int(mm.group(4)), mm.group(6))
+            minute = int(mm.group(5))
+            if mon is not None and hour is not None and 0 <= minute <= 59:
                 day = int(mm.group(2))
-                hour = _apply_ampm(int(mm.group(4)), mm.group(6))
-                minute = int(mm.group(5))
                 if mm.group(3):
                     try:
                         dt = datetime(int(mm.group(3)), mon, day, hour, minute, tzinfo=timezone.utc) - timedelta(minutes=offset_min)
                         return dt.strftime("%Y-%m-%d %H:%M")
                     except ValueError:
-                        pass
-                else:
-                    dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
-                    if dt is not None:
-                        return dt.strftime("%Y-%m-%d %H:%M")
-    return s
+                        return None
+                dt = _resolve_omitted_year(mon, day, hour, minute, offset_min, ref_dt)
+                if dt is not None:
+                    return dt.strftime("%Y-%m-%d %H:%M")
+    return None
 
 
 def normalize_sale_status(raw: Any) -> str | None:
@@ -1053,9 +1127,9 @@ def normalize_sale_status(raw: Any) -> str | None:
         return "sold"
     if re.search(r"\blive\b|\bjoin\s+live\b", low):
         return "live"
-    if re.search(r"\bopened\s+auction\b|\bpre-?bid\b|\bupcoming\b", low):
+    if re.search(r"\bopened\s+auction\b|\bpre-?bid\b|\bupcoming\b|\btimed\s+auction\b|\bfuture(?:\s+sale)?\b|\bbuy\s+now\b", low):
         return "upcoming"
-    return s
+    return "unknown"
 
 
 def _normalize_raw_lot_record(rec: dict[str, Any], *, ref_dt: datetime | None = None) -> dict[str, Any]:
@@ -1128,7 +1202,20 @@ def _normalize_raw_lot_record(rec: dict[str, Any], *, ref_dt: datetime | None = 
     if "sale_status" in out:
         out["sale_status"] = normalize_sale_status(out.get("sale_status"))
 
-    for fld in ("secondary_damage", "loss_type", "primary_damage", "airbags", "keys", "odometer_status", "sale_status", "url", "vehicle_status"):
+    for fld in (
+        "secondary_damage",
+        "loss_type",
+        "primary_damage",
+        "airbags",
+        "keys",
+        "odometer_status",
+        "sale_status",
+        "url",
+        "vehicle_status",
+        "seller",
+        "sale_doc",
+        "location",
+    ):
         if fld in out and isinstance(out[fld], str) and out[fld].strip() == "":
             out[fld] = None
 
@@ -1193,6 +1280,48 @@ def _normalize_control_status(val: Any) -> Any:
     return val
 
 
+_ISO_TS_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _is_valid_iso_timestamp(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or not _ISO_TS_RE.fullmatch(s):
+        return False
+    try:
+        datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
+
+
+def _parse_nonneg_int_meta(meta: dict[str, str], key: str) -> tuple[int | None, str | None]:
+    raw_v = meta.get(key)
+    if raw_v is None or raw_v == "":
+        return None, None
+    try:
+        iv = int(raw_v)
+    except ValueError:
+        return None, f"Некорректное целое значение в метаданных TSV `#{key}={raw_v!r}`."
+    if iv < 0:
+        return None, f"Отрицательное значение в метаданных TSV `#{key}={raw_v!r}`."
+    return iv, None
+
+
+def _tsv_layout_error_payload(reason: str) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "status": "layout_error",
+        "reason": reason,
+        "source_mode": "tsv",
+        "layout_warnings": [reason],
+        "lots": [],
+    }
+
+
 def _json_layout_error_payload(path: Path, reason: str) -> dict[str, Any]:
     return {
         "schema_version": 1,
@@ -1214,12 +1343,29 @@ def load_raw_search_input(path: Path) -> Any:
     if is_tsv:
         meta, rows, tsv_meta = _parse_tsv_with_meta_detailed(text)
         tsv_columns = _extract_tsv_header_columns(text)
-        counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
-        obs_at = meta.get("observed_at") or reg.utc_now_iso()
+        ctrl_status = _normalize_control_status(meta.get("status", "ok"))
+        counter_after_val: int | None = None
+        counter_before_val: int | None = None
+        if ctrl_status == "ok":
+            counter_key = (
+                "counter_after" if meta.get("counter_after") is not None
+                else ("all" if meta.get("all") is not None else ("count" if meta.get("count") is not None else None))
+            )
+            if counter_key is not None:
+                counter_after_val, err = _parse_nonneg_int_meta(meta, counter_key)
+                if err:
+                    return _tsv_layout_error_payload(err)
+            if meta.get("counter_before") is not None:
+                counter_before_val, err = _parse_nonneg_int_meta(meta, "counter_before")
+                if err:
+                    return _tsv_layout_error_payload(err)
+            else:
+                counter_before_val = counter_after_val
+        obs_at = meta["observed_at"] if "observed_at" in meta else reg.utc_now_iso()
         ref_dt = _parse_iso_ref_dt(obs_at)
         return {
             "schema_version": 1,
-            "status": _normalize_control_status(meta.get("status", "ok")),
+            "status": ctrl_status,
             "reason": meta.get("reason"),
             "calibrated": False,
             "source_mode": "tsv",
@@ -1228,8 +1374,8 @@ def load_raw_search_input(path: Path) -> Any:
             "layout_warnings": [],
             "search_url": meta.get("search_url", ""),
             "observed_at": obs_at,
-            "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
-            "counter_after": int(counter_val) if counter_val else None,
+            "counter_before": counter_before_val,
+            "counter_after": counter_after_val,
             "lots": [_normalize_raw_lot_record(r, ref_dt=ref_dt) for r in rows],
         }
 
@@ -1289,17 +1435,13 @@ def load_raw_details_input(path: Path) -> Any:
         for r in rows:
             norm = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             _normalize_detail_damage_placeholders(norm)
-            raw_st = norm.get("status")
-            if isinstance(raw_st, str):
-                raw_st = raw_st.strip() or None
-                if raw_st is None:
-                    norm.pop("status", None)
-
-            if isinstance(raw_st, str) and raw_st.lower() in DETAIL_ROW_STATUSES:
-                norm["status"] = raw_st.lower()
-            elif raw_st is not None and not norm.get("vehicle_status"):
-                norm["vehicle_status"] = norm.pop("status")
-            norm.setdefault("status", "ok")
+            raw_row_st = norm.pop("row_status", None)
+            if isinstance(raw_row_st, str):
+                raw_row_st = raw_row_st.strip()
+            if not raw_row_st:
+                norm["status"] = "ok"
+            else:
+                norm["status"] = str(raw_row_st).strip().lower()
             _apply_detail_odometer_field(norm)
             lots.append(norm)
         return {
@@ -1345,9 +1487,12 @@ def load_raw_details_input(path: Path) -> Any:
                 norm_lots.append(r)
                 continue
             status_val = r.get("status")
+            if status_val is None and r.get("row_status") is not None:
+                status_val = r.get("row_status")
             nr = _normalize_raw_lot_record(r, ref_dt=ref_dt)
             _normalize_detail_damage_placeholders(nr)
             _apply_detail_odometer_field(nr)
+            nr.pop("row_status", None)
             if status_val is not None:
                 if isinstance(status_val, str) and status_val.strip().lower() in DETAIL_ROW_STATUSES:
                     nr["status"] = status_val.strip().lower()
@@ -1368,6 +1513,14 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
     raw_lw = raw.get("layout_warnings")
     layout_warnings: list[str] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
 
+    if "schema_version" in raw and raw["schema_version"] is not None:
+        sv = raw["schema_version"]
+        if isinstance(sv, bool) or sv != 1:
+            msg = f"Неподдерживаемая `schema_version` в --raw: {sv!r} (ожидалось 1)."
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
     status = raw.get("status")
     if status == "blocked":
         return EXIT_BLOCKED, raw.get("reason") or "Сайт заблокировал доступ / обнаружена капча."
@@ -1385,6 +1538,13 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
         raw["layout_warnings"] = layout_warnings
         return EXIT_LAYOUT, msg
 
+    obs_at = raw.get("observed_at")
+    if obs_at is not None and not _is_valid_iso_timestamp(obs_at):
+        msg = f"Некорректный формат `observed_at` в --raw: {obs_at!r} (ожидался ISO-8601 UTC)."
+        layout_warnings.append(msg)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg
+
     lots = raw.get("lots")
     if not isinstance(lots, list):
         msg = "Поле `lots` отсутствует или не является массивом."
@@ -1393,12 +1553,29 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
         return EXIT_LAYOUT, msg
 
     is_tsv = raw.get("source_mode") == "tsv"
+    counter_before = raw.get("counter_before")
+    if counter_before is not None and (isinstance(counter_before, bool) or not isinstance(counter_before, int) or counter_before < 0):
+        msg = f"Некорректное значение `counter_before` в --raw: {counter_before!r}."
+        layout_warnings.append(msg)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg
+
     counter_after = raw.get("counter_after")
-    if is_tsv and counter_after is None:
+    if counter_after is None:
+        if is_tsv:
+            return (
+                EXIT_INCOMPLETE,
+                "В TSV-выгрузке не указан заголовок `# all=<N>` (или `# counter_after=<N>`) со счётчиком All (N).",
+            )
         return (
             EXIT_INCOMPLETE,
-            "В TSV-выгрузке не указан заголовок `# all=<N>` (или `# counter_after=<N>`) со счётчиком All (N).",
+            "В JSON-выгрузке не указано поле `counter_after` со счётчиком All (N).",
         )
+    if isinstance(counter_after, bool) or not isinstance(counter_after, int) or counter_after < 0:
+        msg = f"Некорректное значение `counter_after` в --raw: {counter_after!r}."
+        layout_warnings.append(msg)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg
 
     if is_tsv:
         if "tsv_columns" in raw:
@@ -1518,6 +1695,18 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
             layout_warnings.append(f"У {missing_sale_doc}/{total_rows} строк не извлечён `sale_doc`.")
             raw["layout_warnings"] = layout_warnings
 
+        valid_lot_ids = [
+            str(l.get("lot_id") or "").strip()
+            for l in lots
+            if LOT_ID_RE.fullmatch(str(l.get("lot_id") or "").strip())
+        ]
+        dup_lot_ids = sorted(lid for lid, cnt in Counter(valid_lot_ids).items() if cnt > 1)
+        if dup_lot_ids:
+            msg = f"В --raw обнаружены дубликаты `lot_id`: {', '.join(dup_lot_ids)}."
+            layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
+
     if counter_after is not None:
         unique_ids = {
             str(l.get("lot_id")).strip()
@@ -1547,6 +1736,7 @@ def validate_raw_details(
     det: Any,
     *,
     raw_lot_ids: set[str] | None = None,
+    raw_vins_by_lot: dict[str, str] | None = None,
 ) -> tuple[int, str | None, list[str]]:
     # 1. Root type & top-level status
     if not isinstance(det, dict):
@@ -1555,6 +1745,14 @@ def validate_raw_details(
 
     raw_lw = det.get("layout_warnings")
     layout_warnings: list[str] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
+
+    if "schema_version" in det and det["schema_version"] is not None:
+        sv = det["schema_version"]
+        if isinstance(sv, bool) or sv != 1:
+            msg = f"Неподдерживаемая `schema_version` в --details: {sv!r} (ожидалось 1)."
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
 
     status = det.get("status")
     if status == "blocked":
@@ -1584,7 +1782,17 @@ def validate_raw_details(
 
     # 2. TSV header & column-alignment structure
     if det.get("source_mode") == "tsv":
-        tsv_cols = [str(c).strip() for c in (det.get("tsv_columns") or []) if str(c).strip()]
+        raw_tsv_cols = list(det.get("tsv_columns") or [])
+        if raw_tsv_cols and any(not str(c).strip() for c in raw_tsv_cols):
+            msg = (
+                "TSV-заголовок --details содержит пустые имена колонок "
+                "(проверьте двойные или висячие табуляции `\\t` в строке заголовка)."
+            )
+            layout_warnings.append(msg)
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
+        tsv_cols = [str(c).strip() for c in raw_tsv_cols if str(c).strip()]
         tsv_col_set = set(tsv_cols)
         unknown_cols = sorted(tsv_col_set - DETAIL_ALLOWED_COLUMNS)
 
@@ -1601,15 +1809,29 @@ def validate_raw_details(
             det["layout_warnings"] = layout_warnings
             return EXIT_LAYOUT, msg, layout_warnings
 
+        if "status" in tsv_col_set:
+            msg = (
+                "Колонка `status` в TSV --details не поддерживается: используйте `row_status` для статуса сбора "
+                "(ok|blocked|not_found|layout_error) и `vehicle_status` для состояния авто (Run and Drive / Stationary / ...)."
+            )
+            layout_warnings.append(msg)
+            other_unknown = [c for c in unknown_cols if c != "status"]
+            if other_unknown:
+                layout_warnings.append(
+                    f"TSV-заголовок --details содержит неизвестные колонки: {', '.join(other_unknown)}."
+                )
+            det["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg, layout_warnings
+
         if unknown_cols:
             msg = f"TSV-заголовок --details содержит неизвестные колонки: {', '.join(unknown_cols)}."
             layout_warnings.append(msg)
             det["layout_warnings"] = layout_warnings
             return EXIT_LAYOUT, msg, layout_warnings
 
-        if not (tsv_col_set & (DETAIL_PAYLOAD_COLUMNS | {"status"})):
+        if not (tsv_col_set & (DETAIL_PAYLOAD_COLUMNS | {"row_status"})):
             msg = (
-                "TSV-заголовок --details не содержит ни одной содержательной колонки или `status`; "
+                "TSV-заголовок --details не содержит ни одной содержательной колонки или `row_status`; "
                 "проверьте разделитель Tab (`\\t`) и названия колонок."
             )
             layout_warnings.append(msg)
@@ -1690,6 +1912,12 @@ def validate_raw_details(
                 f"Строка #{idx} ({lid or '?'}): некорректный формат `vin` `{vin_val}` "
                 "(возможно, сдвинуты колонки TSV)."
             )
+        elif vin_val and raw_vins_by_lot and lid in raw_vins_by_lot:
+            expected_vin = str(raw_vins_by_lot[lid] or "").strip().upper()
+            if expected_vin and vin_val != expected_vin:
+                row_errors.append(
+                    f"Строка #{idx} ({lid}): несовпадение `vin` между --details (`{vin_val}`) и --raw (`{expected_vin}`)."
+                )
 
         if st == "ok" and not _has_detail_payload(entry):
             row_errors.append(
@@ -1731,6 +1959,7 @@ def evaluate_lots(
     vpic_mode: str = "off",
     vpic_cache_path: Path | None = None,
     vpic_refresh: bool = False,
+    vpic_save_cache: bool | None = None,
     vpic_fetcher: Any = None,
 ) -> dict[str, Any]:
     details_map = details_map or {}
@@ -1741,6 +1970,11 @@ def evaluate_lots(
     vehicle_passports = registry_index.get("vehicle_passports") or {}
     rounding = str((common_rules.get("mileage") or {}).get("rounding", "nearest"))
     suspicious_odo = {s.lower() for s in (common_rules.get("mileage") or {}).get("suspicious_odometer_statuses", [])}
+    seller_rules = common_rules.get("seller") or {}
+    seller_missing_vals = {str(v).strip().lower() for v in seller_rules.get("missing_in_listing_values", ["---", "", "N/A", "null"])}
+    seller_likely_names = {str(v).strip().lower() for v in seller_rules.get("likely_insurance_names", ["No information"])}
+    seller_policy = str(search_cfg.get("seller") or "insurance_only").strip().lower()
+    search_line = str(search_cfg.get("line") or "")
 
     dedup_raw: dict[str, dict[str, Any]] = {}
     for item in raw.get("lots") or []:
@@ -1778,9 +2012,27 @@ def evaluate_lots(
             funnel["invalid_vin"] += 1
             continue
 
-        decoded = _apply_vehicle_passport_override(decoded, vehicle_passports.get(vin), model_rules)
+        decoded = _apply_vehicle_passport_override(
+            decoded,
+            vehicle_passports.get(vin),
+            model_rules,
+            line=search_line,
+        )
 
-        year = item.get("year") or decoded.get("year_from_vin")
+        item_year = item.get("year")
+        vin_year = decoded.get("year_from_vin")
+        vin_year_mismatch = False
+        if item_year is not None and vin_year is not None and int(item_year) != int(vin_year):
+            vin_year_mismatch = True
+            decoded["warnings"] = list(decoded.get("warnings") or [])
+            decoded["warnings"].append(
+                f"Конфликт года выпуска: в выдаче указан `{int(item_year)}`, но по VIN (10-й символ) "
+                f"модельный год `{int(vin_year)}` (использован год из VIN)."
+            )
+            year = int(vin_year)
+        else:
+            year = vin_year if vin_year is not None else item_year
+
         need_vpic, trigger_reason = vin_validator.needs_vpic_fallback(decoded)
         if need_vpic and vpic_mode != "off":
             vpic_candidates.append({
@@ -1802,17 +2054,19 @@ def evaluate_lots(
             "url": url,
             "hp": hp,
             "year": year,
+            "vin_year_mismatch": vin_year_mismatch,
             "decoded": decoded,
         })
 
     # Pass 2: batched NHTSA vPIC fallback (cache-first, zero calls for known high/medium rules)
+    do_save_vpic = (vpic_mode == "auto") if vpic_save_cache is None else bool(vpic_save_cache)
     vpic_out = vin_validator.resolve_batch_for_lots(
         vpic_candidates,
         model_rules,
         mode=vpic_mode,
         cache_path=vpic_cache_path,
         refresh=vpic_refresh,
-        save_cache=(vpic_mode == "auto"),
+        save_cache=do_save_vpic,
         fetcher=vpic_fetcher,
     )
     resolved_by_lot = vpic_out["resolved_by_lot"]
@@ -1828,6 +2082,7 @@ def evaluate_lots(
         url = entry["url"]
         hp = entry["hp"]
         year = entry["year"]
+        vin_year_mismatch = bool(entry.get("vin_year_mismatch"))
         decoded = resolved_by_lot.get(lot_id, entry["decoded"])
 
         detail_odo_mi = detail.get("odometer_mi") if detail else None
@@ -1891,12 +2146,28 @@ def evaluate_lots(
         doc_class = classify_sale_doc(sale_doc, common_rules)
 
         raw_seller = (item.get("seller") or "").strip()
+        raw_seller_low = raw_seller.lower()
         raw_approved = item.get("seller_approved")
+        cached_seller_str = str((cached or {}).get("seller") or "").strip()
+        cached_is_named_insurer = bool(
+            cached
+            and cached.get("seller_status") == "insurer"
+            and cached_seller_str
+            and cached_seller_str.lower() not in (seller_missing_vals | seller_likely_names)
+        )
+        raw_is_missing_or_no_info = (
+            raw_seller_low in seller_missing_vals
+            or raw_seller_low in seller_likely_names
+        )
         used_cache_for_seller = False
         if detail and detail.get("seller") is not None:
             eff_seller = detail.get("seller")
             eff_approved = detail.get("seller_approved")
-        elif raw_seller and raw_seller not in ("---", "N/A", "null") and raw_approved is not None:
+        elif cached_is_named_insurer and raw_is_missing_or_no_info:
+            eff_seller = cached.get("seller")
+            eff_approved = cached.get("seller_approved")
+            used_cache_for_seller = True
+        elif raw_seller and raw_seller_low not in seller_missing_vals and raw_approved is not None:
             eff_seller = raw_seller
             eff_approved = raw_approved
         elif cached and cached.get("seller_status") in ("insurer", "likely_insurance", "non_insurer"):
@@ -1911,7 +2182,7 @@ def evaluate_lots(
             cached_hits += 1
 
         seller_eval = evaluate_seller(eff_seller, eff_approved, doc_class, common_rules)
-        if seller_eval["decision"] == "exclude":
+        if seller_policy == "insurance_only" and seller_eval["decision"] == "exclude":
             funnel[seller_eval["exclude_reason"] or "seller_excluded"] += 1
             continue
 
@@ -1940,7 +2211,7 @@ def evaluate_lots(
 
         needs_reasons: list[str] = []
         if not is_rejected_lot and not is_final_lot:
-            if seller_eval["decision"] == "needs_detail":
+            if seller_policy == "insurance_only" and seller_eval["decision"] == "needs_detail":
                 needs_reasons.append("seller_missing_or_unverified")
             if not secondary_checked:
                 needs_reasons.append(
@@ -1994,6 +2265,8 @@ def evaluate_lots(
             flags.append("unknown_vin")
         if decoded["vin_power_mismatch"]:
             flags.append("vin_power_mismatch")
+        if vin_year_mismatch:
+            flags.append("vin_year_mismatch")
         if mileage_k == 0:
             flags.append("mileage_zero")
         if odometer_status and odometer_status.lower() in suspicious_odo:
@@ -2005,6 +2278,10 @@ def evaluate_lots(
         for wkw in common_rules.get("warn_damage_keywords", []):
             if wkw.lower() in combined_damage.lower() or (secondary_damage and wkw.lower() in secondary_damage.lower()):
                 flags.append(f"warn_damage:{wkw}")
+
+        detail_loc = ((detail or {}).get("location") or "").strip()
+        raw_loc = (item.get("location") or "").strip()
+        eff_location = detail_loc if detail_loc and detail_loc not in ("---", "—", "-", "N/A") else raw_loc
 
         passing.append({
             "lot_id": lot_id,
@@ -2018,7 +2295,7 @@ def evaluate_lots(
             "seller_status": seller_eval["seller_status"],
             "sale_doc": sale_doc,
             "export_ok": "yes" if export_ok_bool is True else ("no" if export_ok_bool is False else "unknown"),
-            "location": (item.get("location") or "").strip(),
+            "location": eff_location,
             "damage": combined_damage,
             "status": vehicle_status,
             "est_min_usd": "" if item.get("est_min_usd") is None else int(item["est_min_usd"]),
@@ -2066,6 +2343,7 @@ def evaluate_lots(
         "vpic_resolutions": vpic_out["vpic_resolutions"],
         "vpic_rule_suggestions": vpic_out["vpic_rule_suggestions"],
         "vpic_warnings": vpic_out["vpic_warnings"],
+        "_pending_vpic_cache": vpic_out.get("pending_cache"),
     }
 
 
@@ -2114,8 +2392,10 @@ def compute_snapshot_diff(
     }
 
 
-def _map_sale_status_to_auction_state(sale_status: str | None) -> str:
+def _map_sale_status_to_auction_state(sale_status: str | None) -> str | None:
     s = (sale_status or "").strip().lower()
+    if s == "upcoming":
+        return "upcoming"
     if s == "live":
         return "live"
     if s == "sold":
@@ -2124,7 +2404,7 @@ def _map_sale_status_to_auction_state(sale_status: str | None) -> str:
         return "pending_result"
     if s == "archived":
         return "disappeared"
-    return "upcoming"
+    return None
 
 
 def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, Any]) -> list[str]:
@@ -2150,6 +2430,10 @@ def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, A
     if "vin_power_mismatch" in flags:
         for w in meta.get("vin_warnings") or []:
             if "Конфликт VIN" in w:
+                questions.append(w)
+    if "vin_year_mismatch" in flags:
+        for w in meta.get("vin_warnings") or []:
+            if "Конфликт года выпуска" in w:
                 questions.append(w)
     if "doc_parts_only" in flags:
         questions.append(f"Документ `{lot['sale_doc']}` — `doc: parts_only`.")
@@ -2269,12 +2553,23 @@ def cmd_build(args: argparse.Namespace) -> int:
         for x in (raw.get("lots") or [])
         if isinstance(x, dict) and str(x.get("lot_id") or "").strip()
     }
+    raw_vins_by_lot = {
+        str(x.get("lot_id") or "").strip(): str(x.get("vin") or "").strip().upper()
+        for x in (raw.get("lots") or [])
+        if isinstance(x, dict)
+        and str(x.get("lot_id") or "").strip()
+        and str(x.get("vin") or "").strip()
+    }
 
     details_map: dict[str, dict[str, Any]] = {}
     details_not_found: list[str] = []
     if args.details:
         det_raw = load_raw_details_input(Path(args.details))
-        det_code, det_err, det_warnings = validate_raw_details(det_raw, raw_lot_ids=raw_lot_ids)
+        det_code, det_err, det_warnings = validate_raw_details(
+            det_raw,
+            raw_lot_ids=raw_lot_ids,
+            raw_vins_by_lot=raw_vins_by_lot,
+        )
         if det_code != EXIT_OK:
             status_label = {
                 EXIT_BLOCKED: "blocked",
@@ -2299,6 +2594,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     reg_idx = load_registry_index(repo_root)
     vpic_mode = getattr(args, "vpic_mode", "auto")
+    vpic_cache_path = repo_root / "state" / "vpic_cache.json"
     ev = evaluate_lots(
         raw,
         common_rules,
@@ -2308,11 +2604,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         details_map=details_map,
         details_not_found_ids=set(details_not_found),
         vpic_mode=vpic_mode,
-        vpic_cache_path=repo_root / "state" / "vpic_cache.json",
+        vpic_cache_path=vpic_cache_path,
         vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
+        vpic_save_cache=False,
     )
 
-    if args.details:
+    if not getattr(args, "allow_incomplete_details", False):
         covered_detail_ids = set(details_map.keys()) | set(details_not_found)
         missing_detail_ids = sorted({
             d["lot_id"]
@@ -2328,10 +2625,17 @@ def cmd_build(args: argparse.Namespace) -> int:
         if missing_detail_ids or incomplete_secondary_detail_ids:
             reason_parts: list[str] = []
             if missing_detail_ids:
-                reason_parts.append(
-                    "Файл --details не покрывает все лоты из plan.detail_urls "
-                    f"(пропущено {len(missing_detail_ids)}: {', '.join(missing_detail_ids)})."
-                )
+                if args.details:
+                    reason_parts.append(
+                        "Файл --details не покрывает все лоты из plan.detail_urls "
+                        f"(пропущено {len(missing_detail_ids)}: {', '.join(missing_detail_ids)})."
+                    )
+                else:
+                    reason_parts.append(
+                        "Не передан --details, но plan.detail_urls требует дообогащения лотов "
+                        f"(пропущено {len(missing_detail_ids)}: {', '.join(missing_detail_ids)}); "
+                        "передайте --details либо --allow-incomplete-details."
+                    )
             if incomplete_secondary_detail_ids:
                 reason_parts.append(
                     "В файле --details (status=ok) оставлена пустая ячейка secondary_damage для лотов, "
@@ -2339,7 +2643,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                     f"({len(incomplete_secondary_detail_ids)}: {', '.join(incomplete_secondary_detail_ids)}); "
                     "укажите None (если на странице '---' или 'None') либо фактическое значение со страницы."
                 )
-            out: dict[str, Any] = {
+            out = {
                 "status": "incomplete",
                 "exit_code": EXIT_INCOMPLETE,
                 "reason": " ".join(reason_parts),
@@ -2348,6 +2652,10 @@ def cmd_build(args: argparse.Namespace) -> int:
             }
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return EXIT_INCOMPLETE
+
+    # Persist deferred vPIC cache only AFTER fail-closed completeness check succeeds
+    if vpic_mode == "auto" and ev.get("_pending_vpic_cache") is not None:
+        vin_validator.save_vpic_cache(vpic_cache_path, ev["_pending_vpic_cache"])
 
     # Cache ONLY excluded detail-verified lots in state/excluded_lots.json (passing lots live in registry/lots/)
     cache_updated = False
@@ -2390,7 +2698,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     if not ts_str:
         obs = raw.get("observed_at")
         if obs:
-            dt = datetime.fromisoformat(obs.replace("Z", "+00:00")).astimezone(timezone.utc)
+            dt = datetime.fromisoformat(str(obs).strip().replace("Z", "+00:00"))
+            dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
         else:
             dt = datetime.now(timezone.utc)
         ts_str = dt.strftime("%Y-%m-%dT%H%MZ")
@@ -2530,8 +2839,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 year=int(item["year"]) if item.get("year") not in ("", None) else None,
                 trim=meta.get("canonical_trim") or "unknown",
                 engine=meta.get("canonical_engine"),
-                body=meta.get("body") or "SUV",
-                drive=meta.get("drive") or "AWD",
+                body=meta.get("body"),
+                drive=meta.get("drive"),
                 observed_at=observed_at,
                 source=prov_source,
                 actor="monitor",
@@ -2608,7 +2917,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 "first_seen_at": observed_at,
                 "last_seen_at": observed_at,
                 "first_snapshot": snap_rel,
-                "auction_state": incoming_state,
+                "auction_state": incoming_state or "upcoming",
                 "decision": "new",
                 "decision_reason": None,
                 "decision_at": None,
@@ -2893,12 +3202,53 @@ def cmd_audit(args: argparse.Namespace) -> int:
         common_rules: dict[str, Any] = {}
     else:
         common_rules = load_yaml_file(common_path)
+        doc_rules = common_rules.get("sale_documents") or {}
+        if not isinstance(doc_rules, dict):
+            errors.append("rules/common.yaml: sale_documents must be a mapping")
+        else:
+            for pat_group in ("parts_only_patterns", "clean_patterns", "salvage_patterns"):
+                pats = doc_rules.get(pat_group)
+                if pats is None:
+                    continue
+                if not isinstance(pats, list):
+                    errors.append(f"rules/common.yaml: sale_documents.{pat_group} must be a list")
+                    continue
+                for idx, pat in enumerate(pats):
+                    if not isinstance(pat, str) or not pat:
+                        errors.append(f"rules/common.yaml: sale_documents.{pat_group}[{idx}] must be a non-empty string")
+                        continue
+                    try:
+                        re.compile(pat)
+                    except re.error as exc:
+                        errors.append(
+                            f"rules/common.yaml: invalid regex in sale_documents.{pat_group}[{idx}] `{pat}`: {exc}"
+                        )
 
+    allowed_confidences = {"high", "medium", "low", "unknown"}
+    validated_model_paths: set[Path] = set()
     searches = reg.load_searches(repo_root)
     search_by_line: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for sid, scfg in sorted(searches.items()):
         if scfg.get("status") not in reg.SEARCH_STATUSES:
             errors.append(f"searches/{sid}.yaml: invalid status `{scfg.get('status')}`")
+        mc_cfg = scfg.get("mileage_confidence")
+        if not isinstance(mc_cfg, dict):
+            errors.append(f"searches/{sid}.yaml: missing or invalid `mileage_confidence` mapping")
+        else:
+            req_mc_keys = ("full", "zero", "m", "s")
+            miss_mc = [k for k in req_mc_keys if k not in mc_cfg]
+            if miss_mc:
+                errors.append(f"searches/{sid}.yaml: `mileage_confidence` missing keys {miss_mc}")
+            else:
+                try:
+                    mc_full = float(mc_cfg["full"])
+                    mc_zero = float(mc_cfg["zero"])
+                    float(mc_cfg["m"])
+                    mc_s = float(mc_cfg["s"])
+                    if mc_full >= mc_zero or mc_s <= 0:
+                        errors.append(f"searches/{sid}.yaml: invalid `mileage_confidence` bounds (full={mc_full}, zero={mc_zero}, s={mc_s})")
+                except (TypeError, ValueError):
+                    errors.append(f"searches/{sid}.yaml: non-numeric `mileage_confidence` parameter")
         try:
             mpath = resolve_model_rules_path(repo_root, str(scfg["model_rules"]))
             if not mpath.exists():
@@ -2906,10 +3256,92 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 continue
             mcfg = load_yaml_file(mpath)
             search_by_line[str(scfg["line"])] = (scfg, mcfg)
+            if mpath not in validated_model_paths:
+                validated_model_paths.add(mpath)
+                mrel = mpath.relative_to(repo_root).as_posix() if mpath.is_relative_to(repo_root) else str(mpath)
+                vpos = mcfg.get("vin_positions")
+                if not isinstance(vpos, list) or not vpos or any(
+                    isinstance(p, bool) or not isinstance(p, int) or not (1 <= p <= 17)
+                    for p in vpos
+                ):
+                    errors.append(f"{mrel}: `vin_positions` must be a non-empty list of integers in 1..17")
+                    vpos_len = None
+                else:
+                    vpos_len = len(vpos)
+                vmap = mcfg.get("vin_map")
+                if not isinstance(vmap, dict) or not vmap:
+                    errors.append(f"{mrel}: `vin_map` must be a non-empty mapping")
+                else:
+                    for code_k, entry in vmap.items():
+                        code_s = str(code_k)
+                        if vpos_len is not None and len(code_s) != vpos_len:
+                            errors.append(
+                                f"{mrel}: vin_map key `{code_s}` length ({len(code_s)}) != len(vin_positions) ({vpos_len})"
+                            )
+                        if not isinstance(entry, dict):
+                            errors.append(f"{mrel}: vin_map[`{code_s}`] must be a mapping")
+                            continue
+                        conf = entry.get("confidence")
+                        if str(conf) not in allowed_confidences:
+                            errors.append(
+                                f"{mrel}: vin_map[`{code_s}`].confidence `{conf}` not in {sorted(allowed_confidences)}"
+                            )
         except Exception as exc:
             errors.append(f"Failed loading searches/{sid}.yaml: {exc}")
 
+    # Validate state caches if present (`state/excluded_lots.json`, `state/vpic_cache.json`)
+    excl_cache_path = repo_root / "state" / "excluded_lots.json"
+    if excl_cache_path.exists():
+        try:
+            excl_data = json.loads(excl_cache_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"state/excluded_lots.json: invalid JSON: {exc}")
+        else:
+            if not isinstance(excl_data, dict):
+                errors.append("state/excluded_lots.json: root must be a JSON object")
+            else:
+                sv = excl_data.get("schema_version")
+                if isinstance(sv, bool) or sv != 1:
+                    errors.append(f"state/excluded_lots.json: expected schema_version=1, got {sv!r}")
+                lots_obj = excl_data.get("lots")
+                if not isinstance(lots_obj, dict):
+                    errors.append("state/excluded_lots.json: `lots` must be a JSON object")
+                else:
+                    for lid, entry in lots_obj.items():
+                        if not LOT_ID_RE.fullmatch(str(lid)):
+                            errors.append(f"state/excluded_lots.json: invalid lot_id key `{lid}`")
+                        if not isinstance(entry, dict):
+                            errors.append(f"state/excluded_lots.json: entry `{lid}` must be an object")
+                            continue
+                        vin_val = entry.get("vin")
+                        if vin_val is not None and not VIN_RE.fullmatch(str(vin_val).strip().upper()):
+                            errors.append(f"state/excluded_lots.json: invalid VIN `{vin_val}` on lot `{lid}`")
+
+    vpic_cache_path = repo_root / "state" / "vpic_cache.json"
+    if vpic_cache_path.exists():
+        try:
+            vpic_data = json.loads(vpic_cache_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"state/vpic_cache.json: invalid JSON: {exc}")
+        else:
+            if not isinstance(vpic_data, dict):
+                errors.append("state/vpic_cache.json: root must be a JSON object")
+            else:
+                sv = vpic_data.get("schema_version")
+                if isinstance(sv, bool) or sv != 1:
+                    errors.append(f"state/vpic_cache.json: expected schema_version=1, got {sv!r}")
+                entries_obj = vpic_data.get("entries")
+                if not isinstance(entries_obj, dict):
+                    errors.append("state/vpic_cache.json: `entries` must be a JSON object")
+                else:
+                    for key_k, entry in entries_obj.items():
+                        if not isinstance(entry, dict) or not isinstance(entry.get("raw"), dict):
+                            errors.append(f"state/vpic_cache.json: entry `{key_k}` must contain a `raw` object")
+
     # Validate historical snapshots structurally (never fail when current search criteria change!)
+    expected_csv_cols = list(common_rules.get("csv_columns") or LEGACY_CSV_COLUMNS)
+    allowed_csv_col_set = set(expected_csv_cols) | set(LEGACY_CSV_COLUMNS)
+    core_csv_cols = {"lot_id", "vin", "mileage_k", "mileage_conf"}
     snap_root = repo_root / "snapshots"
     crlf_files: list[str] = []
     unverified_count = 0
@@ -2919,7 +3351,20 @@ def cmd_audit(args: argparse.Namespace) -> int:
             line = csv_path.parent.name
             if b"\r\n" in csv_path.read_bytes():
                 crlf_files.append(csv_path.relative_to(repo_root).as_posix())
-            rows = load_snapshot_csv(csv_path)
+            with csv_path.open("r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                fieldnames = list(reader.fieldnames or [])
+                rows = list(reader)
+            if not fieldnames:
+                errors.append(f"{csv_path.relative_to(repo_root)}: empty CSV header")
+                continue
+            if fieldnames != expected_csv_cols and fieldnames != LEGACY_CSV_COLUMNS:
+                unknown_hdr = sorted(set(fieldnames) - allowed_csv_col_set)
+                missing_core = sorted(core_csv_cols - set(fieldnames))
+                if unknown_hdr:
+                    errors.append(f"{csv_path.relative_to(repo_root)}: unexpected CSV columns {unknown_hdr}")
+                if missing_core:
+                    errors.append(f"{csv_path.relative_to(repo_root)}: CSV header missing core columns {missing_core}")
             lot_ids = [r.get("lot_id", "") for r in rows]
             if lot_ids != sorted(lot_ids):
                 errors.append(f"{csv_path.relative_to(repo_root)}: rows not sorted by lot_id")
@@ -2927,6 +3372,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 warnings.append(f"{csv_path.relative_to(repo_root)}: archived snapshot line `{line}` has no search config")
                 continue
             scfg, _mcfg = search_by_line[line]
+            has_valid_mc = (
+                isinstance(scfg.get("mileage_confidence"), dict)
+                and all(k in scfg["mileage_confidence"] for k in ("full", "zero", "m", "s"))
+            )
             for idx, r in enumerate(rows, start=2):
                 lid = r.get("lot_id", "")
                 vin = (r.get("vin") or "").strip().upper()
@@ -2939,7 +3388,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     mc = int(r["mileage_conf"])
                     if not (0 <= mc <= 100) or mk < 0:
                         errors.append(f"{csv_path.name}:{idx} ({lid}): out-of-range mileage fields")
-                    else:
+                    elif has_valid_mc:
                         exp = compute_mileage_conf(mk, scfg["mileage_confidence"])
                         if mc != exp:
                             criteria_drift_rows += 1
@@ -3000,6 +3449,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_build.add_argument("--update-cache", action="store_true", help="Persist excluded detail-verified lots to state/excluded_lots.json")
     sp_build.add_argument("--vpic-mode", choices=vin_validator.VPIC_MODES, default="auto", help="NHTSA vPIC fallback mode (default: auto)")
     sp_build.add_argument("--refresh-vpic", action="store_true", help="Ignore VDS cache and re-query NHTSA vPIC")
+    sp_build.add_argument(
+        "--allow-incomplete-details",
+        action="store_true",
+        help="Opt-in override: allow building snapshot even when plan.detail_urls is not fully covered by --details",
+    )
     sp_build.add_argument("--allow-suspended", action="store_true")
     sp_build.add_argument("--out", help="Output path for build_report.json")
     sp_build.set_defaults(func=cmd_build)
@@ -3009,7 +3463,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_pub.add_argument("--dry-run", action="store_true", help="Preview registry actions without modifying files or git")
     sp_pub.add_argument("--no-git", action="store_true", help="Write registry/ and BOARD.md without running git commands")
     sp_pub.add_argument("--no-push", action="store_true", help="Commit to main locally without pushing")
-    sp_pub.add_argument("--thumbs-mode", choices=("auto", "off"), default="auto", help="Thumbnail resolution via VinScan.ge (default: auto)")
+    sp_pub.add_argument(
+        "--thumbs-mode",
+        choices=("auto", "off"),
+        default="auto",
+        help="Thumbnail resolution via tools/thumbs.py (VinScan.ge / Bid Rider / local WebP fallback; default: auto)",
+    )
     sp_pub.add_argument("--thumbs-fallback-dir", default=None, help="Optional dir with fallback <lot_id>.(jpg|png|webp) images")
     sp_pub.add_argument("--allow-suspended", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)

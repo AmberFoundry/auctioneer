@@ -125,12 +125,26 @@ def save_vpic_cache(cache_path: Path, cache: dict[str, Any]) -> None:
     )
 
 
+def _is_cacheable_vpic_raw(raw: dict[str, Any]) -> bool:
+    """Return False for fatal/incomplete NHTSA vPIC responses that must not be cached for 90 days."""
+    if not isinstance(raw, dict):
+        return False
+    err_str = str(raw.get("ErrorCode") or "").strip()
+    err_codes = [c.strip() for c in err_str.split(",") if c.strip()]
+    raw_model = str(raw.get("Model") or "").strip()
+    if not err_codes or "0" not in err_codes or any(c in FATAL_VPIC_ERROR_CODES for c in err_codes) or not raw_model:
+        return False
+    return True
+
+
 def _is_entry_fresh(
     entry: dict[str, Any],
     ttl_days: int = DEFAULT_CACHE_TTL_DAYS,
     now: datetime | None = None,
 ) -> bool:
     if not isinstance(entry, dict) or not isinstance(entry.get("raw"), dict):
+        return False
+    if not _is_cacheable_vpic_raw(entry["raw"]):
         return False
     fetched_at = entry.get("fetched_at")
     if not fetched_at:
@@ -472,6 +486,9 @@ def needs_vpic_fallback(decoded: dict[str, Any]) -> tuple[bool, str | None]:
     """Decide whether a locally decoded VIN should be verified via NHTSA vPIC."""
     if not decoded.get("valid"):
         return False, None
+    # Confirmed SSOT vehicle passports must not be downgraded or re-queried via vPIC
+    if decoded.get("decode_source") == "vehicle_passport":
+        return False, None
     # Intentionally ambiguous VINs (e.g. Tiguan MY2021 pos4=2/3) must NOT call vPIC
     if decoded.get("has_possible_trims"):
         return False, None
@@ -523,6 +540,7 @@ def resolve_batch_for_lots(
             "vpic_warnings": [],
             "cache_hits": 0,
             "fetched_count": 0,
+            "pending_cache": None,
         }
 
     cache = load_vpic_cache(cache_path)
@@ -550,6 +568,7 @@ def resolve_batch_for_lots(
 
     vpic_warnings: list[str] = []
     fetched_count = 0
+    cache_dirty = False
     if missing_keys and mode == "auto":
         fetch_fn = fetcher or fetch_vpic_batch
         query_pairs = [key_to_sample[k] for k in missing_keys]
@@ -558,10 +577,13 @@ def resolve_batch_for_lots(
             for key, raw_row in zip(missing_keys, fetched_rows):
                 compact = _compact_raw_row(raw_row)
                 raw_by_key[key] = compact
-                entries[key] = {"fetched_at": now_iso, "raw": compact}
                 fetched_count += 1
-            if save_cache and cache_path is not None and fetched_count > 0:
+                if _is_cacheable_vpic_raw(compact):
+                    entries[key] = {"fetched_at": now_iso, "raw": compact}
+                    cache_dirty = True
+            if save_cache and cache_path is not None and cache_dirty:
                 save_vpic_cache(cache_path, cache)
+                cache_dirty = False
         except Exception as exc:
             vpic_warnings.append(f"vpic_unavailable: {exc}")
 
@@ -579,6 +601,11 @@ def resolve_batch_for_lots(
         orig = dict(cand["decoded"])
         orig["warnings"] = list(orig.get("warnings") or [])
         key = vds_cache_key(vin, year)
+        keep_strong_rule = (
+            trigger == "vin_power_mismatch"
+            and orig.get("confidence") in ("high", "medium")
+            and not orig.get("unknown_vin")
+        )
 
         raw_row = raw_by_key.get(key)
         if raw_row is None:
@@ -611,91 +638,137 @@ def resolve_batch_for_lots(
         if norm["status"] == "resolved" and norm.get("trim"):
             eff_trim = norm["trim"]
             eff_engine = norm.get("engine") or orig.get("engine")
-            eff_body = norm.get("body") or orig.get("body") or "SUV"
+            eff_body = norm.get("body") or orig.get("body")
             eff_drive = norm.get("drive") or orig.get("drive")
 
-            # Re-evaluate power mismatch with validated engine
-            power_map = {int(k): str(v) for k, v in (model_rules.get("power_hp_to_engine") or {}).items()}
-            hp_eng = power_map.get(int(hp)) if hp is not None else None
-            new_power_mismatch = bool(hp_eng and eff_engine and hp_eng != eff_engine)
+            if keep_strong_rule:
+                updated = dict(orig)
+                merged_warnings = list(orig["warnings"])
+                for w in norm["warnings"]:
+                    if w not in merged_warnings:
+                        merged_warnings.append(w)
 
-            # Remove stale missing/low-confidence warnings when vPIC cleanly resolved the code
-            kept_warnings = [
-                w
-                for w in orig["warnings"]
-                if "отсутствует в таблице правил" not in w
-                and "низкую/неизвестную уверенность" not in w
-                and (new_power_mismatch or "Конфликт VIN и мощности выдачи" not in w)
-            ]
-            kept_warnings.extend(norm["warnings"])
+                if norm["trim"] == orig.get("trim") and norm.get("engine") == orig.get("engine"):
+                    # vPIC confirmed the strong local rule; preserve rules provenance & clear mismatch flag
+                    # while keeping the listing HP conflict warning in warnings.
+                    updated.update({
+                        "body": orig.get("body") or norm.get("body"),
+                        "drive": orig.get("drive") or norm.get("drive"),
+                        "decode_source": orig.get("decode_source") or "rules",
+                        "confidence": orig.get("confidence"),
+                        "vin_power_mismatch": False,
+                        "warnings": merged_warnings,
+                    })
+                else:
+                    # vPIC disagreed with a strong local rule: keep strong local rule & flag explicit divergence.
+                    div_warn = (
+                        f"Расхождение rules vs vPIC: локальное правило (`{orig.get('confidence')}`) указывает "
+                        f"`{orig.get('trim')}` / `{orig.get('engine')}`, тогда как NHTSA vPIC указывает "
+                        f"`{norm.get('trim')}` / `{norm.get('engine')}` — сохранено локальное правило."
+                    )
+                    if div_warn not in merged_warnings:
+                        merged_warnings.append(div_warn)
+                    updated.update({
+                        "decode_source": orig.get("decode_source") or "rules",
+                        "confidence": orig.get("confidence"),
+                        "warnings": merged_warnings,
+                    })
 
-            updated = dict(orig)
-            updated.update({
-                "trim": eff_trim,
-                "engine": eff_engine,
-                "body": eff_body,
-                "drive": eff_drive,
-                "formatted_trim": trim_fmt.format(trim=eff_trim, engine=eff_engine or "").strip(),
-                "confidence": "vpic",
-                "decode_source": "vpic_fallback",
-                "unknown_vin": False,
-                "vin_power_mismatch": new_power_mismatch,
-                "warnings": kept_warnings,
-            })
-            resolved_by_lot[lid] = updated
-            res_entry["resolved_fields"] = {
-                "trim": eff_trim,
-                "engine": eff_engine,
-                "body": eff_body,
-                "drive": eff_drive,
-            }
+                resolved_by_lot[lid] = updated
+                res_entry["resolved_fields"] = {
+                    "trim": eff_trim,
+                    "engine": eff_engine,
+                    "body": eff_body,
+                    "drive": eff_drive,
+                }
+            else:
+                # Re-evaluate power mismatch with validated engine
+                power_map = {int(k): str(v) for k, v in (model_rules.get("power_hp_to_engine") or {}).items()}
+                hp_eng = power_map.get(int(hp)) if hp is not None else None
+                new_power_mismatch = bool(hp_eng and eff_engine and hp_eng != eff_engine)
 
-            # Build rule suggestion for owner when local rule was missing, low-conf, or missing this year
-            if trigger in ("missing_in_vin_map", "low_confidence_rule", "year_out_of_rule_years"):
-                code = str(orig.get("code") or "")
-                skey = (code, eff_trim, eff_engine, eff_body, eff_drive)
-                sug = suggestions_map.get(skey)
-                if sug is None:
-                    sug = {
-                        "code": code,
-                        "trim": eff_trim,
-                        "engine": eff_engine,
-                        "body": eff_body,
-                        "drive": eff_drive,
-                        "years": [],
-                        "vds_keys": [],
-                        "sample_vins": [],
-                        "reason": trigger,
-                    }
-                    suggestions_map[skey] = sug
-                if year is not None and int(year) not in sug["years"]:
-                    sug["years"].append(int(year))
-                    sug["years"].sort()
-                if key not in sug["vds_keys"]:
-                    sug["vds_keys"].append(key)
-                if vin not in sug["sample_vins"] and len(sug["sample_vins"]) < 3:
-                    sug["sample_vins"].append(vin)
+                # Remove stale missing/low-confidence warnings when vPIC cleanly resolved the code
+                kept_warnings = [
+                    w
+                    for w in orig["warnings"]
+                    if "отсутствует в таблице правил" not in w
+                    and "низкую/неизвестную уверенность" not in w
+                    and (new_power_mismatch or "Конфликт VIN и мощности выдачи" not in w)
+                ]
+                kept_warnings.extend(norm["warnings"])
+
+                updated = dict(orig)
+                updated.update({
+                    "trim": eff_trim,
+                    "engine": eff_engine,
+                    "body": eff_body,
+                    "drive": eff_drive,
+                    "formatted_trim": trim_fmt.format(trim=eff_trim, engine=eff_engine or "").strip(),
+                    "confidence": "vpic",
+                    "decode_source": "vpic_fallback",
+                    "unknown_vin": False,
+                    "vin_power_mismatch": new_power_mismatch,
+                    "warnings": kept_warnings,
+                })
+                resolved_by_lot[lid] = updated
+                res_entry["resolved_fields"] = {
+                    "trim": eff_trim,
+                    "engine": eff_engine,
+                    "body": eff_body,
+                    "drive": eff_drive,
+                }
+
+                # Build rule suggestion for owner when local rule was missing, low-conf, or missing this year
+                if trigger in ("missing_in_vin_map", "low_confidence_rule", "year_out_of_rule_years"):
+                    code = str(orig.get("code") or "")
+                    skey = (code, eff_trim, eff_engine, eff_body, eff_drive)
+                    sug = suggestions_map.get(skey)
+                    if sug is None:
+                        sug = {
+                            "code": code,
+                            "trim": eff_trim,
+                            "engine": eff_engine,
+                            "body": eff_body,
+                            "drive": eff_drive,
+                            "years": [],
+                            "vds_keys": [],
+                            "sample_vins": [],
+                            "reason": trigger,
+                        }
+                        suggestions_map[skey] = sug
+                    if year is not None and int(year) not in sug["years"]:
+                        sug["years"].append(int(year))
+                        sug["years"].sort()
+                    if key not in sug["vds_keys"]:
+                        sug["vds_keys"].append(key)
+                    if vin not in sug["sample_vins"] and len(sug["sample_vins"]) < 3:
+                        sug["sample_vins"].append(vin)
 
         else:
             # Did NOT resolve cleanly (ambiguous / unmapped / mismatch / error)
             updated = dict(orig)
             updated["warnings"] = list(orig["warnings"]) + list(norm["warnings"])
-            # Apply reliable body/drive/engine on clean Make/Model match even if trim is ambiguous/unmapped
-            if norm["status"] in ("ambiguous", "unmapped"):
-                if norm.get("body") and (not updated.get("body") or updated.get("body") == "SUV"):
-                    updated["body"] = norm["body"]
-                if norm.get("drive") and not updated.get("drive"):
-                    updated["drive"] = norm["drive"]
-                if norm.get("engine") and not updated.get("engine"):
-                    updated["engine"] = norm["engine"]
-                # If a year was outside local rule's `years` and vPIC returned unmapped/ambiguous
-                # (e.g. MY2021 Audi Q5 `EA` = Canadian Progressiv), downgrade to unknown instead of mislabeling!
-                if trigger == "year_out_of_rule_years":
-                    updated["trim"] = "unknown"
-                    updated["formatted_trim"] = "unknown"
-                    updated["unknown_vin"] = True
-                    updated["confidence"] = "unknown"
-            updated["decode_source"] = f"vpic_{norm['status']}"
+            if keep_strong_rule:
+                # Preserve strong local rule provenance (`rules` + `high`/`medium`); do not degrade to `vpic_*`!
+                updated["decode_source"] = orig.get("decode_source") or "rules"
+                updated["confidence"] = orig.get("confidence")
+            else:
+                # Apply reliable body/drive/engine on clean Make/Model match even if trim is ambiguous/unmapped
+                if norm["status"] in ("ambiguous", "unmapped"):
+                    if norm.get("body") and (not updated.get("body") or updated.get("body") == "SUV"):
+                        updated["body"] = norm["body"]
+                    if norm.get("drive") and not updated.get("drive"):
+                        updated["drive"] = norm["drive"]
+                    if norm.get("engine") and not updated.get("engine"):
+                        updated["engine"] = norm["engine"]
+                    # If a year was outside local rule's `years` and vPIC returned unmapped/ambiguous
+                    # (e.g. MY2021 Audi Q5 `EA` = Canadian Progressiv), downgrade to unknown instead of mislabeling!
+                    if trigger == "year_out_of_rule_years":
+                        updated["trim"] = "unknown"
+                        updated["formatted_trim"] = "unknown"
+                        updated["unknown_vin"] = True
+                        updated["confidence"] = "unknown"
+                updated["decode_source"] = f"vpic_{norm['status']}"
             resolved_by_lot[lid] = updated
 
         vpic_resolutions.append(res_entry)
@@ -707,6 +780,7 @@ def resolve_batch_for_lots(
         "vpic_warnings": vpic_warnings,
         "cache_hits": cache_hits,
         "fetched_count": fetched_count,
+        "pending_cache": cache if cache_dirty else None,
     }
 
 
@@ -762,7 +836,7 @@ def _cmd_decode(args: argparse.Namespace) -> int:
     elif args.vpic_mode == "auto":
         rows = fetch_vpic_batch([(vin, year)])
         raw = rows[0]
-        if not args.no_cache_write:
+        if not args.no_cache_write and _is_cacheable_vpic_raw(raw):
             cache.setdefault("entries", {})[key] = {"fetched_at": utc_now_iso(), "raw": raw}
             save_vpic_cache(cache_path, cache)
 
@@ -814,26 +888,33 @@ def _cmd_check_rules(args: argparse.Namespace) -> int:
                     })
 
     # Fetch missing VDS keys in batch
+    raw_by_key: dict[str, dict[str, Any]] = {}
     missing: dict[str, tuple[str, int]] = {}
     for chk in checks:
         k = chk["vds_key"]
-        if args.refresh or k not in entries or not _is_entry_fresh(entries[k], now=now_dt):
+        if not args.refresh and k in entries and _is_entry_fresh(entries[k], now=now_dt):
+            raw_by_key[k] = entries[k]["raw"]
+        else:
             missing.setdefault(k, (chk["vin"], chk["year"]))
 
     fetched = 0
+    cache_dirty = False
     if missing and args.vpic_mode == "auto":
         ordered_keys = sorted(missing.keys())
         rows = fetch_vpic_batch([missing[k] for k in ordered_keys])
         for k, row in zip(ordered_keys, rows):
-            entries[k] = {"fetched_at": now_iso, "raw": row}
+            raw_by_key[k] = row
             fetched += 1
-        if not args.no_cache_write and fetched > 0:
+            if _is_cacheable_vpic_raw(row):
+                entries[k] = {"fetched_at": now_iso, "raw": row}
+                cache_dirty = True
+        if not args.no_cache_write and cache_dirty:
             save_vpic_cache(cache_path, cache)
 
     report_rows: list[dict[str, Any]] = []
     discrepancies = 0
     for chk in checks:
-        raw = (entries.get(chk["vds_key"]) or {}).get("raw")
+        raw = raw_by_key.get(chk["vds_key"])
         if raw is None:
             report_rows.append({"search": chk["search"], "code": chk["code"], "year": chk["year"], "status": "no_cache"})
             continue

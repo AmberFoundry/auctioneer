@@ -635,8 +635,8 @@ def create_vehicle(
         raise ValueError(f"Invalid vehicle actor: {actor!r}")
 
     eff_trim = str(trim).strip() if trim not in (None, "") else "unknown"
-    eff_body = str(body).strip() if body not in (None, "") else "SUV"
-    eff_drive = str(drive).strip() if drive not in (None, "") else "AWD"
+    eff_body = str(body).strip() if body not in (None, "") else None
+    eff_drive = str(drive).strip() if drive not in (None, "") else None
     eff_engine = str(engine).strip() if engine not in (None, "") else None
 
     prov: dict[str, dict[str, Any]] = {}

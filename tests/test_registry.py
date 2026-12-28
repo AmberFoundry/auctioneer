@@ -555,6 +555,29 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(reg.decode_source_to_provenance("rules", "low"), "vin_rules_low")
         self.assertEqual(reg.decode_source_to_provenance("rules", "unknown"), "vin_rules_low")
 
+    def test_create_vehicle_does_not_fabricate_body_or_drive_for_unknown_vin(self) -> None:
+        v = reg.create_vehicle(
+            vin="WA1ZZAFY5R2099901",
+            line="audi-q5-2021-2024",
+            make="Audi",
+            model="Q5",
+            year=2024,
+            trim="unknown",
+            engine=None,
+            body=None,
+            drive=None,
+            observed_at="2026-12-28T14:00:00Z",
+            source="vin_rules_low",
+            actor="monitor",
+            lot_id="1-99000001",
+        )
+        self.assertIsNone(v["vehicle"]["body"])
+        self.assertIsNone(v["vehicle"]["drive"])
+        self.assertNotIn("body", v["provenance"])
+        self.assertNotIn("drive", v["provenance"])
+        reg.save_vehicle_card(self.tmp, v, [])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

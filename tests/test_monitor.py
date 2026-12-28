@@ -560,7 +560,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         det_tsv = self.tmp / "details.tsv"
         det_tsv.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
             "1-81111111\tWA1GAAFY5R2000555\tInsurance Company\tyes\tSalvage (OH)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
             encoding="utf-8",
         )
@@ -644,7 +644,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_tsv = self.tmp / "det_noinfo.tsv"
         det_tsv.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
             "1-82222222\tWA1GAAFY5R2000777\tNo information\tyes\tSalvage (OH)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
             encoding="utf-8",
         )
@@ -964,7 +964,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         # Fail-closed check: empty secondary_damage for 1-83000003 (status=ok) MUST return EXIT_INCOMPLETE (2) without writing snapshot/cache!
         det_empty_sec = self.tmp / "det_loss_empty_sec.tsv"
         det_empty_sec.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
             "1-83000001\tWA1GAAFY5R2000801\tGeico\tyes\tSalvage (OH)\tyes\t---\tFront end\t---\tRun and Drive\tIntact\tPresent\n"
             "1-83000002\tWA1GAAFY5R2000802\tGeico\tyes\tSalvage (OH)\tyes\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
             "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\t\tRun and Drive\tIntact\tPresent\n"
@@ -989,7 +989,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         # Happy path: 1-83000003 has explicit secondary_damage=None while keeping loss_type="" and raw "Collision | Rear"
         det_tsv = self.tmp / "det_loss.tsv"
         det_tsv.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
             "1-83000001\tWA1GAAFY5R2000801\tGeico\tyes\tSalvage (OH)\tyes\t---\tFront end\t---\tRun and Drive\tIntact\tPresent\n"
             "1-83000002\tWA1GAAFY5R2000802\tGeico\tyes\tSalvage (OH)\tyes\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
             "1-83000003\tWA1GAAFY5R2000803\tGeico\tyes\tSalvage (OH)\tyes\t\tRear\tNone\tRun and Drive\tIntact\tPresent\n"
@@ -1053,7 +1053,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(
             monitor.main([
                 "--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024",
-                "--raw", str(raw_yrs), "--out", str(build_out),
+                "--raw", str(raw_yrs), "--allow-incomplete-details", "--out", str(build_out),
             ]),
             0,
         )
@@ -1101,11 +1101,11 @@ class TestEndToEndPipeline(unittest.TestCase):
             monitor.EXIT_LAYOUT,
         )
 
-        # 2) Detail `not_found` (404 in TSV) succeeds, excludes lot from snapshot, and records `details_not_found`
+        # 2) Detail `not_found` (404 in TSV via row_status) succeeds, excludes lot from snapshot, and records `details_not_found`
         det_404 = self.tmp / "det_404.tsv"
         det_404.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
-            "1-85000001\tWA1CAAFY1R2000501\t\t\t\t\t\t\t\tnot_found\t\t\n",
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tloss_type\tprimary_damage\tsecondary_damage\trow_status\tvehicle_status\tairbags\tkeys\n"
+            "1-85000001\tWA1CAAFY1R2000501\t\t\t\t\t\t\t\tnot_found\t\t\t\n",
             encoding="utf-8",
         )
         rep_404 = self.tmp / "build_404.json"
@@ -1643,12 +1643,12 @@ class TestEndToEndPipeline(unittest.TestCase):
         rc, out = run_build(det_dup_col)
         self.assertEqual(rc, monitor.EXIT_LAYOUT)
 
-        # 8) status=ok with all payload fields empty -> EXIT_LAYOUT (4), while status=not_found with empty fields -> EXIT_OK (0)
+        # 8) row_status=ok with all payload fields empty -> EXIT_LAYOUT (4), while row_status=not_found with empty fields -> EXIT_OK (0)
         det_empty_ok = self.tmp / "det_empty_ok.tsv"
         det_empty_ok.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
-            "1-91000001\tWA1CAAFY5R2001001\t\t\t\t\tok\n"
-            "1-91000002\tWA1CAAFY7R2001002\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\trow_status\tvehicle_status\n"
+            "1-91000001\tWA1CAAFY5R2001001\t\t\t\t\tok\t\n"
+            "1-91000002\tWA1CAAFY7R2001002\tGeico\tyes\tSalvage (OH)\tNone\tok\tRun and Drive\n",
             encoding="utf-8",
         )
         rc, out = run_build(det_empty_ok)
@@ -1656,7 +1656,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_empty_ok_blank_st = self.tmp / "det_empty_ok_blank_st.tsv"
         det_empty_ok_blank_st.write_text(
-            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tsecondary_damage\trow_status\n"
             "1-91000001\tWA1CAAFY5R2001001\t\t\t\n",
             encoding="utf-8",
         )
@@ -1697,7 +1697,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         #     -> EXIT_INCOMPLETE (2) with missing_detail_ids, NO snapshot and NO state/excluded_lots.json written!
         det_partial = self.tmp / "det_partial.tsv"
         det_partial.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tvehicle_status\n"
             "1-91000001\tWA1CAAFY5R2001001\tLone Star Motors\tno\tSalvage (OH)\tyes\tNone\tRun and Drive\n",
             encoding="utf-8",
         )
@@ -1709,12 +1709,12 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertFalse(excl_path.exists())
 
         # 12) Valid edge cases -> EXIT_OK (0):
-        # 12a) status=not_found covers missing lot with empty payload fields -> EXIT_OK (0) and excludes 404 lot
+        # 12a) row_status=not_found covers missing lot with empty payload fields -> EXIT_OK (0) and excludes 404 lot
         det_mix_404 = self.tmp / "det_mix_404.tsv"
         det_mix_404.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\tstatus\n"
-            "1-91000001\tWA1CAAFY5R2001001\tGeico\tyes\tSalvage (OH)\tyes\tNone\tRun and Drive\n"
-            "1-91000002\tWA1CAAFY7R2001002\t\t\t\t\t\tnot_found\n",
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tsecondary_damage\trow_status\tvehicle_status\n"
+            "1-91000001\tWA1CAAFY5R2001001\tGeico\tyes\tSalvage (OH)\tyes\tNone\tok\tRun and Drive\n"
+            "1-91000002\tWA1CAAFY7R2001002\t\t\t\t\t\tnot_found\t\n",
             encoding="utf-8",
         )
         rc, out = run_build(det_mix_404)
@@ -1789,10 +1789,10 @@ class TestEndToEndPipeline(unittest.TestCase):
                 rc = monitor.main(argv)
             return rc, json.loads(buf.getvalue())
 
-        # 1) Case-insensitive control statuses in details TSV/JSON and raw TSV/JSON
+        # 1) Case-insensitive control statuses in details TSV (`row_status`)/JSON (`status`) and raw TSV/JSON
         det_nf_upper = self.tmp / "det_nf_upper.tsv"
         det_nf_upper.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\trow_status\n"
             "1-92000001\tWA1CAAFY5R2002001\t\t\t\t\tNOT_FOUND\n",
             encoding="utf-8",
         )
@@ -1809,7 +1809,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_blk_row_upper = self.tmp / "det_blk_row_upper.tsv"
         det_blk_row_upper.write_text(
-            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tsecondary_damage\trow_status\n"
             "1-92000001\tWA1CAAFY5R2002001\t\t\tBLOCKED\n",
             encoding="utf-8",
         )
@@ -1825,7 +1825,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_le_mixed = self.tmp / "det_le_mixed.tsv"
         det_le_mixed.write_text(
-            "lot_id\tvin\tseller\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tsecondary_damage\trow_status\n"
             "1-92000001\tWA1CAAFY5R2002001\t\t\tLayout_Error\n",
             encoding="utf-8",
         )
@@ -1869,26 +1869,28 @@ class TestEndToEndPipeline(unittest.TestCase):
             self.assertEqual(out["status"], "blocked", subcmd)
             self.assertEqual(out["reason"], "Cloudflare", subcmd)
 
-        # 2) Simultaneous `status` and `vehicle_status` columns in details.tsv
-        det_both_empty_vs = self.tmp / "det_both_empty_vs.tsv"
-        det_both_empty_vs.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\tstatus\n"
-            "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\t\tRun and Drive\n",
+        # 2) Explicit separation of `row_status` and `vehicle_status` in details.tsv (deprecated `status` rejected)
+        det_row_and_vs = self.tmp / "det_row_and_vs.tsv"
+        det_row_and_vs.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\trow_status\tvehicle_status\n"
+            "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\tok\tRun and Drive\n",
             encoding="utf-8",
         )
-        rc, out = run_cli("build", raw_tsv, det_both_empty_vs)
+        rc, out = run_cli("build", raw_tsv, det_row_and_vs)
         self.assertEqual(rc, monitor.EXIT_OK)
         self.assertEqual(out["passing"][0]["status"], "Run and Drive")
 
-        det_both_filled_vs = self.tmp / "det_both_filled_vs.tsv"
-        det_both_filled_vs.write_text(
+        det_legacy_status_col = self.tmp / "det_legacy_status_col.tsv"
+        det_legacy_status_col.write_text(
             "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\tstatus\n"
             "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\tEnhanced Vehicles\tRun and Drive\n",
             encoding="utf-8",
         )
-        rc, out = run_cli("build", raw_tsv, det_both_filled_vs)
+        rc, out = run_cli("build", raw_tsv, det_legacy_status_col)
         self.assertEqual(rc, monitor.EXIT_LAYOUT)
         self.assertEqual(out["status"], "layout_error")
+        self.assertIn("row_status", out["reason"])
+        self.assertIn("vehicle_status", out["reason"])
 
         # 3) UTF-8 with BOM (\ufeff) in both raw.tsv and details.tsv -> EXIT_OK (0)
         raw_bom = self.tmp / "raw_bom.tsv"
@@ -1900,7 +1902,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         det_bom = self.tmp / "det_bom.tsv"
         det_bom.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "1-92000001\tWA1CAAFY5R2002001\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
             encoding="utf-8-sig",
         )
@@ -1959,6 +1961,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             *,
             write_side_effects: bool = False,
             det_path: Path | None = None,
+            allow_incomplete_details: bool = False,
         ) -> tuple[int, dict]:
             argv = [
                 "--repo-root", str(self.tmp), subcmd,
@@ -1969,6 +1972,8 @@ class TestEndToEndPipeline(unittest.TestCase):
             if subcmd == "build":
                 if det_path is not None:
                     argv.extend(["--details", str(det_path)])
+                if allow_incomplete_details:
+                    argv.append("--allow-incomplete-details")
                 if write_side_effects:
                     argv.extend(["--write-snapshot", "--update-cache"])
             buf = io.StringIO()
@@ -2175,7 +2180,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(rc, monitor.EXIT_LAYOUT)
         self.assertEqual(out["status"], "layout_error")
 
-        # 6b) Valid raw.tsv with ALL 18 MONITOR.md columns -> EXIT_OK (0)
+        # 6b) Valid raw.tsv with ALL 18 MONITOR.md columns -> EXIT_OK (0) (build uses --allow-incomplete-details as header-format test)
         raw_all_monitor_cols = self.tmp / "raw_all_monitor_cols.tsv"
         raw_all_monitor_cols.write_text(
             "# all=1 observed_at=2026-12-28T06:00:00Z\n"
@@ -2184,7 +2189,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             encoding="utf-8",
         )
         for subcmd in ("plan", "build"):
-            rc, out = run_raw(subcmd, raw_all_monitor_cols)
+            rc, out = run_raw(subcmd, raw_all_monitor_cols, allow_incomplete_details=(subcmd == "build"))
             self.assertEqual(rc, monitor.EXIT_OK, subcmd)
             self.assertEqual(out["status"], "ok", subcmd)
 
@@ -2374,7 +2379,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         # 3a) Existing lot with empty secondary_damage cell
         det_exist_empty = self.tmp / "det_h2_exist_empty.tsv"
         det_exist_empty.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "0-46473155\tWA1BAAFY6M2096293\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
             "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\t\tRun and Drive\n",
             encoding="utf-8",
@@ -2415,7 +2420,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         det_new_empty = self.tmp / "det_h2_new_empty.tsv"
         det_new_empty.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
             "1-94000010\tWA1CAAFY1R2004010\tGeico\tyes\tSalvage (OH)\t\tRun and Drive\n"
             "1-94000011\tWA1CAAFY3R2004011\tGeico\tyes\tSalvage (OH)\tNone\tRun and Drive\n",
@@ -2430,7 +2435,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_both_missing_and_inc = self.tmp / "det_h2_combo.tsv"
         det_both_missing_and_inc.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
             "1-94000010\tWA1CAAFY1R2004010\tGeico\tyes\tSalvage (OH)\t\tRun and Drive\n",
             encoding="utf-8",
@@ -2448,7 +2453,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         # --- Complete Scenario 1: backfill with None / --- + publish clears secondary_checked & open_questions ---
         det_backfill_ok = self.tmp / "det_h2_backfill_ok.tsv"
         det_backfill_ok.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "0-46616776\tWA1EAAFY0R2054190\tArbella Insurance Company\tyes\tSalvage (MA)\tNone\tRun and Drive\n"
             "0-46473155\tWA1BAAFY6M2096293\tArbella Insurance Company\tyes\tSalvage (MA)\t---\tRun and Drive\n",
             encoding="utf-8",
@@ -2493,7 +2498,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         det_excl_empty = self.tmp / "det_h2_excl_empty.tsv"
         det_excl_empty.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tloss_type\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tloss_type\tsecondary_damage\tvehicle_status\n"
             "1-94000020\tWA1CAAFY5R2004020\tMetro Auto Sales\tno\tSalvage (OH)\t\t\tRun and Drive\n"
             "1-94000021\tWA1CAAFY7R2004021\tGeico\tyes\tSalvage (OH)\tRollover\t\tRun and Drive\n",
             encoding="utf-8",
@@ -2561,7 +2566,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_antiloop = self.tmp / "det_h2_antiloop.tsv"
         det_antiloop.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tvehicle_status\n"
             "1-94000004\tWA1CAAFY0R2004004\tArbella Insurance Company\tyes\tSalvage (MA)\tWater/Flood\tRun and Drive\n"
             "1-94000005\tWA1CAAFY2R2004005\tBad Dealer Motors\tno\tSalvage (MA)\t\tRun and Drive\n",
             encoding="utf-8",
@@ -2788,13 +2793,13 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         det_404_tsv = self.tmp / "det_h3_404.tsv"
         det_404_tsv.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\tstatus\n"
-            "0-46473155\tWA1BAAFY6M2096293\t\t\t\t\tnot_found\n"
-            "0-46616776\tWA1EAAFY0R2054190\t\t\t\t\tnot_found\n"
-            "1-95000001\tWA1ZZAFY5R2005001\t\t\t\t\tnot_found\n"
-            "1-95000002\tWA1CAAFY7R2005002\t\t\t\t\tnot_found\n"
-            "1-95000003\tWA1CAAFY9R2005003\t\t\t\t\tnot_found\n"
-            "1-95000004\tWA1CAAFY0R2005004\tMetro Auto Sales\tno\tSalvage (MA)\tNone\tRun and Drive\n",
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\tsecondary_damage\trow_status\tvehicle_status\n"
+            "0-46473155\tWA1BAAFY6M2096293\t\t\t\t\tnot_found\t\n"
+            "0-46616776\tWA1EAAFY0R2054190\t\t\t\t\tnot_found\t\n"
+            "1-95000001\tWA1ZZAFY5R2005001\t\t\t\t\tnot_found\t\n"
+            "1-95000002\tWA1CAAFY7R2005002\t\t\t\t\tnot_found\t\n"
+            "1-95000003\tWA1CAAFY9R2005003\t\t\t\t\tnot_found\t\n"
+            "1-95000004\tWA1CAAFY0R2005004\tMetro Auto Sales\tno\tSalvage (MA)\tNone\tok\tRun and Drive\n",
             encoding="utf-8",
         )
 
@@ -2937,7 +2942,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         det_tsv = self.tmp / "det_h4_sale_doc.tsv"
         det_tsv.write_text(
-            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tstatus\tairbags\tkeys\n"
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
             "1-96000002\tWA1EAAFY3R2006002\tInsurance Company\tyes\tCT (Arizona)\tyes\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
             "1-96000003\tWA1EAAFY5R2006003\tGeico\tyes\tSC (California)\tyes\tRear\tNone\tRun and Drive\tIntact\tPresent\n",
             encoding="utf-8",
@@ -2963,6 +2968,597 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertNotIn("doc_unverified", by_id["1-96000002"]["_meta"]["flags"])
         self.assertEqual(by_id["1-96000003"]["_meta"]["doc_class"], "salvage")
         self.assertEqual(by_id["1-96000003"]["_meta"]["flags"], [])
+
+    def test_c1_build_fail_closed_without_details_and_allow_incomplete_opt_in(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        snap_dir = self.tmp / "snapshots" / "audi-q5-2021-2024"
+        initial_snaps = sorted(p.name for p in snap_dir.glob("*.csv"))
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        vpic_cache_path = self.tmp / "state" / "vpic_cache.json"
+        self.assertFalse(excl_path.exists())
+        self.assertFalse(vpic_cache_path.exists())
+
+        # Raw TSV has a new lot with unknown VIN code `ZZ` (would trigger vPIC write) and missing secondary_damage
+        raw_tsv = self.tmp / "raw_c1.tsv"
+        raw_tsv.write_text(
+            "# all=1 observed_at=2026-12-28T11:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-97000001\tWA1ZZAFY5R2007001\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+
+        fake_vpic_row = {
+            "ErrorCode": "0",
+            "Make": "AUDI",
+            "Model": "Q5",
+            "ModelYear": "2024",
+            "Series": "SUV",
+            "Series2": "",
+            "Trim": "quattro Prestige",
+            "Trim2": "",
+            "BodyClass": "Sport Utility Vehicle (SUV)/Multi-Purpose Vehicle (MPV)",
+            "DriveType": "AWD/All-Wheel Drive",
+            "EngineHP": "261",
+            "FuelTypePrimary": "Gasoline",
+            "FuelTypeSecondary": "",
+            "ElectrificationLevel": "",
+        }
+
+        # 1) Without --details and without --allow-incomplete-details -> EXIT_INCOMPLETE (2), ZERO disk mutations!
+        buf_fail = io.StringIO()
+        with (
+            mock.patch.object(monitor.vin_validator, "fetch_vpic_batch", return_value=[fake_vpic_row]),
+            contextlib.redirect_stdout(buf_fail),
+        ):
+            rc_fail = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--vpic-mode", "auto",
+                "--write-snapshot",
+                "--update-cache",
+            ])
+        self.assertEqual(rc_fail, monitor.EXIT_INCOMPLETE)
+        out_fail = json.loads(buf_fail.getvalue())
+        self.assertEqual(out_fail["status"], "incomplete")
+        self.assertEqual(out_fail["missing_detail_ids"], ["1-97000001"])
+        self.assertEqual(out_fail["incomplete_secondary_detail_ids"], [])
+        self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+        self.assertFalse(excl_path.exists())
+        self.assertFalse(vpic_cache_path.exists())
+
+        # 2) Same call with explicit --allow-incomplete-details -> EXIT_OK (0), writes snapshot & deferred vPIC cache!
+        buf_ok = io.StringIO()
+        with (
+            mock.patch.object(monitor.vin_validator, "fetch_vpic_batch", return_value=[fake_vpic_row]),
+            contextlib.redirect_stdout(buf_ok),
+        ):
+            rc_ok = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--vpic-mode", "auto",
+                "--allow-incomplete-details",
+                "--write-snapshot",
+                "--update-cache",
+            ])
+        self.assertEqual(rc_ok, monitor.EXIT_OK)
+        out_ok = json.loads(buf_ok.getvalue())
+        self.assertEqual(out_ok["passed_count"], 1)
+        self.assertTrue(out_ok["snapshot_written"])
+        self.assertTrue(vpic_cache_path.exists())
+
+    def test_c2_empty_detail_cells_preserve_seller_sale_doc_and_override_location(self) -> None:
+        # Pre-seed excluded_lots.json with an already-verified dealer seller on 1-97100002
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        excl_path.parent.mkdir(parents=True, exist_ok=True)
+        excl_path.write_text(json.dumps({
+            "schema_version": 1,
+            "updated_at": "2026-12-28T00:00:00Z",
+            "lots": {
+                "1-97100002": {
+                    "vin": "WA1EAAFY3R2007102",
+                    "seller": "Metro Auto Sales",
+                    "seller_approved": False,
+                    "seller_status": "non_insurer",
+                    "sale_doc": "Salvage (OH)",
+                    "export_ok": True,
+                    "loss_type": None,
+                    "secondary_damage": None,
+                    "secondary_checked": False,
+                    "checked_at": "2026-12-28T00:00:00Z",
+                },
+            },
+        }), encoding="utf-8")
+
+        raw_tsv = self.tmp / "raw_c2.tsv"
+        raw_tsv.write_text(
+            "# all=3 observed_at=2026-12-28T11:30:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            # 1) Insurer in raw.tsv + truncated location `Columb...`; details.tsv has empty seller/sale_doc and full location
+            "1-97100001\tWA1EAAFY1R2007101\t2024\t261HP\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumb...\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            # 2) Existing watching lot 0-46616776 (insurer in registry/lots/), raw has seller=---, details has empty seller/sale_doc/location
+            "0-46616776\tWA1EAAFY0R2054190\t2024\t261HP\t15,200 mi Actual\t---\t?\tSalvage (MA)\tyes\tBoston South (MA)\tLeft front\tRun and Drive\t$12,740 - $19,430\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n"
+            # 3) Lot with hidden Rollover in details.tsv and empty seller cell -> must NOT erase existing dealer in excluded_lots.json!
+            "1-97100002\tWA1EAAFY3R2007102\t2024\t261HP\t20,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tCleveland (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+        det_tsv = self.tmp / "det_c2.tsv"
+        det_tsv.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tloss_type\tprimary_damage\tsecondary_damage\tvehicle_status\tairbags\tkeys\n"
+            "1-97100001\tWA1EAAFY1R2007101\t\t\t\t\tColumbus (OH)\tCollision\tFront end\tNone\tRun and Drive\tIntact\tPresent\n"
+            "0-46616776\tWA1EAAFY0R2054190\t\t\t\t\t\tCollision\tLeft front\tNone\tRun and Drive\tIntact\tPresent\n"
+            "1-97100002\tWA1EAAFY3R2007102\t\t\t\t\t\tRollover\tFront end\tNone\tRun and Drive\tIntact\tPresent\n",
+            encoding="utf-8",
+        )
+        build_out = self.tmp / "build_c2.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_tsv),
+                "--details", str(det_tsv),
+                "--update-cache",
+                "--vpic-mode", "off",
+                "--out", str(build_out),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep = json.loads(build_out.read_text(encoding="utf-8"))
+        by_id = {x["lot_id"]: x for x in rep["passing"]}
+        # 1-97100001 preserved Geico & Salvage (OH) from raw.tsv and replaced truncated location!
+        self.assertEqual(by_id["1-97100001"]["seller"], "Geico")
+        self.assertEqual(by_id["1-97100001"]["seller_status"], "insurer")
+        self.assertEqual(by_id["1-97100001"]["sale_doc"], "Salvage (OH)")
+        self.assertEqual(by_id["1-97100001"]["location"], "Columbus (OH)")
+        # 0-46616776 preserved Arbella Insurance Company from registry/lots/ and location from raw.tsv!
+        self.assertEqual(by_id["0-46616776"]["seller"], "Arbella Insurance Company")
+        self.assertEqual(by_id["0-46616776"]["seller_status"], "insurer")
+        self.assertEqual(by_id["0-46616776"]["location"], "Boston South (MA)")
+        # Excluded cache for 1-97100002 preserved existing Metro Auto Sales / non_insurer while adding loss_type=Rollover!
+        excl_after = json.loads(excl_path.read_text(encoding="utf-8"))["lots"]["1-97100002"]
+        self.assertEqual(excl_after["seller"], "Metro Auto Sales")
+        self.assertEqual(excl_after["seller_status"], "non_insurer")
+        self.assertEqual(excl_after["loss_type"], "Rollover")
+
+    def test_c3_unknown_sale_status_preserves_existing_auction_state_and_defaults_new_to_upcoming(self) -> None:
+        # Unit checks for normalize_sale_status and _map_sale_status_to_auction_state
+        self.assertEqual(monitor.normalize_sale_status("Timed auction"), "upcoming")
+        self.assertEqual(monitor.normalize_sale_status("Future"), "upcoming")
+        self.assertEqual(monitor.normalize_sale_status("Buy Now"), "upcoming")
+        self.assertEqual(monitor.normalize_sale_status("Weird unrecognized badge"), "unknown")
+        self.assertIsNone(monitor._map_sale_status_to_auction_state(None))
+        self.assertIsNone(monitor._map_sale_status_to_auction_state(""))
+        self.assertIsNone(monitor._map_sale_status_to_auction_state("unknown"))
+        self.assertIsNone(monitor._map_sale_status_to_auction_state("unrecognized"))
+        self.assertEqual(monitor._map_sale_status_to_auction_state("upcoming"), "upcoming")
+
+        # Set 3 existing lots to pending_result, not_sold, and live
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46616776", "--decision", "watching", "--auction-state", "pending_result"]), 0)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46473155", "--decision", "watching", "--auction-state", "not_sold"]), 0)
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "1-70783406", "--decision", "watching", "--auction-state", "live"]), 0)
+
+        raw_p = self.tmp / "raw_c3.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T12:00:00Z", "counter_after": 4,
+            "lots": [
+                {
+                    "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
+                    "mileage_k": 15, "seller": "Arbella Insurance Company", "seller_approved": True,
+                    "sale_doc": "Salvage (MA)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive", "sale_status": "unknown",
+                },
+                {
+                    "lot_id": "0-46473155", "vin": "WA1BAAFY6M2096293", "year": 2021, "horsepower": 261,
+                    "mileage_k": 35, "seller": "State Farm Group Insurance", "seller_approved": True,
+                    "sale_doc": "Salvage (MO)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive", "sale_status": "",
+                },
+                {
+                    "lot_id": "1-70783406", "vin": "WA1GAAFY1R2000111", "year": 2024, "horsepower": 261,
+                    "mileage_k": 18, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive", "sale_status": "unknown",
+                },
+                # Brand-new lot with sale_status=unknown -> must initialize as "upcoming"
+                {
+                    "lot_id": "1-97200001", "vin": "WA1CAAFY5R2007201", "year": 2024, "horsepower": 261,
+                    "mileage_k": 20, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive", "sale_status": "unknown",
+                },
+            ],
+        }), encoding="utf-8")
+        rep_p = self.tmp / "build_c3.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--vpic-mode", "off", "--out", str(rep_p)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+
+        lots_after = reg.load_all_lots(self.tmp)
+        self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
+        self.assertEqual(lots_after["0-46473155"]["auction_state"], "not_sold")
+        self.assertEqual(lots_after["1-70783406"]["auction_state"], "live")
+        self.assertEqual(lots_after["1-97200001"]["auction_state"], "upcoming")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_c6_unknown_vin_no_fabricated_body_drive_and_passes_audit(self) -> None:
+        raw_p = self.tmp / "raw_c6.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T12:15:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-97300001", "vin": "WA1ZZAFY5R2007301", "year": 2024, "horsepower": 261,
+                "mileage_k": 22, "seller": "Geico", "seller_approved": True,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-30 14:30", "current_bid_usd": 500, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        rep_p = self.tmp / "build_c6.json"
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--vpic-mode", "off", "--out", str(rep_p)]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+
+        veh = reg.load_all_vehicles(self.tmp)["WA1ZZAFY5R2007301"]
+        self.assertEqual(veh["vehicle"]["trim"], "unknown")
+        self.assertIsNone(veh["vehicle"]["body"])
+        self.assertIsNone(veh["vehicle"]["drive"])
+        self.assertNotIn("body", veh["provenance"])
+        self.assertNotIn("drive", veh["provenance"])
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_c7_monotonic_passport_override_and_named_insurer_preservation(self) -> None:
+        # 1) Seed VIN `WA1AAAFY5R2007401` (local high rule = Premium 45 TFSI, rank 40)
+        #    with confirmed `owner` (rank 80) passport `trim: Prestige`!
+        vin_override = "WA1AAAFY5R2007401"
+        v_ov = reg.create_vehicle(
+            vin=vin_override, line="audi-q5-2021-2024", make="Audi", model="Q5", year=2024,
+            trim="Prestige", engine="45 TFSI", body="SUV", drive="AWD",
+            observed_at="2026-12-27T10:00:00Z", source="owner", actor="owner", evidence="Monroney sticker",
+        )
+        l_ov = {
+            "schema_version": 3, "entity": "lot", "lot_id": "1-97400001", "vin": vin_override, "line": "audi-q5-2021-2024",
+            "platform": "Copart", "url": "https://bid.cars/en/lot/1-97400001",
+            "first_seen_at": "2026-12-27T10:00:00Z", "last_seen_at": "2026-12-27T10:00:00Z", "first_snapshot": None,
+            "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {
+                "mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual",
+                "seller": "State Farm Group Insurance", "seller_approved": True, "seller_status": "insurer",
+                "sale_doc": "CT (Ohio)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "secondary_checked": True,
+                "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present",
+                "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2026-12-30 14:30",
+                "current_bid_usd": 500, "buy_now_usd": None, "open_questions": [],
+            },
+            "media": None, "history": None, "repair": None, "value": None,
+        }
+        reg.save_vehicle_card(self.tmp, v_ov, [l_ov])
+        reg.save_lot_card(self.tmp, l_ov, v_ov, sibling_lots=[l_ov])
+
+        # Also verify line mismatch guard in _apply_vehicle_passport_override
+        common_rules, q5_search, q5_rules = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
+        d_high = monitor.decode_vin(vin_override, q5_rules, horsepower=261)
+        self.assertEqual(d_high["trim"], "Premium")
+        d_wrong_line = monitor._apply_vehicle_passport_override(
+            d_high,
+            {"line": "audi-q3-2021-2024", "trim": "Prestige", "provenance": {"trim": {"source": "owner"}}},
+            q5_rules,
+            line="audi-q5-2021-2024",
+        )
+        self.assertEqual(d_wrong_line["trim"], "Premium")
+
+        # Raw search has `No information` + `seller_approved=True` + Clean Title `CT (Ohio)` on 1-97400001:
+        # MUST keep State Farm (insurer, NOT excluded as seller_no_info_clean_title!) AND override trim to Prestige 45 TFSI!
+        raw_p = self.tmp / "raw_c7.json"
+        raw_p.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T12:30:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-97400001", "vin": vin_override, "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "No information", "seller_approved": True,
+                "sale_doc": "CT (Ohio)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2026-12-30 14:30", "current_bid_usd": 600, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        rep_p = self.tmp / "build_c7.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_p),
+                "--vpic-mode", "off",
+                "--out", str(rep_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep = json.loads(rep_p.read_text(encoding="utf-8"))
+        self.assertEqual(rep["passed_count"], 1)
+        self.assertEqual(rep["excluded_by_reason"], {})
+        lot = rep["passing"][0]
+        self.assertEqual(lot["trim"], "Prestige 45 TFSI")
+        self.assertEqual(lot["_meta"]["decode_source"], "vehicle_passport")
+        self.assertEqual(lot["seller"], "State Farm Group Insurance")
+        self.assertEqual(lot["seller_status"], "insurer")
+        self.assertIn("check_doc", lot["_meta"]["flags"])
+
+    def test_c8_structural_validation_gaps_and_row_status_separation(self) -> None:
+        import contextlib
+        import io
+
+        def run_cli(subcmd: str, raw_path: Path, det_path: Path | None = None) -> tuple[int, dict]:
+            argv = [
+                "--repo-root", str(self.tmp), subcmd,
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_path),
+                "--vpic-mode", "off",
+            ]
+            if det_path is not None:
+                argv.extend(["--details", str(det_path)])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        raw_ok = self.tmp / "raw_c8_ok.tsv"
+        raw_ok.write_text(
+            "# all=1 observed_at=2026-12-28T13:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\n"
+            "1-97500001\tWA1CAAFY5R2007501\t2024\t261HP\t18,000 mi Actual\t---\t?\tSalvage (OH)\tyes\tColumbus (OH)\tFront end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t\tupcoming\n",
+            encoding="utf-8",
+        )
+
+        # 1) details.tsv with row_status=not_found passes; row_status=404 and row_status=not-found -> EXIT_LAYOUT (4)
+        det_nf = self.tmp / "det_c8_nf.tsv"
+        det_nf.write_text(
+            "lot_id\tvin\trow_status\tvehicle_status\n"
+            "1-97500001\tWA1CAAFY5R2007501\tnot_found\t\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_ok, det_nf)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["details_not_found"], ["1-97500001"])
+
+        for bad_rs in ("404", "not-found", "Run and Drive"):
+            det_bad_rs = self.tmp / f"det_c8_bad_{bad_rs.replace(' ', '_')}.tsv"
+            det_bad_rs.write_text(
+                "lot_id\tvin\trow_status\tvehicle_status\n"
+                f"1-97500001\tWA1CAAFY5R2007501\t{bad_rs}\t\n",
+                encoding="utf-8",
+            )
+            rc, out = run_cli("build", raw_ok, det_bad_rs)
+            self.assertEqual(rc, monitor.EXIT_LAYOUT, bad_rs)
+            self.assertEqual(out["status"], "layout_error", bad_rs)
+
+        # Deprecated `status` column in details.tsv -> EXIT_LAYOUT (4) with hint
+        det_old_status = self.tmp / "det_c8_old_status.tsv"
+        det_old_status.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsecondary_damage\tstatus\n"
+            "1-97500001\tWA1CAAFY5R2007501\tGeico\tyes\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_ok, det_old_status)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertIn("row_status", out["reason"])
+        self.assertIn("vehicle_status", out["reason"])
+
+        # JSON details accepts optional `row_status` alias when `status` is omitted
+        det_json_alias = self.tmp / "det_c8_alias.json"
+        det_json_alias.write_text(json.dumps({
+            "schema_version": 1,
+            "lots": [{"lot_id": "1-97500001", "row_status": "not_found"}],
+        }), encoding="utf-8")
+        rc, out = run_cli("build", raw_ok, det_json_alias)
+        self.assertEqual(rc, monitor.EXIT_OK)
+        self.assertEqual(out["details_not_found"], ["1-97500001"])
+
+        # 2) Mismatched detail.vin != raw.vin (even though valid 17-char VIN) -> EXIT_LAYOUT (4)
+        det_vin_mis = self.tmp / "det_c8_vin_mis.tsv"
+        det_vin_mis.write_text(
+            "lot_id\tvin\tseller\tseller_approved\tsecondary_damage\tvehicle_status\n"
+            "1-97500001\tWA1EAAFY9R2099999\tGeico\tyes\tNone\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        rc, out = run_cli("build", raw_ok, det_vin_mis)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertIn("несовпадение `vin`", out["reason"])
+
+        # 3) Double Tab and trailing Tab in details.tsv header -> EXIT_LAYOUT (4)
+        for fname, hdr, row in [
+            ("det_c8_dbl_tab.tsv", "lot_id\t\tvin\tsecondary_damage", "1-97500001\t\tWA1CAAFY5R2007501\tNone"),
+            ("det_c8_trail_tab.tsv", "lot_id\tvin\tsecondary_damage\t", "1-97500001\tWA1CAAFY5R2007501\tNone\t"),
+        ]:
+            p = self.tmp / fname
+            p.write_text(f"{hdr}\n{row}\n", encoding="utf-8")
+            rc, out = run_cli("build", raw_ok, p)
+            self.assertEqual(rc, monitor.EXIT_LAYOUT, fname)
+            self.assertEqual(out["status"], "layout_error", fname)
+
+        # 4) Broken `# all=abc`, broken `observed_at` (TSV & JSON), duplicate `lot_id`, bad `schema_version` -> EXIT_LAYOUT (4)
+        raw_bad_all = self.tmp / "raw_c8_bad_all.tsv"
+        raw_bad_all.write_text(
+            "# all=abc observed_at=2026-12-28T13:00:00Z\n"
+            "lot_id\tvin\tmileage\n"
+            "1-97500001\tWA1CAAFY5R2007501\t18k\n",
+            encoding="utf-8",
+        )
+        raw_bad_obs_tsv = self.tmp / "raw_c8_bad_obs.tsv"
+        raw_bad_obs_tsv.write_text(
+            "# all=1 observed_at=not-a-timestamp\n"
+            "lot_id\tvin\tmileage\n"
+            "1-97500001\tWA1CAAFY5R2007501\t18k\n",
+            encoding="utf-8",
+        )
+        raw_bad_obs_json = self.tmp / "raw_c8_bad_obs.json"
+        raw_bad_obs_json.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-99-99T00:00:00Z", "counter_after": 0, "lots": [],
+        }), encoding="utf-8")
+        raw_dup_lid = self.tmp / "raw_c8_dup_lid.tsv"
+        raw_dup_lid.write_text(
+            "# all=1 observed_at=2026-12-28T13:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-97500001\tWA1CAAFY5R2007501\t18k\tGeico\tyes\tSalvage (OH)\n"
+            "1-97500001\tWA1CAAFY5R2007501\t18k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        raw_bad_sv = self.tmp / "raw_c8_bad_sv.json"
+        raw_bad_sv.write_text(json.dumps({
+            "schema_version": 99, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T13:00:00Z", "counter_after": 0, "lots": [],
+        }), encoding="utf-8")
+
+        for p in (raw_bad_all, raw_bad_obs_tsv, raw_bad_obs_json, raw_dup_lid, raw_bad_sv):
+            for subcmd in ("plan", "build"):
+                rc, out = run_cli(subcmd, p)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {p.name}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {p.name}")
+
+        # 5) JSON --raw without `counter_after` -> EXIT_INCOMPLETE (2)
+        raw_no_counter = self.tmp / "raw_c8_no_counter.json"
+        raw_no_counter.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2026-12-28T13:00:00Z", "lots": [],
+        }), encoding="utf-8")
+        for subcmd in ("plan", "build"):
+            rc, out = run_cli(subcmd, raw_no_counter)
+            self.assertEqual(rc, monitor.EXIT_INCOMPLETE, subcmd)
+            self.assertEqual(out["status"], "incomplete", subcmd)
+
+    def test_c9_seller_word_boundaries(self) -> None:
+        common_rules, _, _ = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
+        # Real insurers whose names contain non-insurer substrings (`avis`, `bank`) must NOT be excluded!
+        for name in (
+            "Davis Insurance Company",
+            "Travis Casualty Insurance",
+            "Fairbanks Mutual Insurance",
+        ):
+            with self.subTest(insurer=name):
+                ev = monitor.evaluate_seller(name, True, "salvage", common_rules)
+                self.assertEqual(ev["decision"], "keep")
+                self.assertEqual(ev["seller_status"], "insurer")
+
+        # Real non-insurers (single-word and multi-word keywords) MUST still be excluded!
+        for name in (
+            "Avis Car Rental",
+            "First National Bank",
+            "Auto Sales LLC",
+            "Metro Auto Group",
+            "Navy Federal Credit Union",
+        ):
+            with self.subTest(non_insurer=name):
+                ev = monitor.evaluate_seller(name, True, "salvage", common_rules)
+                self.assertEqual(ev["decision"], "exclude")
+                self.assertEqual(ev["seller_status"], "non_insurer")
+
+    def test_c10_c11_dates_filters_year_conflict_and_audit_checks(self) -> None:
+        import contextlib
+        import io
+        from datetime import datetime, timezone
+
+        # 1) normalize_auction_start_gmt: ISO numeric offsets, 4-digit GMT/UTC offsets, garbage -> None
+        ref_dec = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28T14:30:00+04:00", ref_dt=ref_dec), "2026-12-28 10:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 -05:00", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 10:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 UTC-0500", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertIsNone(monitor.normalize_auction_start_gmt("Tomorrow 10am", ref_dt=ref_dec))
+        self.assertIsNone(monitor.normalize_auction_start_gmt("2026-02-30 14:30 GMT", ref_dt=ref_dec))
+
+        # 2) check_search_vehicle_filters: min odometer bound + engine="unknown" guard
+        common_rules, q5_search, q5_rules = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
+        scfg_min = json.loads(json.dumps(q5_search))
+        scfg_min["site"]["odometer_mi"] = [10000, 75000]
+        dec_unk_eng = {"trim": "Premium", "engine": "unknown", "body": "SUV", "drive": "AWD"}
+        self.assertEqual(monitor.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 5), "mileage_under_min:5k")
+        self.assertIsNone(monitor.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 10))
+
+        # 3) evaluate_lots: seller="any" skips insurer exclusion + year conflict warns and uses VIN year
+        scfg_any = json.loads(json.dumps(q5_search))
+        scfg_any["seller"] = "any"
+        raw_any = {
+            "observed_at": "2026-12-28T13:30:00Z",
+            "lots": [{
+                "lot_id": "1-97600001", "vin": "WA1EAAFY5R2007601", "year": 2023,  # VIN pos10='R' -> 2024!
+                "horsepower": 261, "mileage_k": 20, "seller": "Metro Auto Sales", "seller_approved": False,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                "secondary_damage": "None", "status": "Run and Drive", "sale_status": "upcoming",
+            }],
+        }
+        empty_reg = {"lots": {}, "vins": {}, "vehicle_passports": {}, "facts": {}, "excluded_cache": {"lots": {}}}
+        ev_any = monitor.evaluate_lots(raw_any, common_rules, scfg_any, q5_rules, empty_reg, vpic_mode="off")
+        self.assertEqual(ev_any["passed_count"], 1)
+        lot_any = ev_any["passing"][0]
+        self.assertEqual(lot_any["year"], 2024)  # VIN year takes priority over conflicting listing year 2023
+        self.assertIn("vin_year_mismatch", lot_any["_meta"]["flags"])
+        self.assertTrue(any("Конфликт года выпуска" in w for w in lot_any["_meta"]["vin_warnings"]))
+
+        # 4) monitor.py audit catches broken regex in rules/common.yaml, rules/<line>.yaml errors,
+        #    and broken state/excluded_lots.json / vpic_cache.json / CSV header
+        prev_csv = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
+        lines_prev = prev_csv.read_text(encoding="utf-8").splitlines()
+        prev_csv.write_text("\n".join([lines_prev[0]] + sorted(lines_prev[1:])) + "\n", encoding="utf-8", newline="\n")
+
+        def run_audit() -> tuple[int, dict]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(["--repo-root", str(self.tmp), "audit", "--offline"])
+            return rc, json.loads(buf.getvalue())
+
+        rc_clean, out_clean = run_audit()
+        self.assertEqual(rc_clean, monitor.EXIT_OK, out_clean)
+
+        # 4a) Broken regex in rules/common.yaml
+        common_p = self.tmp / "rules" / "common.yaml"
+        orig_common = common_p.read_text(encoding="utf-8")
+        common_p.write_text(orig_common.replace('"(?i)\\\\bjunk\\\\b"', '"(?i)[unclosed"'), encoding="utf-8", newline="\n")
+        rc_rx, out_rx = run_audit()
+        self.assertEqual(rc_rx, monitor.EXIT_AUDIT_FAIL)
+        self.assertTrue(any("invalid regex" in e for e in out_rx["errors"]), out_rx["errors"])
+        common_p.write_text(orig_common, encoding="utf-8", newline="\n")
+
+        # 4b) Broken rules/<line>.yaml (`vin_map` key length mismatch & invalid confidence)
+        q5_rules_p = self.tmp / "rules" / "audi-q5-2021-2024.yaml"
+        orig_q5_rules = q5_rules_p.read_text(encoding="utf-8")
+        q5_rules_p.write_text(
+            orig_q5_rules.replace("  AA:\n    trim: Premium\n", "  AAA:\n    trim: Premium\n").replace("confidence: high", "confidence: super_high", 1),
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_mr, out_mr = run_audit()
+        self.assertEqual(rc_mr, monitor.EXIT_AUDIT_FAIL)
+        self.assertTrue(any("len(vin_positions)" in e for e in out_mr["errors"]), out_mr["errors"])
+        self.assertTrue(any("super_high" in e for e in out_mr["errors"]), out_mr["errors"])
+        q5_rules_p.write_text(orig_q5_rules, encoding="utf-8", newline="\n")
+
+        # 4c) Broken state/excluded_lots.json (invalid lot_id & invalid VIN)
+        excl_p = self.tmp / "state" / "excluded_lots.json"
+        excl_p.parent.mkdir(parents=True, exist_ok=True)
+        excl_p.write_text(json.dumps({"schema_version": 1, "lots": {"BAD_ID": {"vin": "SHORT"}}}), encoding="utf-8")
+        rc_ex, out_ex = run_audit()
+        self.assertEqual(rc_ex, monitor.EXIT_AUDIT_FAIL)
+        self.assertTrue(any("excluded_lots.json" in e for e in out_ex["errors"]), out_ex["errors"])
+        excl_p.unlink()
+
+        # 4d) Broken state/vpic_cache.json
+        vpic_p = self.tmp / "state" / "vpic_cache.json"
+        vpic_p.write_text("{broken json", encoding="utf-8")
+        rc_vp, out_vp = run_audit()
+        self.assertEqual(rc_vp, monitor.EXIT_AUDIT_FAIL)
+        self.assertTrue(any("vpic_cache.json" in e for e in out_vp["errors"]), out_vp["errors"])
+        vpic_p.unlink()
+
+        # 4e) Unexpected CSV snapshot column
+        bad_snap = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-28T1300Z.csv"
+        bad_snap.write_text("lot_id,vin,mileage_k,mileage_conf,totally_unknown_col\n", encoding="utf-8", newline="\n")
+        rc_csv, out_csv = run_audit()
+        self.assertEqual(rc_csv, monitor.EXIT_AUDIT_FAIL)
+        self.assertTrue(any("unexpected CSV columns" in e for e in out_csv["errors"]), out_csv["errors"])
+        bad_snap.unlink()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,22 @@
   "title": "BidCars Raw Search Output",
   "description": "Сырой JSON-результат сбора выдачи bid.cars (вход для tools/monitor.py plan/build).",
   "type": "object",
+  "additionalProperties": false,
   "required": ["schema_version", "status", "search_url", "observed_at", "lots"],
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "ok" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["counter_after"],
+        "properties": {
+          "counter_after": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": { "type": "integer", "const": 1 },
     "status": {
@@ -14,9 +29,9 @@
     "calibrated": { "type": "boolean" },
     "search_url": { "type": "string" },
     "observed_at": { "type": "string", "description": "ISO-8601 UTC timestamp, e.g. 2026-12-22T20:50:00Z" },
-    "counter_before": { "type": ["integer", "null"] },
-    "counter_after": { "type": ["integer", "null"] },
-    "scroll_rounds": { "type": "integer" },
+    "counter_before": { "type": ["integer", "null"], "minimum": 0 },
+    "counter_after": { "type": ["integer", "null"], "minimum": 0 },
+    "scroll_rounds": { "type": "integer", "minimum": 0 },
     "drift_retried": { "type": "boolean" },
     "layout_warnings": {
       "type": "array",
@@ -26,6 +41,7 @@
       "type": "array",
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["lot_id", "vin"],
         "properties": {
           "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
@@ -34,7 +50,9 @@
           "title": { "type": ["string", "null"] },
           "year": { "type": ["integer", "null"] },
           "vin": { "type": ["string", "null"] },
+          "hp": { "type": ["string", "integer", "null"] },
           "horsepower": { "type": ["integer", "null"] },
+          "mileage": { "type": ["string", "number", "null"] },
           "odometer_mi": { "type": ["integer", "null"] },
           "mileage_k": { "type": ["number", "null"] },
           "odometer_status": { "type": ["string", "null"] },
@@ -44,14 +62,22 @@
           "export_ok": { "type": ["boolean", "null"] },
           "location": { "type": ["string", "null"] },
           "loss_type": { "type": ["string", "null"] },
+          "primary_damage": { "type": ["string", "null"] },
           "damage": { "type": ["string", "null"] },
           "secondary_damage": { "type": ["string", "null"] },
           "status": { "type": ["string", "null"] },
+          "vehicle_status": { "type": ["string", "null"] },
+          "airbags": { "type": ["string", "null"] },
+          "keys": { "type": ["string", "null"] },
+          "est": { "type": ["string", "null"] },
           "est_min_usd": { "type": ["integer", "null"] },
           "est_max_usd": { "type": ["integer", "null"] },
+          "auction_start": { "type": ["string", "null"] },
           "auction_start_gmt": { "type": ["string", "null"], "description": "YYYY-MM-DD HH:MM in GMT/UTC" },
           "auction_start_raw": { "type": ["string", "null"] },
+          "bid": { "type": ["string", "integer", "null"] },
           "current_bid_usd": { "type": ["integer", "null"] },
+          "buy_now": { "type": ["string", "integer", "null"] },
           "buy_now_usd": { "type": ["integer", "null"] },
           "sale_status": {
             "type": ["string", "null"],

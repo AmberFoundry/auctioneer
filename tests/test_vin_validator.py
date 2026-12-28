@@ -303,6 +303,124 @@ class TestVpicFallbackIntegration(unittest.TestCase):
         self.assertTrue(any("vpic_unavailable" in w for w in ev["vpic_warnings"]))
         self.assertEqual(ev["vpic_resolutions"][0]["status"], "unavailable")
 
+    def test_c5_vin_power_mismatch_preserves_high_rule_provenance_and_never_caches_fatal_errors(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        empty_reg = {"lots": {}, "vins": {}, "vehicle_passports": {}, "facts": {}, "excluded_cache": {"lots": {}}}
+
+        # 1) High-confidence rule (`EA` -> Premium Plus 45 TFSI) with listing HP typo (201HP -> 40 TFSI):
+        #    a) vPIC confirms Premium Plus + 45 TFSI -> provenance stays `vin_rules_high`, warning kept, mismatch cleared!
+        raw_ok = {
+            "status": "ok",
+            "observed_at": "2026-12-28T14:00:00Z",
+            "lots": [{
+                "lot_id": "0-20000001", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 201,
+                "mileage_k": 20, "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                "export_ok": True, "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+            }],
+        }
+        cache_confirm = self.tmp / "vpic_c5_confirm.json"
+        ev_confirm = monitor.evaluate_lots(
+            raw_ok, self.common, self.q5_search, self.q5_rules, empty_reg,
+            vpic_mode="auto", vpic_cache_path=cache_confirm,
+            vpic_fetcher=lambda _pairs: [_raw_vpic(
+                Make="AUDI", Model="Q5", ModelYear="2024", Series="SUV",
+                Trim="quattro Premium Plus", DriveType="AWD/All-Wheel Drive", EngineHP="261",
+            )],
+        )
+        lot_c = ev_confirm["passing"][0]
+        self.assertEqual(lot_c["_meta"]["decode_source"], "rules")
+        self.assertEqual(lot_c["_meta"]["decode_confidence"], "high")
+        self.assertEqual(
+            reg.decode_source_to_provenance(lot_c["_meta"]["decode_source"], lot_c["_meta"]["decode_confidence"]),
+            "vin_rules_high",
+        )
+        self.assertEqual(ev_confirm["vin_power_mismatches"], [])
+        self.assertTrue(any("мощности выдачи" in w for w in lot_c["_meta"]["vin_warnings"]))
+        self.assertTrue(cache_confirm.exists())
+
+        #    b) vPIC returns fatal ErrorCode 14 -> provenance STILL `vin_rules_high` AND error is NOT cached!
+        cache_err = self.tmp / "vpic_c5_err14.json"
+        ev_err = monitor.evaluate_lots(
+            raw_ok, self.common, self.q5_search, self.q5_rules, empty_reg,
+            vpic_mode="auto", vpic_cache_path=cache_err,
+            vpic_fetcher=lambda _pairs: [_raw_vpic(
+                ErrorCode="0,14", Make="AUDI", Model="", ModelYear="2024", Trim="",
+            )],
+        )
+        lot_e = ev_err["passing"][0]
+        self.assertEqual(lot_e["_meta"]["decode_source"], "rules")
+        self.assertEqual(lot_e["_meta"]["decode_confidence"], "high")
+        self.assertEqual(
+            reg.decode_source_to_provenance(lot_e["_meta"]["decode_source"], lot_e["_meta"]["decode_confidence"]),
+            "vin_rules_high",
+        )
+        self.assertTrue(any("ErrorCode=`0,14`" in w for w in lot_e["_meta"]["vin_warnings"]))
+        # Fatal NHTSA error MUST NOT be persisted to state/vpic_cache.json!
+        self.assertFalse(cache_err.exists())
+
+        #    c) vPIC disagrees with high rule (returns Premium 40 TFSI instead of Premium Plus 45 TFSI)
+        #       -> does NOT silently overwrite high rule; preserves `vin_rules_high` + adds explicit divergence warning!
+        cache_div = self.tmp / "vpic_c5_div.json"
+        ev_div = monitor.evaluate_lots(
+            raw_ok, self.common, self.q5_search, self.q5_rules, empty_reg,
+            vpic_mode="auto", vpic_cache_path=cache_div,
+            vpic_fetcher=lambda _pairs: [_raw_vpic(
+                Make="AUDI", Model="Q5", ModelYear="2024", Series="SUV",
+                Trim="quattro Premium", DriveType="AWD/All-Wheel Drive", EngineHP="201",
+            )],
+        )
+        lot_d = ev_div["passing"][0]
+        self.assertEqual(lot_d["trim"], "Premium Plus 45 TFSI")
+        self.assertEqual(lot_d["_meta"]["decode_source"], "rules")
+        self.assertEqual(lot_d["_meta"]["decode_confidence"], "high")
+        self.assertEqual(
+            reg.decode_source_to_provenance(lot_d["_meta"]["decode_source"], lot_d["_meta"]["decode_confidence"]),
+            "vin_rules_high",
+        )
+        self.assertTrue(any("rules vs vPIC" in w for w in lot_d["_meta"]["vin_warnings"]))
+
+        # 2) Unknown VIN + fatal ErrorCode 14: NOT cached, so a second run retries the fetcher instead of hitting stale error!
+        rules_no_g2 = copy.deepcopy(self.q5_rules)
+        rules_no_g2["vin_map"].pop("G2", None)
+        raw_unk = {
+            "status": "ok",
+            "observed_at": "2026-12-28T14:05:00Z",
+            "lots": [{
+                "lot_id": "0-20000002", "vin": "WA1G2AFY9R2108818", "year": 2024, "horsepower": 362,
+                "mileage_k": 20, "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                "export_ok": True, "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+            }],
+        }
+        cache_unk = self.tmp / "vpic_c5_unk.json"
+        fetch_calls = 0
+
+        def flaky_fetcher(_pairs: list[tuple[str, int | None]]) -> list[dict[str, str]]:
+            nonlocal fetch_calls
+            fetch_calls += 1
+            if fetch_calls == 1:
+                return [_raw_vpic(ErrorCode="14", Make="AUDI", Model="", ModelYear="2024")]
+            return [_raw_vpic(
+                Make="AUDI", Model="Q5 e", ModelYear="2024", Series="SUV",
+                Trim="S Line quattro Premium", DriveType="AWD/All-Wheel Drive",
+                EngineHP="362", ElectrificationLevel="PHEV (Plug-in Hybrid Electric Vehicle)",
+            )]
+
+        ev_u1 = monitor.evaluate_lots(
+            raw_unk, self.common, self.q5_search, rules_no_g2, empty_reg,
+            vpic_mode="auto", vpic_cache_path=cache_unk, vpic_fetcher=flaky_fetcher,
+        )
+        self.assertEqual(ev_u1["passing"][0]["trim"], "unknown")
+        self.assertFalse(cache_unk.exists())
+
+        ev_u2 = monitor.evaluate_lots(
+            raw_unk, self.common, self.q5_search, rules_no_g2, empty_reg,
+            vpic_mode="auto", vpic_cache_path=cache_unk, vpic_fetcher=flaky_fetcher,
+        )
+        self.assertEqual(fetch_calls, 2)
+        self.assertEqual(ev_u2["passing"][0]["trim"], "Premium 55 TFSI e")
+        self.assertTrue(cache_unk.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

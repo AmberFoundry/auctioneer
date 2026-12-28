@@ -3,6 +3,7 @@
   "title": "BidCars Raw Lot Details Output",
   "description": "Массив дообогащённых карточек лотов со страниц bid.cars (вход --details для tools/monitor.py build).",
   "type": "object",
+  "additionalProperties": false,
   "required": ["schema_version", "lots"],
   "properties": {
     "schema_version": { "type": "integer", "const": 1 },
@@ -20,12 +21,23 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["lot_id", "status"],
+        "additionalProperties": false,
+        "required": ["lot_id"],
+        "anyOf": [
+          { "required": ["status"] },
+          { "required": ["row_status"] }
+        ],
         "properties": {
           "lot_id": { "type": "string", "pattern": "^[01]-\\d+$" },
           "status": {
             "type": "string",
-            "enum": ["ok", "blocked", "not_found", "layout_error"]
+            "enum": ["ok", "blocked", "not_found", "layout_error"],
+            "description": "Транспортный статус сбора страницы лота в JSON (в TSV используется колонка row_status)."
+          },
+          "row_status": {
+            "type": ["string", "null"],
+            "enum": ["ok", "blocked", "not_found", "layout_error", null],
+            "description": "Опциональный алиас статуса строки сбора (основная колонка в TSV --details)."
           },
           "reason": { "type": ["string", "null"] },
           "url": { "type": ["string", "null"] },
@@ -35,19 +47,24 @@
           "seller_approved": { "type": ["boolean", "null"] },
           "sale_doc": { "type": ["string", "null"] },
           "export_ok": { "type": ["boolean", "null"] },
+          "location": { "type": ["string", "null"] },
           "loss_type": { "type": ["string", "null"] },
           "primary_damage": { "type": ["string", "null"] },
           "secondary_damage": { "type": ["string", "null"] },
           "odometer": { "type": ["string", "number", "null"] },
           "odometer_mi": { "type": ["integer", "null"] },
+          "mileage": { "type": ["string", "number", "null"] },
           "mileage_k": { "type": ["number", "null"] },
           "odometer_status": { "type": ["string", "null"] },
           "vehicle_status": { "type": ["string", "null"] },
           "airbags": { "type": ["string", "null"] },
           "keys": { "type": ["string", "null"] },
+          "bid": { "type": ["string", "integer", "null"] },
           "current_bid_usd": { "type": ["integer", "null"] },
+          "buy_now": { "type": ["string", "integer", "null"] },
           "buy_now_usd": { "type": ["integer", "null"] },
           "sale_status": { "type": ["string", "null"] },
+          "auction_start": { "type": ["string", "null"] },
           "auction_start_gmt": { "type": ["string", "null"] }
         }
       }
