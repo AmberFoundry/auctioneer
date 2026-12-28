@@ -1815,6 +1815,264 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertEqual(out["status"], "layout_error", f"{subcmd} on {bad_raw.name}")
                 self.assertTrue(out.get("layout_warnings"), f"{subcmd} on {bad_raw.name}")
 
+    def test_raw_search_tsv_structural_validation_and_error_status_m1(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        snap_dir = self.tmp / "snapshots" / "audi-q5-2021-2024"
+        initial_snaps = sorted(p.name for p in snap_dir.glob("*.csv"))
+        excl_path = self.tmp / "state" / "excluded_lots.json"
+        self.assertFalse(excl_path.exists())
+
+        def run_raw(
+            subcmd: str,
+            raw_path: Path,
+            *,
+            write_side_effects: bool = False,
+            det_path: Path | None = None,
+        ) -> tuple[int, dict]:
+            argv = [
+                "--repo-root", str(self.tmp), subcmd,
+                "--search", "audi-q5-2021-2024",
+                "--raw", str(raw_path),
+                "--vpic-mode", "off",
+            ]
+            if subcmd == "build":
+                if det_path is not None:
+                    argv.extend(["--details", str(det_path)])
+                if write_side_effects:
+                    argv.extend(["--write-snapshot", "--update-cache"])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = monitor.main(argv)
+            return rc, json.loads(buf.getvalue())
+
+        # 1) Typo in raw.tsv header (`dmg` instead of `damage` with Water/Flood, and `seller_ok` instead of `seller_approved`)
+        raw_typo_dmg = self.tmp / "raw_typo_dmg.tsv"
+        raw_typo_dmg.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tdmg\tstatus\n"
+            "1-93000001\tWA1CAAFY5R2003001\t2024\t261HP\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tWater/Flood\tRun and Drive\n",
+            encoding="utf-8",
+        )
+        raw_typo_seller = self.tmp / "raw_typo_seller.tsv"
+        raw_typo_seller.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_ok\tsale_doc\tdamage\n"
+            "1-93000001\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tno\tSalvage (OH)\tFront end\n",
+            encoding="utf-8",
+        )
+        for bad_path, bad_col in [(raw_typo_dmg, "dmg"), (raw_typo_seller, "seller_ok")]:
+            for subcmd in ("plan", "build"):
+                with mock.patch.object(monitor, "evaluate_lots", side_effect=AssertionError("evaluate_lots must not run on invalid --raw")):
+                    rc, out = run_raw(subcmd, bad_path, write_side_effects=True)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {bad_path.name}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {bad_path.name}")
+                self.assertEqual(out["exit_code"], monitor.EXIT_LAYOUT)
+                self.assertTrue(any(bad_col in w for w in out.get("layout_warnings", [])), out)
+                self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+                self.assertFalse(excl_path.exists())
+
+        # Missing required column + unknown column (len(tsv_cols) > 1) reports both in layout_warnings
+        raw_miss_and_typo = self.tmp / "raw_miss_typo.tsv"
+        raw_miss_and_typo.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tdmg\n"
+            "1-93000001\tWA1CAAFY5R2003001\tFront end\n",
+            encoding="utf-8",
+        )
+        rc, out = run_raw("plan", raw_miss_and_typo)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+        self.assertTrue(any("dmg" in w for w in out.get("layout_warnings", [])), out)
+
+        # 2) Duplicate column names in raw.tsv header (`status` and `damage`)
+        for fname, hdr, row, dup_col in [
+            (
+                "raw_dup_status.tsv",
+                "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\tstatus\tstatus",
+                "1-93000001\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tStationary\tRun and Drive",
+                "status",
+            ),
+            (
+                "raw_dup_damage.tsv",
+                "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\tdamage\tdamage",
+                "1-93000001\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tWater/Flood\tFront end",
+                "damage",
+            ),
+        ]:
+            p = self.tmp / fname
+            p.write_text(f"# all=1 observed_at=2026-12-28T06:00:00Z\n{hdr}\n{row}\n", encoding="utf-8")
+            for subcmd in ("plan", "build"):
+                with mock.patch.object(monitor, "evaluate_lots", side_effect=AssertionError("evaluate_lots must not run")):
+                    rc, out = run_raw(subcmd, p, write_side_effects=True)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {fname}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {fname}")
+                self.assertTrue(any(dup_col in w for w in out.get("layout_warnings", [])), out)
+                self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+
+        # 3) Empty column name in raw.tsv header (double Tab and trailing Tab)
+        for fname, hdr, row in [
+            (
+                "raw_double_tab_hdr.tsv",
+                "lot_id\t\tvin\tmileage\tseller\tseller_approved\tsale_doc",
+                "1-93000001\t\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)",
+            ),
+            (
+                "raw_trailing_tab_hdr.tsv",
+                "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\t",
+                "1-93000001\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\t",
+            ),
+        ]:
+            p = self.tmp / fname
+            p.write_text(f"# all=1 observed_at=2026-12-28T06:00:00Z\n{hdr}\n{row}\n", encoding="utf-8")
+            for subcmd in ("plan", "build"):
+                with mock.patch.object(monitor, "evaluate_lots", side_effect=AssertionError("evaluate_lots must not run")):
+                    rc, out = run_raw(subcmd, p, write_side_effects=True)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {fname}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {fname}")
+                self.assertTrue(out.get("layout_warnings"), out)
+                self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+
+        # 4) Extra Tab in data row shifting `Water/Flood` past valid `lot_id`/`vin`/`mileage`
+        raw_extra_tab = self.tmp / "raw_extra_tab.tsv"
+        raw_extra_tab.write_text(
+            "# all=2 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\tdamage\n"
+            "1-93000001\tWA1CAAFY5R2003001\t18,000 mi Actual\tGeico\tyes\tSalvage (OH)\tFront end\n"
+            "1-93000002\tWA1CAAFY7R2003002\t19,000 mi Actual\tGeico\tyes\tSalvage (OH)\tCollision\tWater/Flood\n",
+            encoding="utf-8",
+        )
+        for subcmd in ("plan", "build"):
+            with mock.patch.object(monitor, "evaluate_lots", side_effect=AssertionError("evaluate_lots must not run")):
+                rc, out = run_raw(subcmd, raw_extra_tab, write_side_effects=True)
+            self.assertEqual(rc, monitor.EXIT_LAYOUT, subcmd)
+            self.assertEqual(out["status"], "layout_error", subcmd)
+            self.assertEqual(len(out["layout_warnings"]), 1, out)  # no duplicated extra-tab warning
+            self.assertIn("3", out["layout_warnings"][0])
+            self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+            self.assertFalse(excl_path.exists())
+
+        # 5) M1 verification across ALL `--raw` error categories (never `"status": "ok"` when exit_code != 0)
+        # 5a) EXIT_LAYOUT (4): spaces instead of Tab, broken lot_id, broken vin, explicit layout_error with empty layout_warnings
+        raw_spaces = self.tmp / "raw_m1_spaces.tsv"
+        raw_spaces.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id vin mileage seller seller_approved sale_doc\n"
+            "1-93000001 WA1CAAFY5R2003001 18k Geico yes Salvage\n",
+            encoding="utf-8",
+        )
+        raw_bad_vin = self.tmp / "raw_m1_bad_vin.tsv"
+        raw_bad_vin.write_text(
+            "# all=2 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-93000001\tNOTAVIN\t18k\tGeico\tyes\tSalvage (OH)\n"
+            "1-93000002\tNOTAVIN\t20k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        raw_bad_id = self.tmp / "raw_m1_bad_id.tsv"
+        raw_bad_id.write_text(
+            "# all=2 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "BADID1\tWA1CAAFY5R2003001\t18k\tGeico\tyes\tSalvage (OH)\n"
+            "BADID2\tWA1CAAFY7R2003002\t20k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        raw_le_hdr = self.tmp / "raw_m1_le_hdr.tsv"
+        raw_le_hdr.write_text('# status=layout_error reason="Card DOM changed"\n', encoding="utf-8")
+        raw_le_json_empty_lw = self.tmp / "raw_m1_le_empty_lw.json"
+        raw_le_json_empty_lw.write_text(
+            json.dumps({"schema_version": 1, "status": "layout_error", "reason": "Empty LW", "layout_warnings": [], "lots": []}),
+            encoding="utf-8",
+        )
+        for p in (raw_spaces, raw_bad_vin, raw_bad_id, raw_le_hdr, raw_le_json_empty_lw):
+            for subcmd in ("plan", "build"):
+                rc, out = run_raw(subcmd, p)
+                self.assertEqual(rc, monitor.EXIT_LAYOUT, f"{subcmd} on {p.name}")
+                self.assertEqual(out["status"], "layout_error", f"{subcmd} on {p.name}")
+                self.assertTrue(out.get("layout_warnings"), f"{subcmd} on {p.name}")
+
+        # 5b) EXIT_INCOMPLETE (2): missing `# all=<N>` and unique-count mismatch with `All (N)` -> status == "incomplete"
+        raw_no_all = self.tmp / "raw_m1_no_all.tsv"
+        raw_no_all.write_text(
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-93000001\tWA1CAAFY5R2003001\t18k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        raw_count_mismatch = self.tmp / "raw_m1_mismatch.tsv"
+        raw_count_mismatch.write_text(
+            "# all=3 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tseller\tseller_approved\tsale_doc\n"
+            "1-93000001\tWA1CAAFY5R2003001\t18k\tGeico\tyes\tSalvage (OH)\n",
+            encoding="utf-8",
+        )
+        for p in (raw_no_all, raw_count_mismatch):
+            for subcmd in ("plan", "build"):
+                rc, out = run_raw(subcmd, p, write_side_effects=True)
+                self.assertEqual(rc, monitor.EXIT_INCOMPLETE, f"{subcmd} on {p.name}")
+                self.assertEqual(out["status"], "incomplete", f"{subcmd} on {p.name}")
+                self.assertEqual(out["exit_code"], monitor.EXIT_INCOMPLETE)
+                self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
+
+        # 5c) EXIT_BLOCKED (3): `# status=blocked` -> status == "blocked"
+        raw_blocked = self.tmp / "raw_m1_blocked.tsv"
+        raw_blocked.write_text("# status=blocked reason=Cloudflare\n", encoding="utf-8")
+        for subcmd in ("plan", "build"):
+            rc, out = run_raw(subcmd, raw_blocked)
+            self.assertEqual(rc, monitor.EXIT_BLOCKED, subcmd)
+            self.assertEqual(out["status"], "blocked", subcmd)
+            self.assertEqual(out["reason"], "Cloudflare", subcmd)
+
+        # 6) Valid cases remain EXIT_OK (0):
+        # 6a) `# all=0` with valid header -> EXIT_OK (while `# all=0` with unknown column -> EXIT_LAYOUT)
+        raw_zero_ok = self.tmp / "raw_zero_ok.tsv"
+        raw_zero_ok.write_text(
+            "# all=0 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\turl\n",
+            encoding="utf-8",
+        )
+        for subcmd in ("plan", "build"):
+            rc, out = run_raw(subcmd, raw_zero_ok)
+            self.assertEqual(rc, monitor.EXIT_OK, subcmd)
+            self.assertEqual(out["status"], "ok", subcmd)
+
+        raw_zero_typo = self.tmp / "raw_zero_typo.tsv"
+        raw_zero_typo.write_text(
+            "# all=0 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tmileage\tdmg\n",
+            encoding="utf-8",
+        )
+        rc, out = run_raw("plan", raw_zero_typo)
+        self.assertEqual(rc, monitor.EXIT_LAYOUT)
+        self.assertEqual(out["status"], "layout_error")
+
+        # 6b) Valid raw.tsv with ALL 18 MONITOR.md columns -> EXIT_OK (0)
+        raw_all_monitor_cols = self.tmp / "raw_all_monitor_cols.tsv"
+        raw_all_monitor_cols.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tvin\tyear\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\turl\n"
+            "1-93000010\tWA1CAAFY5R2003010\t2024\t261HP\t18,400 mi Actual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tCollision | Front end\tRun and Drive\t$12,000 - $17,000\t2026-12-30 14:30 GMT\t$500\t$15,000\tupcoming\thttps://bid.cars/en/lot/1-93000010\n",
+            encoding="utf-8",
+        )
+        for subcmd in ("plan", "build"):
+            rc, out = run_raw(subcmd, raw_all_monitor_cols)
+            self.assertEqual(rc, monitor.EXIT_OK, subcmd)
+            self.assertEqual(out["status"], "ok", subcmd)
+
+        # 6c) Valid raw.tsv with canonical schema/normalizer aliases -> EXIT_OK (0)
+        raw_canonical_aliases = self.tmp / "raw_canonical_aliases.tsv"
+        raw_canonical_aliases.write_text(
+            "# all=1 observed_at=2026-12-28T06:00:00Z\n"
+            "lot_id\tauction\ttitle\tyear\tvin\thorsepower\todometer_mi\tmileage_k\todometer_status\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tloss_type\tprimary_damage\tdamage\tsecondary_damage\tvehicle_status\tstatus\test_min_usd\test_max_usd\tauction_start_gmt\tauction_start_raw\tcurrent_bid_usd\tbuy_now_usd\tsale_status\tairbags\tkeys\turl\n"
+            "1-93000011\tCopart\t2024 Audi Q5\t2024\tWA1CAAFY7R2003011\t261\t18400\t18\tActual\tGeico\tyes\tSalvage (OH)\tyes\tColumbus (OH)\tCollision\tFront end\tFront end\tNone\tRun and Drive\tRun and Drive\t12000\t17000\t2026-12-30 14:30\tDec 30, 2026 14:30 GMT\t500\t15000\tupcoming\tIntact\tPresent\thttps://bid.cars/en/lot/1-93000011\n",
+            encoding="utf-8",
+        )
+        for subcmd in ("plan", "build"):
+            rc, out = run_raw(subcmd, raw_canonical_aliases)
+            self.assertEqual(rc, monitor.EXIT_OK, subcmd)
+            self.assertEqual(out["status"], "ok", subcmd)
+
 
 if __name__ == "__main__":
     unittest.main()

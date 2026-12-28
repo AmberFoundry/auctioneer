@@ -19,6 +19,13 @@
 
 ---
 
+## 2026-12-28 (UTC)
+
+- **Паритет структурной валидации `--raw` с `--details` и фикс `status` в ошибках валидации ([`tools/monitor.py`](tools/monitor.py)):**
+  - добавлен allowlist допустимых колонок `RAW_SEARCH_ALLOWED_COLUMNS` (колонки `MONITOR.md` Шаг 1 + канонические поля и алиасы из `schemas/raw_search.schema.json` / `_normalize_raw_lot_record`);
+  - усилена `validate_raw_search`: fail-fast с кодом `4` (`layout_error`) до `evaluate_lots`, NHTSA vPIC и записи снапшота/кэша при пустых именах колонок в заголовке TSV, неизвестных колонках, дубликатах колонок и строках данных с лишними табуляциями (`tsv_extra_column_rows`), с формированием предупреждения о лишних табуляциях в одном месте без дублирования;
+  - исправлен `_format_raw_validation_error`: при ненулевом `exit_code` поле `status` всегда выводится из кода выхода (`blocked` / `incomplete` / `layout_error` / `error`, никогда `"ok"`), а при `EXIT_LAYOUT` с пустым `layout_warnings` подставляется `[err]`; обновлены [`MONITOR.md`](MONITOR.md) и регрессионные автотесты в [`tests/test_monitor.py`](tests/test_monitor.py).
+
 ## 2026-12-27 (UTC)
 
 - **Устранение граничных кейсов загрузчиков `--raw` и `--details` в [`tools/monitor.py`](tools/monitor.py):**

@@ -51,6 +51,22 @@ LOT_ID_RE = re.compile(r"^[01]-\d+$")
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")
 
+RAW_SEARCH_ALLOWED_COLUMNS: set[str] = {
+    # Колонки TSV из MONITOR.md (Шаг 1)
+    "lot_id", "vin", "year", "hp", "mileage",
+    "seller", "seller_approved", "sale_doc", "export_ok",
+    "location", "damage", "status", "est",
+    "auction_start", "bid", "buy_now", "sale_status", "url",
+    # Канонические поля и алиасы из schemas/raw_search.schema.json / _normalize_raw_lot_record
+    "auction", "title", "horsepower",
+    "odometer_mi", "mileage_k", "odometer_status",
+    "loss_type", "primary_damage", "secondary_damage",
+    "vehicle_status", "est_min_usd", "est_max_usd",
+    "auction_start_gmt", "auction_start_raw",
+    "current_bid_usd", "buy_now_usd",
+    "airbags", "keys",
+}
+
 DETAIL_ALLOWED_COLUMNS: set[str] = {
     "lot_id", "vin", "status", "vehicle_status", "reason", "url", "observed_at",
     "seller", "seller_approved", "sale_doc", "export_ok",
@@ -1135,13 +1151,6 @@ def load_raw_search_input(path: Path) -> Any:
         counter_val = meta.get("counter_after") or meta.get("all") or meta.get("count")
         obs_at = meta.get("observed_at") or reg.utc_now_iso()
         ref_dt = _parse_iso_ref_dt(obs_at)
-        layout_warnings: list[str] = []
-        extra_rows = tsv_meta["extra_column_rows"]
-        if extra_rows:
-            layout_warnings.append(
-                "В TSV обнаружены строки с лишними табуляциями "
-                f"(выход за число колонок заголовка): строки {', '.join(str(x) for x in extra_rows)}."
-            )
         return {
             "schema_version": 1,
             "status": _normalize_control_status(meta.get("status", "ok")),
@@ -1149,8 +1158,8 @@ def load_raw_search_input(path: Path) -> Any:
             "calibrated": False,
             "source_mode": "tsv",
             "tsv_columns": tsv_columns,
-            "tsv_extra_column_rows": extra_rows,
-            "layout_warnings": layout_warnings,
+            "tsv_extra_column_rows": tsv_meta["extra_column_rows"],
+            "layout_warnings": [],
             "search_url": meta.get("search_url", ""),
             "observed_at": obs_at,
             "counter_before": int(meta["counter_before"]) if meta.get("counter_before") else (int(counter_val) if counter_val else None),
@@ -1290,21 +1299,33 @@ def load_raw_details_input(path: Path) -> Any:
 def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
     if not isinstance(raw, dict):
         return EXIT_LAYOUT, "Сырой JSON выдачи должен быть объектом."
+    raw_lw = raw.get("layout_warnings")
+    layout_warnings: list[str] = list(raw_lw) if isinstance(raw_lw, list) else ([str(raw_lw)] if raw_lw else [])
+
     status = raw.get("status")
     if status == "blocked":
         return EXIT_BLOCKED, raw.get("reason") or "Сайт заблокировал доступ / обнаружена капча."
     if status == "layout_error":
-        return EXIT_LAYOUT, raw.get("reason") or "Ошибка разметки сайта (layout_error)."
+        reason = str(raw.get("reason") or "Ошибка разметки сайта (layout_error).")
+        if reason not in layout_warnings:
+            layout_warnings.append(reason)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, reason
     if status == "incomplete":
         return EXIT_INCOMPLETE, raw.get("reason") or "Неполный сбор выдачи (All (N) не совпал)."
     if status != "ok":
-        return EXIT_LAYOUT, f"Неожиданный статус сырой выдачи: {status!r}"
+        msg = f"Неожиданный статус сырой выдачи: {status!r}"
+        layout_warnings.append(msg)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg
 
     lots = raw.get("lots")
     if not isinstance(lots, list):
-        return EXIT_LAYOUT, "Поле `lots` отсутствует или не является массивом."
+        msg = "Поле `lots` отсутствует или не является массивом."
+        layout_warnings.append(msg)
+        raw["layout_warnings"] = layout_warnings
+        return EXIT_LAYOUT, msg
 
-    layout_warnings = list(raw.get("layout_warnings") or [])
     is_tsv = raw.get("source_mode") == "tsv"
     counter_after = raw.get("counter_after")
     if is_tsv and counter_after is None:
@@ -1313,23 +1334,71 @@ def validate_raw_search(raw: dict[str, Any]) -> tuple[int, str | None]:
             "В TSV-выгрузке не указан заголовок `# all=<N>` (или `# counter_after=<N>`) со счётчиком All (N).",
         )
 
-    if is_tsv and "tsv_columns" in raw:
-        tsv_cols = {str(c).strip() for c in (raw.get("tsv_columns") or []) if str(c).strip()}
-        if tsv_cols or (counter_after is not None and int(counter_after) > 0) or lots:
-            missing_cols: list[str] = []
-            for req in ("lot_id", "vin"):
-                if req not in tsv_cols:
-                    missing_cols.append(req)
-            if not (tsv_cols & {"mileage", "odometer_mi", "mileage_k"}):
-                missing_cols.append("mileage|odometer_mi|mileage_k")
-            if missing_cols:
+    if is_tsv:
+        if "tsv_columns" in raw:
+            raw_tsv_cols = list(raw.get("tsv_columns") or [])
+            if raw_tsv_cols and any(not str(c).strip() for c in raw_tsv_cols):
                 msg = (
-                    f"TSV-заголовок не содержит обязательных колонок ({', '.join(missing_cols)}); "
-                    "проверьте разделитель Tab (`\\t`) и названия колонок."
+                    "TSV-заголовок содержит пустые имена колонок "
+                    "(проверьте двойные или висячие табуляции `\\t` в строке заголовка)."
                 )
                 layout_warnings.append(msg)
                 raw["layout_warnings"] = layout_warnings
                 return EXIT_LAYOUT, msg
+
+            tsv_cols = [str(c).strip() for c in raw_tsv_cols if str(c).strip()]
+            if tsv_cols or (counter_after is not None and int(counter_after) > 0) or lots:
+                tsv_col_set = set(tsv_cols)
+                unknown_cols = sorted(tsv_col_set - RAW_SEARCH_ALLOWED_COLUMNS)
+                missing_cols: list[str] = []
+                for req in ("lot_id", "vin"):
+                    if req not in tsv_col_set:
+                        missing_cols.append(req)
+                if not (tsv_col_set & {"mileage", "odometer_mi", "mileage_k"}):
+                    missing_cols.append("mileage|odometer_mi|mileage_k")
+                if missing_cols:
+                    msg = (
+                        f"TSV-заголовок не содержит обязательных колонок ({', '.join(missing_cols)}); "
+                        "проверьте разделитель Tab (`\\t`) и названия колонок."
+                    )
+                    layout_warnings.append(msg)
+                    if len(tsv_cols) > 1 and unknown_cols:
+                        layout_warnings.append(
+                            f"TSV-заголовок содержит неизвестные колонки: {', '.join(unknown_cols)}."
+                        )
+                    raw["layout_warnings"] = layout_warnings
+                    return EXIT_LAYOUT, msg
+
+                if unknown_cols:
+                    msg = f"TSV-заголовок содержит неизвестные колонки: {', '.join(unknown_cols)}."
+                    layout_warnings.append(msg)
+                    raw["layout_warnings"] = layout_warnings
+                    return EXIT_LAYOUT, msg
+
+                dup_cols = sorted(c for c, cnt in Counter(tsv_cols).items() if cnt > 1)
+                if dup_cols:
+                    msg = f"TSV-заголовок содержит дублирующиеся колонки: {', '.join(dup_cols)}."
+                    layout_warnings.append(msg)
+                    raw["layout_warnings"] = layout_warnings
+                    return EXIT_LAYOUT, msg
+
+        extra_rows = raw.get("tsv_extra_column_rows")
+        if extra_rows:
+            if isinstance(extra_rows, (list, tuple)):
+                rows_desc = ", ".join(str(x) for x in extra_rows)
+                msg = (
+                    "В TSV обнаружены строки с лишними табуляциями "
+                    f"(выход за число колонок заголовка): строки {rows_desc}."
+                )
+            else:
+                msg = (
+                    "В TSV обнаружены строки с лишними табуляциями "
+                    f"(выход за число колонок заголовка): {extra_rows}."
+                )
+            if msg not in layout_warnings:
+                layout_warnings.append(msg)
+            raw["layout_warnings"] = layout_warnings
+            return EXIT_LAYOUT, msg
 
     total_rows = len(lots)
     if total_rows > 0:
@@ -2025,14 +2094,20 @@ def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, A
 
 def _format_raw_validation_error(raw: Any, code: int, err: str | None) -> dict[str, Any]:
     raw_dict = raw if isinstance(raw, dict) else {}
-    status_label = raw_dict.get("status") or {
+    status_label = {
         EXIT_BLOCKED: "blocked",
         EXIT_INCOMPLETE: "incomplete",
         EXIT_LAYOUT: "layout_error",
     }.get(code, "error")
-    warnings = raw_dict.get("layout_warnings")
-    if not isinstance(warnings, list):
-        warnings = [err] if (code == EXIT_LAYOUT and err) else []
+    raw_warnings = raw_dict.get("layout_warnings")
+    if isinstance(raw_warnings, list):
+        warnings = list(raw_warnings)
+    elif raw_warnings:
+        warnings = [str(raw_warnings)]
+    else:
+        warnings = []
+    if code == EXIT_LAYOUT and not warnings and err:
+        warnings = [err]
     return {
         "status": status_label,
         "exit_code": code,
