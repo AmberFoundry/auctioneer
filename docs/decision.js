@@ -1,6 +1,6 @@
 // Решение владельца: просмотр всегда, запись через workflow_dispatch (CONTRACT.md §3–4).
-import {h, loadData, STATE, DECISION, usd, text, when} from './common.js?v=20261227-2';
-import {token} from './token.js?v=20261227-2';
+import {h, loadData, STATE, DECISION, usd, text, when} from './common.js?v=20261229-1';
+import {token} from './token.js?v=20261229-1';
 
 const HINT = {new: 'Ещё не разбирали', watching: 'Готовим оценку', bidding: 'Участвуем в торгах', rejected: 'Не интересен'};
 const POLL_MS = 4000, POLL_LIMIT_MS = 90000;

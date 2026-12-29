@@ -102,7 +102,7 @@ history:
 
 | Значение | Смысл | Корзина `board_bucket` на доске ([BOARD.md](BOARD.md)) |
 |---|---|---|
-| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал | `new` (только если поиск `active` и лот проходит текущие критерии; иначе `hidden_out_of_criteria` / `hidden_disappeared`) |
+| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал | `new` (только если поиск `active` и лот проходит текущие критерии; иначе `hidden_out_of_criteria`; при финальном `auction_state` — `sold` / `delisted`) |
 | **`watching`** | Отобран владельцем в наблюдение; готовим `HISTORY` / `REPAIR` / `VALUE` | `watching` (даже если поиск приостановлен или сузил критерии) |
 | **`bidding`** | Владелец участвует в торгах (или уже выиграл лот с `auction_state: won`) | `bidding` (пока не финальный) / `won` (при `auction_state: won`) |
 | **`rejected`** | Лот отклонён владельцем; исключён из плановых проверок по умолчанию | `rejected` (архив) |
@@ -134,7 +134,7 @@ rejected ──► watching | bidding | new
 | Публичный | **`pending_result`** | Торги прошли, итог не подтверждён (`On Approval` / `Result Pending`) | `MONITOR` / `HISTORY` / CLI |
 | Публичный | **`not_sold`** | Раунд завершился без продажи (и мы не участвовали / вышли из торгов) | `HISTORY` / CLI |
 | Публичный | **`sold`** | Подтверждённая продажа другому покупателю (или без нашего участия) | `MONITOR` / `HISTORY` / CLI |
-| Публичный | **`disappeared`** | Лот исчез из выдачи до подтверждённого результата | CLI / архивные карточки |
+| Публичный | **`delisted`** | Подтверждённое снятие лота с торгов / отмена выставления (`Delisted` / `Canceled` / `Withdrawn`; финальный статус, пока не открыт подтверждённый новый будущий раунд) | `HISTORY` / CLI |
 | Участнический | **`counteroffer`** | Страховая прислала встречное предложение по цене (`counteroffer_usd`) | **Только владелец** через `decide` |
 | Участнический | **`refused`** | Страховая отказала / выставила жёсткое «take it or leave it», мы не сошлись | **Только владелец** через `decide` |
 | Участнический | **`won`** | Мы выиграли лот (финальное состояние) | **Только владелец** через `decide` |
@@ -144,7 +144,7 @@ rejected ──► watching | bidding | new
 1. **Участнические статусы (`counteroffer`, `refused`, `won`) допустимы ТОЛЬКО при `decision: bidding`.**
    - Попытка поставить `--auction-state counteroffer|refused|won` лоту с `decision != bidding` завершится ошибкой (нужно в той же команде передать `--decision bidding`, если лот ещё не в `bidding`).
    - **Частая ошибка агентов при выходе из `bidding`:** если у лота сейчас `decision: bidding` и `auction_state: counteroffer` (или `refused`), команда с одним `--decision watching` или `--decision rejected` **упадёт с ошибкой валидации**, потому что `counteroffer`/`refused` останутся на лоте вне `bidding`. При выходе из `bidding` **обязательно** передайте публичный `--auction-state` (обычно `not_sold`, либо `upcoming`, если лот уже перевыставлен на новую дату, либо `sold`, если ушёл другому покупателю).
-2. **Защита от затирания:** `MONITOR` и `HISTORY` никогда не перезаписывают `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold`, `pending_result`, `not_sold`, `disappeared`) в рамках того же раунда.
+2. **Защита от затирания:** `MONITOR` и `HISTORY` никогда не перезаписывают `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold`, `pending_result`, `not_sold`, `delisted`) в рамках того же раунда, а финальный статус `delisted` не откатывается отстающими сигналами (переход `delisted → upcoming | live` допускается только при подтверждённом новом будущем раунде на том же `lot_id`).
 3. **Инвариант и автоочистка `counteroffer_usd`:** ненулевая сумма `counteroffer_usd` допускается **только** при паре `decision: bidding` + `auction_state: counteroffer` (попытка задать `--counteroffer` в другом статусе отклоняется `decide`, `apply-batch` и `audit`); при смене `--auction-state` с `counteroffer` на любой другой статус (или при открытии новой будущей даты торгов через единый гейткипер `apply_public_auction_state` в `MONITOR`/`HISTORY`) CLI автоматически сбрасывает `counteroffer_usd` в `null`.
 
 ---
@@ -155,15 +155,15 @@ rejected ──► watching | bidding | new
 python3 tools/registry.py decide \
   --lot <lot_id>[,<lot_id2>...] \
   [--decision new|watching|bidding|rejected] \
-  [--auction-state upcoming|live|pending_result|not_sold|sold|disappeared|counteroffer|refused|won] \
+  [--auction-state upcoming|live|pending_result|not_sold|sold|delisted|counteroffer|refused|won] \
   [--reason "Текст причины или комментария"] \
   [--v-limit <USD>] \
   [--counteroffer <USD>] \
   [--force] \
-  [--commit] [--push]
+  [--out /tmp/decide_report.json]
 ```
 
-*(На Windows, если `python3` не в `PATH`, используйте путь к установленному интерпретатору Python 3.)*
+*(На Windows, если `python3` не в `PATH`, используйте `python` или путь к установленному интерпретатору Python 3.)*
 
 | Флаг | Назначение и нюансы |
 |---|---|
@@ -174,12 +174,13 @@ python3 tools/registry.py decide \
 | `--v-limit` | Верхний предел ставки владельца в USD (`v_limit_usd`, округляется до целого). Передача `--v-limit 0` очищает поле (`null`). |
 | `--counteroffer` | Сумма встречного предложения страховой в USD (`counteroffer_usd`). Используется вместе с `--auction-state counteroffer`. Передача `--counteroffer 0` очищает поле. |
 | `--force` | Отключает проверку `ALLOWED_DECISION_TRANSITIONS` (например, для `bidding → new`). **Не отключает** инвариант участнических статусов. Использовать только по явному указанию владельца. |
-| `--commit` / `--push` | Автоматически делает `git add registry/`, коммит в `main` (`Decision update: N lot(s)`) и (с `--push`) пуш в `origin/main`. |
+| `--out` | Опциональный путь сохранения JSON-отчёта (`modified_files`, `commit_subject`, `commit_body`) для публикации в `main` через `tools/git_sync.py publish --from-report` (см. [GIT.md](GIT.md)). |
 
 Что делает команда автоматически:
 1. Валидирует существование лота, допустимость перехода `decision` и инвариант `auction_state`.
 2. Обновляет `registry/lots/<line>/<lot_id>.md` (включая `decision_at` в UTC).
 3. Синхронизирует сводную таблицу лотов в `registry/vehicles/<line>/<VIN>.md`.
+4. Возвращает в JSON точный список `modified_files`, `commit_subject` и `commit_body` для компонента `GIT` ([GIT.md](GIT.md)).
 
 ### Ручная правка паспорта автомобиля владельцем (`vehicle-set`)
 
@@ -194,10 +195,10 @@ python3 tools/registry.py vehicle-set \
   [--packages "convenience,panoramic_sunroof"] [--replace-packages] \
   [--sticker-source "Monroney PDF"] \
   [--evidence "Причина / ссылка на документ"] \
-  [--commit] [--push]
+  [--out /tmp/vehicle_set_report.json]
 ```
 
-Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN` и перерендеривает все связанные карточки лотов этого VIN.
+Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и возвращает `modified_files` / `commit_subject` / `commit_body` для `tools/git_sync.py publish --from-report` ([GIT.md](GIT.md)).
 
 ---
 
@@ -268,16 +269,19 @@ python3 tools/registry.py decide --lot 0-46141803 --decision watching --v-limit 
 ## 6. Протокол коммита для агента
 
 1. **Если владелец назвал VIN вместо `lot_id`:** найдите актуальный `lot_id` в `registry/vehicles/<line>/<VIN>.md` (если у VIN несколько лотов — уточните у владельца, к какому именно `lot_id` относится решение).
-2. **Обновите `main` до изменений:**
+2. **Обновите `main` до изменений через компонент `GIT` ([GIT.md](GIT.md)):**
    ```bash
-   git fetch origin && git rebase origin/main
+   python3 tools/git_sync.py sync
    ```
-3. **Выполните `tools/registry.py decide ...`** (без `--commit`, если хотите сначала проверить diff и аудит).
+3. **Выполните `tools/registry.py decide ... --out /tmp/decide_report.json`** *(или `apply-batch` / `vehicle-set` с `--out`)*.
 4. **Проверьте целостность реестра:**
    ```bash
    python3 tools/registry.py audit
    ```
-5. **Закоммитьте и запушьте в `main`:**
-   - включайте только изменённые файлы `registry/` (данные доски `docs/data.json` в `main` не коммитятся, см. [BOARD.md](BOARD.md));
+5. **Опубликуйте изменения в `main` через компонент `GIT` ([GIT.md](GIT.md)):**
+   ```bash
+   python3 tools/git_sync.py publish --from-report /tmp/decide_report.json
+   ```
+   - в коммит попадают строго файлы `modified_files` из `registry/` (данные доски `docs/data.json` в `main` не коммитятся, см. [BOARD.md](BOARD.md));
    - **НЕ добавляйте запись в [CHANGELOG.md](CHANGELOG.md)** — решения владельца по лотам в системный журнал не вносятся ([AGENTS.md](AGENTS.md));
    - никаких веток `lot/*`, PR и force push.

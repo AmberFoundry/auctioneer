@@ -1,8 +1,8 @@
-import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20261227-2';
+import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20261229-1';
 /* global d3 */
 
 const restoreScroll = keepScroll('board');
-const SIGNAL = {no_export: 'экспорт запрещён', check_2020_mfg: 'уточнить год выпуска', excise_over_6y: 'акциз ×3 (+~$2 300)', no_keys: 'нет ключей', likely_insurance: 'вероятно страховая', relist: 'выставлен повторно', disappeared: 'исчез из выдачи', search_suspended: 'поиск приостановлен', out_of_criteria: 'вне критериев', counteroffer: 'встречное предложение', bidding_refused: 'отказ продавца', bidding_not_sold: 'не продан'};
+const SIGNAL = {no_export: 'экспорт запрещён', check_2020_mfg: 'уточнить год выпуска', excise_over_6y: 'акциз ×3 (+~$2 300)', no_keys: 'нет ключей', likely_insurance: 'вероятно страховая', relist: 'выставлен повторно', search_suspended: 'поиск приостановлен', out_of_criteria: 'вне критериев', counteroffer: 'встречное предложение', bidding_refused: 'отказ продавца', bidding_not_sold: 'не продан'};
 const UI_KEY = 'auctioneer_board_filters';
 const ui = {line: '', state: 'upcoming', sort: 'time', exp: false};
 try { Object.assign(ui, JSON.parse(sessionStorage.getItem(UI_KEY) || '{}')); } catch { /* фильтры по умолчанию */ }

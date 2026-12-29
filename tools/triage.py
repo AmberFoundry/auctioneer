@@ -8,13 +8,13 @@ ONLY objective facts in `registry/vehicles/<line>/<VIN>.md` without ever modifyi
 
 Non-matching `decision: new` lots (such as confirmed `SE` or `SEL` on `vw-tiguan-2021-2021`)
 are automatically deactivated via `evaluate_lot_against_search()` into `hidden_out_of_criteria`
-on the JSON board (`docs/data.json`), web UI, `HISTORY`, `SCORING`, and future `MONITOR` runs.
+on the JSON board (`docs/data.json`), web UI, `SCORING`, and future `MONITOR` runs.
 
 Subcommands:
   plan          List active lots requiring visual/sticker trim or manufacture_year verification.
   fetch-photos  Download high-res SSR photo galleries (VinScan.ge / Bid Rider) without a browser.
-  apply         Validate and apply JSON/TSV triage observations to registry/vehicles/, recompute D,
-                and optionally commit/push to main.
+  apply         Validate and apply JSON/TSV triage observations to registry/vehicles/ locally
+                (use `tools/git_sync.py publish --from-report` to commit/push to main).
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ import argparse
 import csv
 import json
 import re
-import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -171,7 +170,7 @@ def build_triage_plan(
 
         dec = str(lot.get("decision") or "new")
         astate = str(lot.get("auction_state") or "upcoming")
-        if dec not in allowed_decisions or astate in reg.FINAL_AUCTION_STATES or astate == "disappeared":
+        if dec not in allowed_decisions or astate in reg.FINAL_AUCTION_STATES:
             continue
 
         is_active_search = str(scfg.get("status") or "active") == "active"
@@ -421,10 +420,30 @@ def apply_triage_observations(
                 "requires_owner_decision": requires_owner_decision,
             })
 
+    modified_files: set[str] = set()
     if write and touched_vins:
         for vin in sorted(touched_vins):
-            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
-            reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
+            vobj = vehicles[vin]
+            vpath = reg.vehicle_card_path(repo_root, str(vobj["line"]), vin)
+            old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
+            reg.save_vehicle_card(repo_root, vobj, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            if vpath.exists() and vpath.read_text(encoding="utf-8") != old_v:
+                modified_files.add(vpath.relative_to(repo_root).as_posix())
+            changed_lids = reg.rerender_lots_for_vin(
+                repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg
+            )
+            for rlid in changed_lids:
+                rlot = lots.get(rlid)
+                if rlot is not None:
+                    rpath = reg.lot_card_path(repo_root, str(rlot["line"]), rlid)
+                    modified_files.add(rpath.relative_to(repo_root).as_posix())
+
+    kept_active_count = sum(1 for x in lot_outcomes if x["outcome"] == "kept_active")
+    deactivated_count = sum(1 for x in lot_outcomes if x["outcome"] == "deactivated_out_of_criteria")
+    commit_subject = (
+        f"Passport triage: {len(touched_vins)} vehicles "
+        f"(active: {kept_active_count}, deactivated: {deactivated_count})"
+    )
 
     return {
         "schema_version": 1,
@@ -433,36 +452,14 @@ def apply_triage_observations(
         "written": bool(write and touched_vins),
         "vehicles_updated_count": len(touched_vins),
         "lots_updated_count": len(rerendered_lids),
-        "kept_active_count": sum(1 for x in lot_outcomes if x["outcome"] == "kept_active"),
-        "deactivated_count": sum(1 for x in lot_outcomes if x["outcome"] == "deactivated_out_of_criteria"),
+        "kept_active_count": kept_active_count,
+        "deactivated_count": deactivated_count,
         "vehicles": updated_vehicles,
         "lots": lot_outcomes,
+        "modified_files": sorted(modified_files),
+        "commit_subject": commit_subject,
+        "commit_body": "",
     }
-
-
-def _git_commit_triage(repo_root: Path, report: dict[str, Any], *, push: bool) -> bool:
-    def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(cmd, cwd=str(repo_root), text=True, capture_output=True, check=True)
-
-    cur_branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-    if cur_branch != "main":
-        _run(["git", "checkout", "main"])
-    _run(["git", "add", "--", "registry/"])
-    staged = _run(["git", "diff", "--cached", "--name-only"]).stdout.strip()
-    if not staged:
-        return False
-    subject = (
-        f"Passport triage: {report['vehicles_updated_count']} vehicles "
-        f"(active: {report['kept_active_count']}, deactivated: {report['deactivated_count']})"
-    )
-    _run(["git", "commit", "-m", subject])
-    _run(["git", "fetch", "origin"])
-    behind = int(_run(["git", "rev-list", "--count", "HEAD..origin/main"]).stdout.strip() or "0")
-    if behind > 0:
-        _run(["git", "rebase", "origin/main"])
-    if push:
-        _run(["git", "push", "origin", "main"])
-    return True
 
 
 def fetch_triage_photos(
@@ -697,12 +694,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
         write=do_write,
         force=bool(args.force),
     )
-    report["committed"] = False
-    if do_write and args.commit:
-        report["committed"] = _git_commit_triage(repo_root, report, push=bool(args.push))
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.out:
-        Path(args.out).write_text(payload, encoding="utf-8", newline="\n")
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8", newline="\n")
     print(payload, end="")
     return EXIT_OK
 
@@ -738,14 +734,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_fetch.add_argument("--out", default=None, help="Optional output path for photo manifest JSON")
     sp_fetch.set_defaults(func=cmd_fetch_photos)
 
-    sp_apply = sub.add_parser("apply", help="Apply JSON/TSV passport triage observations to registry/vehicles/.")
+    sp_apply = sub.add_parser("apply", help="Apply JSON/TSV passport triage observations to registry/vehicles/ locally.")
     sp_apply.add_argument("--obs", required=True, nargs="+", help="Path(s) to triage observations JSON or TSV")
     sp_apply.add_argument("--write", action="store_true", help="Persist updates to registry/")
     sp_apply.add_argument("--dry-run", action="store_true", help="Validate and preview outcomes without writing files")
     sp_apply.add_argument("--force", action="store_true", help="Allow overwriting an equal-rank triage fact with new evidence")
-    sp_apply.add_argument("--commit", action="store_true", help="Commit changes to main (requires --write)")
-    sp_apply.add_argument("--push", action="store_true", help="Push main after commit (requires --commit)")
-    sp_apply.add_argument("--out", default=None, help="Optional output path for triage report JSON")
+    sp_apply.add_argument("--out", default=None, help="Optional output path for triage report JSON (consumable by git_sync.py publish --from-report)")
     sp_apply.set_defaults(func=cmd_apply)
 
     return p

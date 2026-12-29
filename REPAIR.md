@@ -128,9 +128,11 @@ R = sum(w_i * r_i) / sum(w_i)
 # 1. Проверить, какие лоты ждут визуального разбора R
 python3 tools/scoring.py plan --axis repair [--lots 0-46141803]
 
-# 2. Записать результаты осмотра приборки, карты кузова и 5 узлов R (формат: schemas/raw_scoring.schema.json)
+# 2. Синхронизировать main и записать результаты осмотра приборки, карты кузова и 5 узлов R (формат: schemas/raw_scoring.schema.json)
+python3 tools/git_sync.py sync
 python3 tools/scoring.py repair --obs /tmp/raw_repair.json --lots 0-46141803 --write --out /tmp/repair_report.json
+# (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/repair_report.json --out /tmp/repair_pub.json [--dry-run])
 
-# 3. Закоммитить карточки и обновлённый BOARD.md в main
-python3 tools/scoring.py publish --report /tmp/repair_report.json [--dry-run]
+# 3. Опубликовать изменённые карточки в main через компонент GIT (см. GIT.md)
+python3 tools/git_sync.py publish --from-report /tmp/repair_report.json
 ```

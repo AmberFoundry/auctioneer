@@ -647,6 +647,106 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             # Clear (Parts Only) -> parts_only (is_clean_title=False) -> copart_salvage fee schedule
             self.assertEqual(by_id["1-78334582"]["value"]["fees_at_ref_bid"]["schedule"], "copart_salvage")
 
+    def test_scoring_publish_and_write_report_contract_with_git_sync(self) -> None:
+        import git_sync  # noqa: WPS433
+        import registry as reg  # noqa: WPS433
+
+        with tempfile.TemporaryDirectory(prefix="auctioneer_score_gitsync_") as tmp:
+            root = Path(tmp) / "repo"
+            origin = Path(tmp) / "origin.git"
+            scratch = Path(tmp) / "scratch"
+            root.mkdir()
+            origin.mkdir()
+            scratch.mkdir()
+            shutil.copytree(REPO_ROOT / "rules", root / "rules")
+            shutil.copytree(REPO_ROOT / "searches", root / "searches")
+            for sf in (root / "searches").glob("*.yaml"):
+                sf.write_text(
+                    re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            v = {
+                "schema_version": 3, "entity": "vehicle", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "vehicle": {"make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": 2021, "manufacture_date_raw": "04/21", "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                "provenance": {"manufacture_year": {"source": "door_sticker", "actor": "triage", "lot_id": "1-78334576", "verified_at": "2026-12-22T07:06:00Z", "evidence": "04/21"}},
+                "external_history_rounds": [],
+            }
+            l = {
+                "schema_version": 3, "entity": "lot", "lot_id": "1-78334576", "vin": "WA1BAAFY1M2137977", "line": "audi-q5-2021-2024",
+                "platform": "Copart", "url": "https://bid.cars/en/lot/1-78334576",
+                "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+                "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+                "v_limit_usd": None, "counteroffer_usd": None,
+                "listing": {"mileage_k": 24, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Farmers", "seller_approved": True, "seller_status": "insurer", "sale_doc": "ST (VA)", "export_ok": True, "location": "Fredericksburg (VA)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 10580, "est_max_usd": 14480, "auction_start_gmt": "2026-12-30 15:00", "current_bid_usd": 2400, "buy_now_usd": None, "open_questions": []},
+                "media": None, "history": None, "repair": None, "value": None,
+            }
+            reg.save_vehicle_card(root, v, [l])
+            reg.save_lot_card(root, l, v, sibling_lots=[l])
+
+            def _git(cwd: Path, *args: str) -> str:
+                return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True).stdout.strip()
+
+            _git(origin, "init", "--bare", "-b", "main")
+            _git(root, "init", "-b", "main")
+            _git(root, "config", "user.name", "Scoring Bot")
+            _git(root, "config", "user.email", "scoring@example.com")
+            _git(root, "remote", "add", "origin", str(origin))
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "Seed")
+            _git(root, "push", "-u", "origin", "main")
+
+            # 1) scoring.py repair (read-only) -> scoring.py publish --out -> git_sync publish --from-report
+            obs_r = scratch / "obs_r.json"
+            obs_r.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-29T10:00:00Z",
+                "lots": [{
+                    "lot_id": "1-78334576",
+                    "restoration_risk": {
+                        "dashboard": {"ignition_state": "engine_running", "warnings": []},
+                        "body_map": {"front_bumper": "deformed"},
+                        "scores": {
+                            "structure": {"score": 25, "reason": "OK"},
+                            "srs": {"score": 0, "reason": "OK"},
+                            "powertrain": {"score": 0, "reason": "OK"},
+                            "suspension_steering": {"score": 0, "reason": "OK"},
+                            "electronics_adas": {"score": 25, "reason": "OK"},
+                        },
+                    },
+                }],
+            }), encoding="utf-8")
+            rep_r = scratch / "rep_r.json"
+            pub_r = scratch / "pub_r.json"
+            self.assertEqual(sc.main(["--repo-root", str(root), "repair", "--obs", str(obs_r), "--lots", "1-78334576", "--out", str(rep_r)]), 0)
+            self.assertEqual(sc.main(["--repo-root", str(root), "publish", "--report", str(rep_r), "--out", str(pub_r)]), 0)
+            pub_data = json.loads(pub_r.read_text(encoding="utf-8"))
+            self.assertTrue(pub_data["published"])
+            self.assertNotIn("committed", pub_data)
+            self.assertIn("registry/lots/audi-q5-2021-2024/1-78334576.md", pub_data["modified_files"])
+            self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1BAAFY1M2137977.md", pub_data["modified_files"])
+            self.assertTrue(pub_data["commit_subject"].startswith("Scoring (REPAIR) "))
+            self.assertEqual(git_sync.main(["publish", "--repo-root", str(root), "--from-report", str(pub_r)]), 0)
+            self.assertEqual(_git(root, "status", "--porcelain"), "")
+
+            # 2) scoring.py value --write --out -> git_sync publish --from-report directly
+            obs_v = scratch / "obs_v.json"
+            obs_v.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-29T10:05:00Z",
+                "lots": [{
+                    "lot_id": "1-78334576",
+                    "value_inputs": {"repair_expected_usd": 3000, "effective_market_value_usd": 22000},
+                }],
+            }), encoding="utf-8")
+            rep_v = scratch / "rep_v.json"
+            self.assertEqual(sc.main(["--repo-root", str(root), "value", "--obs", str(obs_v), "--lots", "1-78334576", "--write", "--out", str(rep_v)]), 0)
+            v_data = json.loads(rep_v.read_text(encoding="utf-8"))
+            self.assertIn("registry/lots/audi-q5-2021-2024/1-78334576.md", v_data["modified_files"])
+            self.assertTrue(v_data["commit_subject"].startswith("Scoring (VALUE) "))
+            self.assertEqual(git_sync.main(["publish", "--repo-root", str(root), "--from-report", str(rep_v)]), 0)
+            self.assertEqual(_git(root, "status", "--porcelain"), "")
+            self.assertEqual(len(_git(root, "log", "--oneline").splitlines()), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

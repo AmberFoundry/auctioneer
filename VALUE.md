@@ -165,9 +165,11 @@ Copart Salvage, `b = \$10 000`, брокер `\$350`, логистика `\$2 35
 python3 tools/scoring.py calc-v --profile audi-q5-2021-2024 --auction Copart --state VA \
   --year 2022 --bid 10000 --repair-expected 3000 --repair-high 5000 --market 24000
 
-# 2. Расчёт и запись V для конкретных лотов (формат: schemas/raw_scoring.schema.json)
+# 2. Синхронизировать main и записать V для конкретных лотов (формат: schemas/raw_scoring.schema.json)
+python3 tools/git_sync.py sync
 python3 tools/scoring.py value --obs /tmp/raw_value.json --lots 0-46141803 --write --out /tmp/value_report.json
+# (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/value_report.json --out /tmp/value_pub.json [--dry-run])
 
-# 3. Закоммитить обновлённые карточки и BOARD.md в main
-python3 tools/scoring.py publish --report /tmp/value_report.json [--dry-run]
+# 3. Опубликовать изменённые карточки в main через компонент GIT (см. GIT.md)
+python3 tools/git_sync.py publish --from-report /tmp/value_report.json
 ```

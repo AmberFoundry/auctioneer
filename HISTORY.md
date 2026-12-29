@@ -18,12 +18,10 @@
 
 - Запуск ручной: по запросу в чате. Расписания нет.
 - Методику может выполнять агент или человек; машиночитаемый реестр источников, весов и порогов верификации хранится в [rules/history_sources.yaml](rules/history_sources.yaml).
-- **Область по умолчанию:** проверяются все незавершённые лоты из `registry/lots/<line>/<lot_id>.md`, у которых `auction_state not in (sold, won)` и:
-  - `decision in (bidding, watching)` (всегда в приоритете, даже если поиск приостановлен);
-  - либо `decision == new` для поисков со `status: active` (проходящие текущие критерии поиска).
-- Приоритет обработки: сначала `bidding`, затем `watching`, затем `new`; внутри группы — по ближайшему событию торгов.
-- Лоты со статусом **`decision: rejected`** или финальным **`auction_state: sold | won`** исключаются по умолчанию, но могут быть явно возвращены в запуск по `--lots` (номеру лота или VIN).
-- Уточнения (перечень лотов/VIN, поиск `--search`, `--decision bidding,watching`, ближайшие N часов до торгов, профиль среды `--env local_browser|cloud_browser|http_direct` и т. п.) передаются в запросе.
+- **Область по умолчанию:** `HISTORY` является полным и независимым владельцем жизненного цикла торгов и **не зависит от `searches/*.yaml` и текущих критериев поиска**. Проверяются **все** незавершённые лоты из `registry/lots/<line>/<lot_id>.md`, у которых `decision != rejected` (`new`, `watching`, `bidding`) и `auction_state not in (sold, won, delisted)` — независимо от статуса поиска (`active`/`suspended`/`retired`), сужения критериев или ручного добавления лота.
+- **Приоритет обработки:** сначала `bidding`, затем `watching`, затем `new`; внутри каждой группы наверх поднимаются лоты, требующие закрытия жизненного цикла (`needs_lifecycle_check = true`: просроченные `is_overdue` с `auction_start_gmt < now`, отставшие от свежей выдачи `MONITOR` более чем на 1 час `is_stale_listing`, либо находящиеся в `auction_state: pending_result`; для них автоматически выставляется `needs_escalation = true`), затем по ближайшему событию торгов и `lot_id`.
+- Лоты со статусом **`decision: rejected`** или финальным **`auction_state: sold | won | delisted`** исключаются по умолчанию, но могут быть явно возвращены в запуск по `--lots` (номеру лота или VIN).
+- Уточнения (перечень лотов/VIN, фильтр по линейке `--search <line>` строго по `lot.line` без чтения `searches/*.yaml`, `--decision bidding,watching`, ближайшие N часов до торгов, профиль среды `--env local_browser|cloud_browser|http_direct` и т. п.) передаются в запросе.
 - Куда публиковать результат — раздел 9.3.
 
 ## 2. Входные данные и единица наблюдения
@@ -84,6 +82,7 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
 | Result Pending | Окончательный результат пока неизвестен. |
 | Not Sold / Unsold | Источник однозначно сообщает, что конкретное событие не завершилось продажей. |
 | Sold | Подтверждённая окончательная продажа в рамках конкретного события. |
+| Delisted / Canceled / Removed / Withdrawn | Источник явно подтверждает снятие лота с торгов или отмену выставления (`auction_state: delisted`, финальный статус до появления нового подтверждённого будущего раунда; статусы `No records` и `Unavailable` **никогда** не переводят лот в `delisted`). |
 | Relisted | Автомобиль снова выставлен; фиксировать дату и номер лота. |
 | Unknown / Conflict | Данных недостаточно либо источники не согласуются. |
 
@@ -470,12 +469,13 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
 - **Карточка лота `registry/lots/<line>/<lot_id>.md` (SSOT лота):**
   - обновляется машиночитаемый блок `history` во frontmatter (включая `iaai_item_id`, актуальные `current_bid_usd`, `seller_reserve_usd`, `buy_now_usd`, `sale_type`, `timed_at_gmt`, `live_at_gmt`, `rounds[]`, `sources[]`, `coverage`, `unresolved_conflicts`, `last_checked_at`) и человекочитаемые таблицы в теле карточки;
   - в `history.sources[]` (`[{id, name, url}]`) и строку `**Источники истории:**` попадают **только** источники, где реально найдена страница VIN/лота (`coverage: Data found` и конкретный URL страницы, не корневой домен); источники со статусом `No records` (например, отсутствующая страница VIN в FinalBid) или `Unavailable (*)` в `history.sources[]` **не добавляются** (и удаляются оттуда, если страница исчезла);
-  - обновляется публичный `auction_state` (`upcoming | live | pending_result | not_sold | sold | disappeared`) строго через единый гейткипер ядра `tools/registry.py:apply_public_auction_state` — **без затирания** участнических `won` / `counteroffer` / `refused` в том же раунде (при открытии нового будущего раунда с учётом `HH:MM` гейткипер переводит статус и автоматически обнуляет `counteroffer_usd`) и **без изменения `decision` владельца**; перед чтением карточек `publish` синхронизирует `main` (`git fetch` + `rebase --autostash`).
+  - обновляется публичный `auction_state` (`upcoming | live | pending_result | not_sold | sold | delisted`) строго через единый гейткипер ядра `tools/registry.py:apply_public_auction_state` — **без затирания** участнических `won` / `counteroffer` / `refused` в том же раунде (при открытии нового будущего раунда с учётом `HH:MM` гейткипер переводит статус и автоматически обнуляет `counteroffer_usd`) и **без изменения `decision` владельца**; при `Unknown` / `No records` / `Unavailable` статус лота не изменяется (`incoming_public_auction_state: null`).
 - **Карточка автомобиля `registry/vehicles/<line>/<VIN>.md` (SSOT автомобиля):**
   - внешние архивные раунды прошлых лет, относящиеся к другим/неизвестным `lot_id` (не имеющим собственной карточки в `registry/lots/`), сохраняются в `external_history_rounds[]`;
   - пересобирается автогенерируемая таблица `## Лоты`.
-- **Сводная доска `BOARD.md` и метрики `state/source_metrics.json`:**
-  - пересобирается [BOARD.md](BOARD.md) и обновляется `state/source_metrics.json` в том же коммите в `main`.
+- **Метрики и синхронизация в `main` ([GIT.md](GIT.md)):**
+  - `tools/history.py publish` работает строго локально (без встроенного `git`): обновляет `registry/lots/`, `registry/vehicles/` и `state/source_metrics.json`, и возвращает `modified_files`, `commit_subject`, `commit_body` (с сохранением в `--out <path>`);
+  - синхронизация перед локальной записью (`python3 tools/git_sync.py sync`) и точечная публикация в `main` (`python3 tools/git_sync.py publish --from-report <path>`) выполняются через компонент `GIT` ([GIT.md](GIT.md)); сводная доска является производной JSON-проекцией (`docs/data.json`, не коммитится, см. [BOARD.md](BOARD.md)).
 
 ## 10. Хранение машиночитаемых данных и минимальная структура записи
 
@@ -487,7 +487,9 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
   - `python3 tools/history.py plan --env local_browser --out /tmp/history_plan.json` *(фильтры: `--search`, `--decision bidding,watching`, `--lots`, `--upcoming-hours`, `--only-unverified`, `--mode baseline|recheck|calibration`)*;
   - `python3 tools/history.py fetch-http --plan /tmp/history_plan.json --out /tmp/raw_http.json` *(прямой опрос `http_ssr`-источников без браузера)*;
   - `python3 tools/history.py build --raw /tmp/raw_http.json --raw /tmp/raw_browser.json --out /tmp/history_report.json` *(нормализация денег/TZ, предохранители, расчёт отметок и diff `было → стало`, рендер таблиц и сводки)*;
-  - `python3 tools/history.py publish --report /tmp/history_report.json` *(поддерживает `--dry-run`; обновляет `registry/lots/`, `registry/vehicles/`, `state/source_metrics.json`, `BOARD.md` и коммитит в `main`)*;
+  - `python3 tools/git_sync.py sync` *(синхронизация `main` перед локальной записью, см. [GIT.md](GIT.md))*;
+  - `python3 tools/history.py publish --report /tmp/history_report.json --out /tmp/history_publish.json` *(поддерживает `--dry-run`; локально обновляет `registry/lots/`, `registry/vehicles/`, `state/source_metrics.json` и возвращает `modified_files` / `commit_subject` / `commit_body`)*;
+  - `python3 tools/git_sync.py publish --from-report /tmp/history_publish.json` *(точечный коммит и пуш в `main` через компонент `GIT`, см. [GIT.md](GIT.md))*;
   - `python3 tools/history.py rank-sources --env local_browser` и `python3 tools/history.py audit --offline`.
 
 Минимальные поля одного наблюдения в карточке лота (`history`):

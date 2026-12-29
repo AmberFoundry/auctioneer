@@ -40,8 +40,8 @@ const data = await res.json();
 | `commit_sha` | `string \| null` | SHA коммита `main`, из которого собран `data.json` |
 | `repo` | `string` | `"AmberFoundry/auctioneer"` |
 | `workflow` | `object` | `{ apply_decision: "apply_decision.yml", branch: "main", input_name: "decisions_json" }` |
-| `rules` | `object` | Канонические константы переходов из `tools/registry.py`: `decisions`, `public_auction_states`, `participant_auction_states`, `final_auction_states`, `allowed_decision_transitions` |
-| `summary` | `object` | Счётчики: `vehicles_count`, `lots_count`, `bidding_count`, `watching_count`, `new_active_count`, `won_count`, `rejected_count`, `sold_count`, `new_disappeared_count`, `new_hidden_out_of_criteria_count` |
+| `rules` | `object` | Канонические константы переходов из `tools/registry.py`: `decisions`, `public_auction_states` (`upcoming`, `live`, `pending_result`, `not_sold`, `sold`, `delisted`), `participant_auction_states` (`counteroffer`, `refused`, `won`), `final_auction_states` (`sold`, `won`, `delisted`), `allowed_decision_transitions` |
+| `summary` | `object` | Счётчики: `vehicles_count`, `lots_count`, `bidding_count`, `watching_count`, `new_active_count`, `won_count`, `rejected_count`, `sold_count`, `delisted_count`, `new_hidden_out_of_criteria_count` |
 | `searches` | `Search[]` | Все поиски из `searches/*.yaml` (`id`, `line`, `status`, `suspended_at`, `suspended_reason`, `retired_at`, `retired_reason`, `site`, `counts: { bidding, watching, new_active, total_lots }`) |
 | `vehicles` | `Record<VIN, Vehicle>` | Словарь паспортов авто по 17-значному `VIN` (`make`, `model`, `year`, `manufacture_year`, `manufacture_date_raw`, `trim`, `engine`, `trim_display`, `body`, `drive`, `confirmed_packages[]`, `window_sticker_source`, `first_seen_at`, `provenance`, `external_history_rounds[]`, `lot_ids[]`, `notes`, `card_path`) |
 | `lots` | `Lot[]` | Массив **всех** лотов из `registry/lots/`, отсортированный по `lot_id` |
@@ -56,11 +56,11 @@ const data = await res.json();
 | `first_seen_at`, `last_seen_at`, `first_snapshot` | `string \| null` | Временные метки выдачи `bid.cars` |
 | `auction_state`, `decision`, `decision_reason`, `decision_at` | `string \| null` | Текущие статусы лота (см. [LOTS.md](../LOTS.md) §3) |
 | `v_limit_usd`, `counteroffer_usd` | `number \| null` | Лимит ставки владельца и сумма встречного предложения (USD) |
-| `board_bucket` | `string` | Каноническая секция доски: `"bidding" \| "watching" \| "new" \| "won" \| "sold" \| "rejected" \| "hidden_disappeared" \| "hidden_out_of_criteria"` |
+| `board_bucket` | `string` | Каноническая секция доски: `"bidding" \| "watching" \| "new" \| "won" \| "sold" \| "delisted" \| "rejected" \| "hidden_out_of_criteria"` |
 | `matched_active_searches`, `matches_active_search`, `out_of_criteria_reasons`, `search_suspended` | `array / bool` | Результат динамической оценки критериев активных поисков |
 | `sibling_lot_ids` | `string[]` | Другие `lot_id` того же `VIN` (признак `relist`) |
 | `effective` | `object` | Объединённые актуальные показатели (`history` приоритетнее `listing`): `current_bid_usd`, `seller_reserve_usd`, `buy_now_usd`, `sale_type`, `live_at_gmt`, `timed_at_gmt` |
-| `signals` | `string[]` | Машиночитаемые коды сигналов: `counteroffer`, `bidding_refused`, `bidding_not_sold`, `disappeared`, `search_suspended`, `out_of_criteria`, `relist`, `likely_insurance`, `no_export`, `check_2020_mfg`, `excise_over_6y`, `no_keys`, `srs_check` |
+| `signals` | `string[]` | Машиночитаемые коды сигналов: `counteroffer`, `bidding_refused`, `bidding_not_sold`, `search_suspended`, `out_of_criteria`, `relist`, `likely_insurance`, `no_export`, `check_2020_mfg`, `excise_over_6y`, `no_keys`, `srs_check` |
 | `listing` | `object` | Полный блок `listing` из YAML frontmatter карточки (данные `bid.cars`, включая `open_questions[]` слоя мониторинга; миниатюры вынесены в `media`) |
 | `media` | `object \| null` | Выделенный медиа-слой миниатюр (`thumb_url` — чистый URL первоисточника `vis.iaai.com`/`cs.copart.com`, URL `vinscan.ge/api/img` или локальный WebP fallback `thumbs/<lot_id>.webp`; `thumb_fallback_url`, `source`, `resolved_at`) |
 | `history` | `object \| null` | Полный блок `history` (включая `iaai_item_id`, `rounds[]`, `unresolved_conflicts[]`, `coverage` и **`sources[]`** — массив `[{ id, name, url }]` строго подтверждённых `Data found` источников, см. [LOTS.md](../LOTS.md) §2.2) |

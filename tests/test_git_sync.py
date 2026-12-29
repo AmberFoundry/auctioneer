@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
@@ -340,6 +341,96 @@ class TestGitSync(unittest.TestCase):
         self.assertFalse((self.work / ".git" / "rebase-merge").exists())
         self.assertFalse((self.work / ".git" / "rebase-apply").exists())
         self.assertEqual(_git(self.work, "status", "--porcelain").stdout.strip(), "")
+
+
+class TestToolsArchitectureInvariants(unittest.TestCase):
+    """AST-level checks verifying single GIT boundary, zero write_board, and decoupled HISTORY."""
+
+    TOOLS_DIR = REPO_ROOT / "tools"
+
+    @staticmethod
+    def _parse_ast(path: Path) -> ast.AST:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+    @staticmethod
+    def _imported_top_modules(tree: ast.AST) -> set[str]:
+        mods: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    mods.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        return mods
+
+    @staticmethod
+    def _has_git_command_invocation(tree: ast.AST) -> bool:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+                first = node.elts[0]
+                if isinstance(first, ast.Constant) and first.value == "git":
+                    return True
+        return False
+
+    def test_domain_tools_never_import_subprocess_or_invoke_git(self) -> None:
+        no_subprocess_tools = (
+            "monitor.py",
+            "history.py",
+            "triage.py",
+            "scoring.py",
+            "registry.py",
+            "domain_rules.py",
+            "vin_validator.py",
+        )
+        for fname in no_subprocess_tools:
+            path = self.TOOLS_DIR / fname
+            tree = self._parse_ast(path)
+            imported = self._imported_top_modules(tree)
+            self.assertNotIn("subprocess", imported, f"{fname} must not import subprocess")
+            self.assertFalse(self._has_git_command_invocation(tree), f"{fname} must not invoke git")
+
+        # Across ALL tools/*.py, git_sync.py is the ONLY module invoking git,
+        # and only git_sync.py + thumbs.py (for ffmpeg/cwebp) may import subprocess.
+        for path in sorted(self.TOOLS_DIR.glob("*.py")):
+            tree = self._parse_ast(path)
+            imported = self._imported_top_modules(tree)
+            if path.name not in ("git_sync.py", "thumbs.py"):
+                self.assertNotIn("subprocess", imported, f"{path.name} must not import subprocess")
+            if path.name != "git_sync.py":
+                self.assertFalse(
+                    self._has_git_command_invocation(tree),
+                    f"Only tools/git_sync.py may invoke git (found in {path.name})",
+                )
+
+    def test_no_write_board_or_render_board_in_tools(self) -> None:
+        for path in sorted(self.TOOLS_DIR.glob("*.py")):
+            tree = self._parse_ast(path)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.assertNotIn(node.name, ("write_board", "render_board"), f"Forbidden def in {path.name}")
+                elif isinstance(node, ast.Name):
+                    self.assertNotIn(node.id, ("write_board", "render_board"), f"Forbidden ref in {path.name}")
+                elif isinstance(node, ast.Attribute):
+                    self.assertNotIn(node.attr, ("write_board", "render_board"), f"Forbidden attr in {path.name}")
+
+    def test_history_is_decoupled_from_monitor_and_searches(self) -> None:
+        path = self.TOOLS_DIR / "history.py"
+        tree = self._parse_ast(path)
+        imported = self._imported_top_modules(tree)
+        self.assertNotIn("monitor", imported)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                self.assertNotIn(
+                    node.attr,
+                    ("load_searches", "evaluate_lot_against_search"),
+                    f"history.py must not call {node.attr}",
+                )
+            elif isinstance(node, ast.Name):
+                self.assertNotIn(
+                    node.id,
+                    ("load_searches", "evaluate_lot_against_search"),
+                    f"history.py must not reference {node.id}",
+                )
 
 
 if __name__ == "__main__":

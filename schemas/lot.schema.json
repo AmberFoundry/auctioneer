@@ -46,7 +46,7 @@
         "pending_result",
         "not_sold",
         "sold",
-        "disappeared",
+        "delisted",
         "counteroffer",
         "refused",
         "won"

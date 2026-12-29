@@ -173,23 +173,29 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(lot["v_limit_usd"], 13500)
         self.assertEqual(lot["counteroffer_usd"], 14500)
 
+        # Public/final state enum invariants (Stage 4: delisted replaces disappeared)
+        self.assertIn("delisted", reg.PUBLIC_AUCTION_STATES)
+        self.assertNotIn("disappeared", reg.PUBLIC_AUCTION_STATES)
+        self.assertIn("delisted", reg.FINAL_AUCTION_STATES)
+
         # Public history update must NOT downgrade `counteroffer` to `pending_result` in same round
         self.assertEqual(reg.merge_auction_state("counteroffer", "pending_result", "bidding"), "counteroffer")
-        # Public history update must NOT downgrade `won` to `sold`
+        self.assertEqual(reg.merge_auction_state("counteroffer", "delisted", "bidding"), "counteroffer")
+        # Public history update must NOT downgrade `won` to `sold` or `delisted`
         self.assertEqual(reg.merge_auction_state("won", "sold", "bidding"), "won")
-        # Terminal `sold` must NOT be downgraded by lagging public listings (`upcoming` / `pending_result` / `disappeared`)
+        self.assertEqual(reg.merge_auction_state("won", "delisted", "bidding"), "won")
+        # Terminal `sold` must NOT be downgraded by lagging public listings (`upcoming` / `pending_result` / `delisted`)
         self.assertEqual(reg.merge_auction_state("sold", "upcoming", "watching"), "sold")
         self.assertEqual(reg.merge_auction_state("sold", "pending_result", "new"), "sold")
-        self.assertEqual(reg.merge_auction_state("sold", "disappeared", "new"), "sold")
-        # Confirmed `not_sold` is preserved on `disappeared`, but still transitions to `upcoming` if relisted
-        self.assertEqual(reg.merge_auction_state("not_sold", "disappeared", "new"), "not_sold")
-        self.assertEqual(reg.merge_auction_state("not_sold", "disappeared", "watching"), "not_sold")
+        self.assertEqual(reg.merge_auction_state("sold", "delisted", "new"), "sold")
+        # Confirmed `delisted` is protected from lagging signals, but reopens on confirmed new future round
+        self.assertEqual(reg.merge_auction_state("delisted", "pending_result", "new"), "delisted")
+        self.assertEqual(reg.merge_auction_state("delisted", "not_sold", "watching"), "delisted")
+        self.assertEqual(reg.merge_auction_state("delisted", "upcoming", "new", has_new_future_round=False), "delisted")
+        self.assertEqual(reg.merge_auction_state("delisted", "upcoming", "new", has_new_future_round=True), "upcoming")
+        self.assertEqual(reg.merge_auction_state("delisted", "live", "watching", has_new_future_round=True), "live")
+        # Confirmed `not_sold` transitions to `upcoming` if relisted
         self.assertEqual(reg.merge_auction_state("not_sold", "upcoming", "watching"), "upcoming")
-        # `pending_result` on `disappeared`: preserved for watching/bidding, moved to disappeared for new/rejected
-        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "watching"), "pending_result")
-        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "bidding"), "pending_result")
-        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "new"), "disappeared")
-        self.assertEqual(reg.merge_auction_state("pending_result", "disappeared", "rejected"), "disappeared")
         # Refused -> upcoming allowed ONLY when genuinely new future round opens
         self.assertEqual(reg.merge_auction_state("refused", "not_sold", "bidding"), "refused")
         self.assertEqual(reg.merge_auction_state("refused", "upcoming", "bidding", has_new_future_round=True), "upcoming")
@@ -630,6 +636,128 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertNotIn("drive", v["provenance"])
         reg.save_vehicle_card(self.tmp, v, [])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_delisted_board_bucket_and_summary_counter(self) -> None:
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--auction-state", "delisted"]),
+            0,
+        )
+        bundle = reg.build_board_json(self.tmp)
+        self.assertIn("delisted", bundle["rules"]["public_auction_states"])
+        self.assertIn("delisted", bundle["rules"]["final_auction_states"])
+        self.assertNotIn("disappeared", bundle["rules"]["public_auction_states"])
+        self.assertEqual(bundle["summary"]["delisted_count"], 1)
+        self.assertEqual(bundle["summary"]["new_active_count"], 0)
+        self.assertNotIn("new_disappeared_count", bundle["summary"])
+        self.assertEqual(bundle["lots"][0]["board_bucket"], "delisted")
+        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
+
+    def test_pure_python_git_head_sha_reads_loose_packed_detached_and_none(self) -> None:
+        import subprocess
+
+        # 1) Non-git directory -> None
+        self.assertIsNone(reg._git_head_sha(self.tmp))
+
+        def _git(cwd: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True
+            ).stdout.strip()
+
+        repo = Path(tempfile.mkdtemp(prefix="auctioneer-gitsha-"))
+        self.addCleanup(lambda: shutil.rmtree(repo, ignore_errors=True))
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.com")
+        # Unborn HEAD -> None
+        self.assertIsNone(reg._git_head_sha(repo))
+
+        (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+        _git(repo, "add", "a.txt")
+        _git(repo, "commit", "-m", "First")
+        expected_sha = _git(repo, "rev-parse", "HEAD")
+        # 2) Loose ref
+        self.assertEqual(reg._git_head_sha(repo), expected_sha)
+
+        # 3) Packed ref only (prune loose refs)
+        _git(repo, "pack-refs", "--all", "--prune")
+        self.assertFalse((repo / ".git" / "refs" / "heads" / "main").exists())
+        self.assertEqual(reg._git_head_sha(repo), expected_sha)
+
+        # 4) Detached HEAD
+        _git(repo, "checkout", "--detach", expected_sha)
+        self.assertEqual(reg._git_head_sha(repo), expected_sha)
+
+    def test_decide_apply_batch_and_vehicle_set_report_contract_with_git_sync(self) -> None:
+        import subprocess
+        import git_sync  # noqa: WPS433
+
+        origin = Path(tempfile.mkdtemp(prefix="auctioneer-reg-origin-"))
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer-reg-scratch-"))
+        self.addCleanup(lambda: shutil.rmtree(origin, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+
+        def _git(cwd: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True
+            ).stdout.strip()
+
+        _git(origin, "init", "--bare", "-b", "main")
+        _git(self.tmp, "init", "-b", "main")
+        _git(self.tmp, "config", "user.name", "Registry Bot")
+        _git(self.tmp, "config", "user.email", "registry@example.com")
+        _git(self.tmp, "remote", "add", "origin", str(origin))
+        _git(self.tmp, "add", ".")
+        _git(self.tmp, "commit", "-m", "Seed")
+        _git(self.tmp, "push", "-u", "origin", "main")
+
+        # 1) decide --out -> git_sync publish --from-report
+        dec_rep = scratch / "decide.json"
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--decision", "watching", "--out", str(dec_rep)]),
+            0,
+        )
+        dec_data = json.loads(dec_rep.read_text(encoding="utf-8"))
+        self.assertEqual(dec_data["status"], "ok")
+        self.assertEqual(dec_data["updated_count"], 1)
+        self.assertIn("registry/lots/audi-q5-2021-2024/0-46141803.md", dec_data["modified_files"])
+        self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md", dec_data["modified_files"])
+        self.assertTrue(dec_data["commit_subject"].startswith("Decision update: 1 lot(s)"))
+        self.assertEqual(dec_data["commit_body"], "")
+        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(dec_rep)]), 0)
+        self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
+
+        # 2) apply-batch --out -> git_sync publish --from-report
+        batch_in = scratch / "batch.json"
+        batch_in.write_text(json.dumps([{"lot_id": "0-46141803", "decision": "bidding", "v_limit_usd": 14000}]), encoding="utf-8")
+        batch_rep = scratch / "batch_rep.json"
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(batch_in), "--out", str(batch_rep)]),
+            0,
+        )
+        batch_data = json.loads(batch_rep.read_text(encoding="utf-8"))
+        self.assertEqual(batch_data["updated_count"], 1)
+        self.assertEqual(len(batch_data["updated"]), 1)
+        self.assertIn("registry/lots/audi-q5-2021-2024/0-46141803.md", batch_data["modified_files"])
+        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(batch_rep)]), 0)
+        self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
+
+        # 3) vehicle-set --out -> git_sync publish --from-report
+        vs_rep = scratch / "vehicle_set.json"
+        self.assertEqual(
+            reg.main([
+                "--repo-root", str(self.tmp), "vehicle-set",
+                "--vin", "WA1EAAFY0P2166632", "--trim", "Prestige",
+                "--evidence", "Owner confirmed Monroney", "--out", str(vs_rep),
+            ]),
+            0,
+        )
+        vs_data = json.loads(vs_rep.read_text(encoding="utf-8"))
+        self.assertEqual(vs_data["commit_subject"], "Vehicle passport update: WA1EAAFY0P2166632")
+        self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md", vs_data["modified_files"])
+        self.assertIn("registry/lots/audi-q5-2021-2024/0-46141803.md", vs_data["modified_files"])
+        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(vs_rep)]), 0)
+        self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
+        self.assertEqual(len(_git(self.tmp, "log", "--oneline").splitlines()), 4)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
-import {$, h} from './common.js?v=20261227-2';
-import {token} from './token.js?v=20261227-2';
+import {$, h} from './common.js?v=20261229-1';
+import {token} from './token.js?v=20261229-1';
 
 // Возвращаемся туда, откуда пришли: на доску или в карточку
 $('back').addEventListener('click', (e) => {

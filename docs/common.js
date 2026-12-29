@@ -27,7 +27,7 @@ export const lineName = (l) => LINES[l] || l;
 
 // Статусы и решения показываем как в данных, только «_» заменяем пробелом
 const names = (...keys) => Object.fromEntries(keys.map((k) => [k, k.replaceAll('_', ' ')]));
-export const STATE = names('upcoming', 'live', 'pending_result', 'not_sold', 'sold', 'disappeared', 'counteroffer', 'refused', 'won');
+export const STATE = names('upcoming', 'live', 'pending_result', 'not_sold', 'sold', 'delisted', 'counteroffer', 'refused', 'won');
 export const DECISION = names('new', 'watching', 'bidding', 'rejected');
 
 export const num = (v) => v == null ? '—' : Math.round(v).toLocaleString('en-US');

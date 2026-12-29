@@ -917,6 +917,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(git(self.tmp, "status", "--porcelain").stdout.strip(), "")
 
         # While build just finished and BEFORE sync/publish runs, owner pushes a decision to origin/main!
+        owner_dec_p = scratch / "owner_decide.json"
         self.assertEqual(
             reg.main([
                 "--repo-root", str(other), "decide",
@@ -924,9 +925,13 @@ class TestEndToEndPipeline(unittest.TestCase):
                 "--decision", "bidding",
                 "--v-limit", "14500",
                 "--reason", "Owner picked on web board",
-                "--commit", "--push",
+                "--out", str(owner_dec_p),
             ]),
             0,
+        )
+        self.assertEqual(
+            git_sync.main(["publish", "--repo-root", str(other), "--from-report", str(owner_dec_p)]),
+            git_sync.EXIT_OK,
         )
 
         # Step 5.1: `git_sync.py sync` on 100% clean tree pulls owner's concurrent decision cleanly!

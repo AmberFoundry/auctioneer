@@ -10,7 +10,7 @@ Subcommands:
   value    Independently compute Georgia VALUE (V) and optionally write directly to registry/.
   build    Unified compute command supporting --axis desire|repair|value|all (never overwrites other axes).
   calc-v   Standalone Georgia landed-cost, customs, equity, and b_max calculator.
-  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ in main.
+  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ locally (use git_sync.py to commit/push).
   audit    Validate rules/scoring.yaml math invariants and active-search profile alignment.
 
 Exit codes:
@@ -26,7 +26,6 @@ import copy
 import json
 import math
 import re
-import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -1333,25 +1332,43 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
         lid for lid in report_lids_present if str(lots[lid]["vin"]).upper() in updated_vehicles_set
     }
 
+    modified_files: set[str] = set()
     for lid in sorted(mutated_lids):
         lot = lots[lid]
         vin = str(lot["vin"]).upper()
         if vin in updated_vehicles_set:
             continue
+        lpath = reg.lot_card_path(repo_root, str(lot["line"]), lid)
+        old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
         reg.save_lot_card(repo_root, lot, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+        if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+            modified_files.add(lpath.relative_to(repo_root).as_posix())
 
     # Sync vehicle backlinks & re-render all lots (mutated + sibling) for updated vehicles
     affected_vins = {str(lots[lid]["vin"]).upper() for lid in updated_lots_set} | updated_vehicles_set
     for vin in sorted(affected_vins):
         if vin in vehicles:
-            reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            vobj = vehicles[vin]
+            vpath = reg.vehicle_card_path(repo_root, str(vobj["line"]), vin)
+            old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
+            reg.save_vehicle_card(repo_root, vobj, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            if vpath.exists() and vpath.read_text(encoding="utf-8") != old_v:
+                modified_files.add(vpath.relative_to(repo_root).as_posix())
             if vin in updated_vehicles_set:
-                reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
+                changed_lids = reg.rerender_lots_for_vin(
+                    repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg
+                )
+                for rlid in changed_lids:
+                    rlot = lots.get(rlid)
+                    if rlot is not None:
+                        rpath = reg.lot_card_path(repo_root, str(rlot["line"]), rlid)
+                        modified_files.add(rpath.relative_to(repo_root).as_posix())
 
     return {
         "updated_lots": sorted(updated_lots_set),
         "updated_vehicles": sorted(updated_vehicles_set),
         "skipped": skipped,
+        "modified_files": sorted(modified_files),
     }
 
 
@@ -1529,7 +1546,12 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
     }
 
     if getattr(args, "write", False):
-        report["registry_write"] = _apply_report_to_registry(repo_root, report)
+        wr = _apply_report_to_registry(repo_root, report)
+        axis_label = "/".join(a.upper() for a in axes)
+        report["registry_write"] = wr
+        report["modified_files"] = wr["modified_files"]
+        report["commit_subject"] = f"Scoring ({axis_label}) {scored_at}: {len(wr['updated_lots'])} lots"
+        report["commit_body"] = ""
 
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if getattr(args, "out", None):
@@ -1604,29 +1626,35 @@ def cmd_publish(args: argparse.Namespace) -> int:
     report = json.loads(Path(args.report).read_text(encoding="utf-8"))
     axes = list(report.get("axes") or ["desire", "repair", "value"])
     lots_items = report.get("lots") or []
+    axis_label = "/".join(a.upper() for a in axes)
 
     if args.dry_run:
-        print(json.dumps({
+        out_payload: dict[str, Any] = {
             "dry_run": True,
             "axes": axes,
             "scored_at": report.get("scored_at"),
             "lots_to_update": [it.get("lot_id") for it in lots_items],
-        }, ensure_ascii=False, indent=2))
-        return EXIT_OK
+            "modified_files": [],
+            "commit_subject": f"Scoring ({axis_label}) {report.get('scored_at')}: {len(lots_items)} lots",
+            "commit_body": "",
+        }
+    else:
+        wr = _apply_report_to_registry(repo_root, report)
+        out_payload = {
+            "published": True,
+            "axes": axes,
+            "scored_at": report.get("scored_at"),
+            **wr,
+            "commit_subject": f"Scoring ({axis_label}) {report.get('scored_at')}: {len(wr['updated_lots'])} lots",
+            "commit_body": "",
+        }
 
-    wr = _apply_report_to_registry(repo_root, report)
-    committed = False
-    if not args.no_git:
-        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
-        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root)).returncode != 0:
-            axis_label = "/".join(a.upper() for a in axes)
-            msg = f"Scoring ({axis_label}) {report.get('scored_at')}: {len(wr['updated_lots'])} lots"
-            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True, capture_output=True)
-            if not args.no_push:
-                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
-            committed = True
-
-    print(json.dumps({"published": True, "axes": axes, "committed": committed, **wr}, ensure_ascii=False, indent=2))
+    text = json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8", newline="\n")
+    print(text, end="")
     return EXIT_OK
 
 
@@ -1811,11 +1839,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cv.add_argument("--v-limit", type=float, default=None, help="Deprecated alias for --target-all-in")
     sp_cv.set_defaults(func=cmd_calc_v)
 
-    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ and commit to main")
+    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ locally (use git_sync.py to commit/push)")
     sp_pub.add_argument("--report", required=True)
     sp_pub.add_argument("--dry-run", action="store_true")
-    sp_pub.add_argument("--no-git", action="store_true")
-    sp_pub.add_argument("--no-push", action="store_true")
+    sp_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     sp_pub.set_defaults(func=cmd_publish)
 
     sp_aud = sub.add_parser("audit", help="Validate rules/scoring.yaml and active-search alignment")

@@ -394,6 +394,63 @@ class TestPassportTriage(unittest.TestCase):
         self.assertEqual(by_id["1-75455756"]["status"], "no_photos")
         self.assertEqual(by_id["1-75455756"]["files"], [])
 
+    def test_plan_skips_delisted_and_apply_integrates_with_git_sync(self) -> None:
+        import subprocess
+        import git_sync  # noqa: WPS433
+
+        # Mark 0-46302653 as delisted -> plan MUST skip it as FINAL_AUCTION_STATES
+        self.assertEqual(
+            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46302653", "--auction-state", "delisted"]),
+            0,
+        )
+        plan = triage.build_triage_plan(self.tmp, search_filter="vw-tiguan-2021-2021")
+        self.assertNotIn("0-46302653", [t["lot_id"] for t in plan["targets"]])
+
+        # Dry-run apply returns empty modified_files and no `committed` key
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer-triage-scratch-"))
+        origin = Path(tempfile.mkdtemp(prefix="auctioneer-triage-origin-"))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(origin, ignore_errors=True))
+
+        obs_p = scratch / "obs.json"
+        obs_p.write_text(json.dumps({
+            "observed_at": "2026-12-29T10:00:00Z",
+            "lots": [{"lot_id": "1-79503096", "confirmed_trim": "SE R-Line Black", "manufacture_year": 2021, "manufacture_date_raw": "04/21", "evidence": "Photo 10: 255/40 R20, 04/21"}],
+        }), encoding="utf-8")
+        dry_rep = scratch / "triage_dry.json"
+        self.assertEqual(triage.main(["--repo-root", str(self.tmp), "apply", "--obs", str(obs_p), "--dry-run", "--out", str(dry_rep)]), 0)
+        dry_data = json.loads(dry_rep.read_text(encoding="utf-8"))
+        self.assertEqual(dry_data["modified_files"], [])
+        self.assertNotIn("committed", dry_data)
+
+        # Init git repo + origin and verify --write --out -> git_sync publish --from-report
+        def _git(cwd: Path, *args: str) -> str:
+            return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True).stdout.strip()
+
+        _git(origin, "init", "--bare", "-b", "main")
+        _git(self.tmp, "init", "-b", "main")
+        _git(self.tmp, "config", "user.name", "Triage Bot")
+        _git(self.tmp, "config", "user.email", "triage@example.com")
+        _git(self.tmp, "remote", "add", "origin", str(origin))
+        _git(self.tmp, "add", ".")
+        _git(self.tmp, "commit", "-m", "Seed")
+        _git(self.tmp, "push", "-u", "origin", "main")
+
+        pub_rep = scratch / "triage_apply.json"
+        self.assertEqual(
+            triage.main(["--repo-root", str(self.tmp), "apply", "--obs", str(obs_p), "--write", "--out", str(pub_rep)]),
+            0,
+        )
+        rep_data = json.loads(pub_rep.read_text(encoding="utf-8"))
+        self.assertNotIn("committed", rep_data)
+        self.assertIn("registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX1MM110678.md", rep_data["modified_files"])
+        self.assertIn("registry/lots/vw-tiguan-2021-2021/1-79503096.md", rep_data["modified_files"])
+        self.assertTrue(rep_data["commit_subject"].startswith("Passport triage: 1 vehicles"))
+        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(pub_rep)]), 0)
+        self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
+        committed = sorted(_git(self.tmp, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines())
+        self.assertEqual(committed, sorted(rep_data["modified_files"]))
+
 
 if __name__ == "__main__":
     unittest.main()

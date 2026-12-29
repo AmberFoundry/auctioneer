@@ -181,11 +181,16 @@ s_mileage(v) = 100 * (1 - x^p),   0 <= v <= v_max
 Ось `D` вычисляется **полностью офлайн** (без браузера) как производная проекция при любом рендере карточек, `BOARD.md` и `docs/data.json` (в YAML лота `desire` не дублируется). Команда `tools/scoring.py desire` используется для построения сводного отчёта и для записи документальных пакетов (`confirmed_packages` / `window_sticker_source`) в паспорт `registry/vehicles/<line>/<VIN>.md` через `registry.apply_vehicle_facts()` с последующим перерендером связанных лотов и доски:
 
 ```bash
-# Построить отчёт по D (и/или записать подтверждённые пакеты Window Sticker в паспорт VIN)
-python3 tools/scoring.py desire [--search audi-q5-2021-2024] [--lots 0-46141803] [--obs /tmp/packages.json] --write
+# 1. Синхронизировать main до локальной записи (см. GIT.md)
+python3 tools/git_sync.py sync
 
-# Закоммитить обновлённые карточки и BOARD.md в main (или с --dry-run)
-python3 tools/scoring.py publish --report /tmp/desire_report.json [--dry-run]
+# 2. Построить отчёт по D (и/или записать подтверждённые пакеты Window Sticker в паспорт VIN)
+python3 tools/scoring.py desire [--search audi-q5-2021-2024] [--lots 0-46141803] [--obs /tmp/packages.json] --write --out /tmp/desire_report.json
+
+# (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/desire_report.json --out /tmp/desire_pub.json [--dry-run])
+
+# 3. Опубликовать изменённые файлы в main через компонент GIT (см. GIT.md)
+python3 tools/git_sync.py publish --from-report /tmp/desire_report.json
 ```
 
 ## 6. Калибровка и контроль качества

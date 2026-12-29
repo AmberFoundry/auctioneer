@@ -364,7 +364,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             )
             rep1_path = td / "rep1.json"
             self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(tsv1), "--write-state", "--out", str(rep1_path)]), 0)
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1_path), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1_path)]), 0)
 
             lots_after_1 = reg.load_all_lots(td)
             vehs_after_1 = reg.load_all_vehicles(td)
@@ -399,7 +399,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             self.assertFalse(v_q5_2["is_baseline"])
             self.assertTrue(any(c["field"] == "current_bid_usd" and c["to"] == 9200 for c in v_q5_2["changes"]))
 
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2_path), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2_path)]), 0)
             lots_after_2 = reg.load_all_lots(td)
             self.assertEqual(lots_after_2["1-75017176"]["auction_state"], "won")  # protected!
             self.assertEqual(lots_after_2["1-75017176"]["decision"], "bidding")  # untouched!
@@ -416,30 +416,247 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
-    def test_plan_skips_new_lots_of_suspended_search_but_keeps_watching(self) -> None:
+    def test_plan_includes_all_non_rejected_non_final_lots_independently_of_searches(self) -> None:
         import registry as reg  # noqa: WPS433
 
         td = self._init_temp_repo()
         try:
+            # 1) Suspend audi-q3-2021-2024 AND narrow audi-q5-2021-2024 criteria to year [2024, 2024]:
+            #    BOTH existing lots (including `new` Q3 on suspended search & 2022 Q5 out of narrowed criteria)
+            #    MUST still be included in history.py plan by default!
             q3_sf = td / "searches" / "audi-q3-2021-2024.yaml"
             q3_sf.write_text(
                 re.sub(r"(?m)^status:\s+\S+", "status: suspended", q3_sf.read_text(encoding="utf-8")),
                 encoding="utf-8",
                 newline="\n",
             )
-            plan_path = td / "plan_susp.json"
-            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan_path)]), 0)
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
-            self.assertEqual([x["lot_id"] for x in plan["selected_lots"]], ["1-75017176"])
+            q5_sf = td / "searches" / "audi-q5-2021-2024.yaml"
+            q5_sf.write_text(
+                re.sub(r"(?m)^  year:.*$", "  year: [2024, 2024]", q5_sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
 
-            # Promoting the Q3 lot to watching makes it tracked even while search is suspended
-            self.assertEqual(reg.main(["--repo-root", str(td), "decide", "--lot", "0-41966163", "--decision", "watching"]), 0)
-            plan2_path = td / "plan_susp_watch.json"
-            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan2_path)]), 0)
-            plan2 = json.loads(plan2_path.read_text(encoding="utf-8"))
-            self.assertEqual(sorted(x["lot_id"] for x in plan2["selected_lots"]), ["0-41966163", "1-75017176"])
+            # Also add a manually added `new` lot on a custom line with NO searches/*.yaml at all,
+            # plus a `rejected` lot and a `delisted` lot (both MUST be skipped by default).
+            manual_seed = [
+                ("WA1ZZZFY0M2000001", "0-99000001", "custom-manual-line", "new", "upcoming"),
+                ("WA1ZZZFY0M2000002", "0-99000002", "audi-q5-2021-2024", "rejected", "upcoming"),
+                ("WA1ZZZFY0M2000003", "0-99000003", "audi-q5-2021-2024", "new", "delisted"),
+            ]
+            for vin, lid, line, dec, astate in manual_seed:
+                v = {
+                    "schema_version": 3, "entity": "vehicle", "vin": vin, "line": line,
+                    "vehicle": {"make": "Audi", "model": "Q5", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                    "provenance": {}, "external_history_rounds": [],
+                }
+                l = {
+                    "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": line,
+                    "platform": "IAAI", "url": f"https://bid.cars/en/lot/{lid}",
+                    "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2026-12-23T06:46:00Z", "first_snapshot": None,
+                    "auction_state": astate, "decision": dec, "decision_reason": None, "decision_at": None,
+                    "v_limit_usd": None, "counteroffer_usd": None,
+                    "listing": {"mileage_k": 40, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Progressive", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 8000, "est_max_usd": 12000, "auction_start_gmt": "2026-12-30 15:00", "current_bid_usd": 0, "buy_now_usd": None, "open_questions": []},
+                    "media": None, "history": None, "repair": None, "value": None,
+                }
+                reg.save_vehicle_card(td, v, [l])
+                reg.save_lot_card(td, l, v, sibling_lots=[l])
+
+            plan_path = td / "plan_indep.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--now", "2026-12-23T12:00:00Z", "--out", str(plan_path)]), 0)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            selected_ids = [x["lot_id"] for x in plan["selected_lots"]]
+            self.assertEqual(sorted(selected_ids), ["0-41966163", "0-99000001", "1-75017176"])
+            self.assertNotIn("0-99000002", selected_ids)  # rejected skipped
+            self.assertNotIn("0-99000003", selected_ids)  # delisted (FINAL) skipped
+            for item in plan["selected_lots"]:
+                self.assertNotIn("matches_active_search", item)
+
+            # --search filters strictly by lot.line even when no searches/<line>.yaml exists
+            plan_custom = td / "plan_custom.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--search", "custom-manual-line", "--out", str(plan_custom)]), 0)
+            self.assertEqual([x["lot_id"] for x in json.loads(plan_custom.read_text(encoding="utf-8"))["selected_lots"]], ["0-99000001"])
         finally:
             shutil.rmtree(td, ignore_errors=True)
+
+    def test_plan_prioritizes_overdue_stale_listing_and_pending_result_within_decision_group(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        try:
+            # All 4 lots on audi-q3-2021-2024 with decision="new" (plus watching 1-75017176 on Q5):
+            # - 0-41966163 (existing): last_seen 2026-12-23T06:44Z (fresh? no -> will be stale vs 2026-12-25T10:00Z!)
+            # Let's explicitly control timestamps across 4 Q3 `new` lots at now=2026-12-25T12:00:00Z:
+            #   A) 0-41966163: auction_start 2026-12-24 14:30 (< now) -> is_overdue=True
+            #   B) 0-50000001: auction_start 2026-12-29 14:30 (> now), last_seen 2026-12-24T08:00Z (>1h behind line latest 2026-12-25T10:00Z) -> is_stale_listing=True
+            #   C) 0-50000002: auction_start 2026-12-26 14:30 (> now, earlier than B!), last_seen 2026-12-25T10:00Z (fresh) -> needs_lifecycle_check=False
+            #   D) 0-50000003: auction_state=pending_result, auction_start 2026-12-30 14:30, fresh last_seen -> needs_lifecycle_check=True
+            extra = [
+                ("WA1DECF32M1127888", "0-50000001", "upcoming", "2026-12-24T08:00:00Z", "2026-12-29 14:30"),
+                ("WA1DECF34M1127889", "0-50000002", "upcoming", "2026-12-25T10:00:00Z", "2026-12-26 14:30"),
+                ("WA1DECF30M1127890", "0-50000003", "pending_result", "2026-12-25T10:00:00Z", "2026-12-30 14:30"),
+            ]
+            for vin, lid, astate, last_seen, astart in extra:
+                v = {
+                    "schema_version": 3, "entity": "vehicle", "vin": vin, "line": "audi-q3-2021-2024",
+                    "vehicle": {"make": "Audi", "model": "Q3", "year": 2021, "manufacture_year": None, "manufacture_date_raw": None, "trim": "Premium", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+                    "provenance": {}, "external_history_rounds": [],
+                }
+                l = {
+                    "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q3-2021-2024",
+                    "platform": "IAAI", "url": f"https://bid.cars/en/lot/{lid}",
+                    "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": last_seen, "first_snapshot": None,
+                    "auction_state": astate, "decision": "new", "decision_reason": None, "decision_at": None,
+                    "v_limit_usd": None, "counteroffer_usd": None,
+                    "listing": {"mileage_k": 35, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Progressive", "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (FL)", "export_ok": True, "location": "Tampa (FL)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True, "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present", "est_min_usd": 7000, "est_max_usd": 11000, "auction_start_gmt": astart, "current_bid_usd": 100, "buy_now_usd": None, "open_questions": []},
+                    "media": None, "history": None, "repair": None, "value": None,
+                }
+                reg.save_vehicle_card(td, v, [l])
+                reg.save_lot_card(td, l, v, sibling_lots=[l])
+
+            plan_path = td / "plan_prio.json"
+            self.assertEqual(
+                history.main(["--repo-root", str(td), "plan", "--now", "2026-12-25T12:00:00Z", "--out", str(plan_path)]),
+                0,
+            )
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            order = [x["lot_id"] for x in plan["selected_lots"]]
+            by_id = {x["lot_id"]: x for x in plan["selected_lots"]}
+
+            # 1-75017176 (watching) comes first across decision groups;
+            # within `new`, all 3 lifecycle-check lots come BEFORE fresh future 0-50000002 (even though 0-50000002 has earlier auction date!)
+            self.assertEqual(order, ["1-75017176", "0-41966163", "0-50000001", "0-50000003", "0-50000002"])
+            self.assertTrue(by_id["0-41966163"]["is_overdue"])
+            self.assertTrue(by_id["0-41966163"]["needs_lifecycle_check"])
+            self.assertTrue(by_id["0-41966163"]["needs_escalation"])
+
+            self.assertFalse(by_id["0-50000001"]["is_overdue"])
+            self.assertTrue(by_id["0-50000001"]["is_stale_listing"])
+            self.assertTrue(by_id["0-50000001"]["needs_lifecycle_check"])
+            self.assertTrue(by_id["0-50000001"]["needs_escalation"])
+
+            self.assertFalse(by_id["0-50000003"]["is_overdue"])
+            self.assertFalse(by_id["0-50000003"]["is_stale_listing"])
+            self.assertTrue(by_id["0-50000003"]["needs_lifecycle_check"])
+            self.assertTrue(by_id["0-50000003"]["needs_escalation"])
+
+            self.assertFalse(by_id["0-50000002"]["is_overdue"])
+            self.assertFalse(by_id["0-50000002"]["is_stale_listing"])
+            self.assertFalse(by_id["0-50000002"]["needs_lifecycle_check"])
+            self.assertFalse(by_id["0-50000002"]["needs_escalation"])
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_confirmed_delisted_transitions_lot_while_no_records_and_unavailable_do_not(self) -> None:
+        import registry as reg  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        try:
+            self.assertEqual(history.normalize_status("Delisted"), "Delisted")
+            self.assertEqual(history.normalize_status("Sale Canceled"), "Delisted")
+            self.assertEqual(history.normalize_status("Cancelled"), "Delisted")
+            self.assertEqual(history.normalize_status("Lot Removed"), "Delisted")
+            self.assertEqual(history.normalize_status("Withdrawn"), "Delisted")
+
+            # 0-41966163 gets confirmed "Canceled" from primary IAAI -> transitions to `delisted`
+            # 1-75017176 gets only No records + Unavailable (env) -> MUST remain `upcoming` (NEVER delisted / rolled back!)
+            raw_del = td / "raw_delisted.json"
+            raw_del.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-25T14:00:00Z", "env": "local_browser",
+                "records": [
+                    {
+                        "vin": "WA1DECF31M1127887", "auction": "IAAI", "lot_id": "0-41966163",
+                        "source": "iaai", "coverage": "Data found",
+                        "current": {"status": "Canceled"}, "rounds": [],
+                    },
+                    {
+                        "vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176",
+                        "source": "finalbid", "coverage": "No records", "rounds": [],
+                    },
+                    {
+                        "vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176",
+                        "source": "statvin", "coverage": "Unavailable (env)", "reason": "DNS", "rounds": [],
+                    },
+                ],
+            }), encoding="utf-8", newline="\n")
+            rep_del = td / "rep_delisted.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw_del), "--out", str(rep_del)]), 0)
+            rep_data = json.loads(rep_del.read_text(encoding="utf-8"))
+            by_lid = {v["lot_id"]: v for v in rep_data["vehicles"]}
+            self.assertEqual(by_lid["0-41966163"]["incoming_public_auction_state"], "delisted")
+            self.assertIsNone(by_lid["1-75017176"]["incoming_public_auction_state"])
+
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_del)]), 0)
+            lots_after = reg.load_all_lots(td)
+            self.assertEqual(lots_after["0-41966163"]["auction_state"], "delisted")
+            self.assertEqual(lots_after["1-75017176"]["auction_state"], "upcoming")
+
+            # Subsequent plan skips `delisted` lot as FINAL, keeping only `1-75017176`
+            plan_after = td / "plan_after_del.json"
+            self.assertEqual(history.main(["--repo-root", str(td), "plan", "--out", str(plan_after)]), 0)
+            self.assertEqual(
+                [x["lot_id"] for x in json.loads(plan_after.read_text(encoding="utf-8"))["selected_lots"]],
+                ["1-75017176"],
+            )
+            self.assertEqual(reg.main(["--repo-root", str(td), "audit"]), 0)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_publish_outputs_modified_files_and_integrates_with_git_sync(self) -> None:
+        import git_sync  # noqa: WPS433
+
+        td = self._init_temp_repo()
+        origin = Path(tempfile.mkdtemp(prefix="auctioneer_hist_origin_"))
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer_hist_scratch_"))
+        try:
+            def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
+
+            _git(origin, "init", "--bare", "-b", "main")
+            _git(td, "init", "-b", "main")
+            _git(td, "config", "user.name", "History Bot")
+            _git(td, "config", "user.email", "history@example.com")
+            _git(td, "remote", "add", "origin", str(origin))
+            _git(td, "add", ".")
+            _git(td, "commit", "-m", "Initial seed")
+            _git(td, "push", "-u", "origin", "main")
+
+            raw = scratch / "raw_sync.json"
+            raw.write_text(json.dumps({
+                "schema_version": 1, "observed_at": "2026-12-25T15:00:00Z", "env": "local_browser",
+                "records": [{
+                    "vin": "WA1GAAFY3N2021106", "auction": "Copart", "lot_id": "1-75017176",
+                    "source": "copart", "coverage": "Data found",
+                    "current": {"status": "Upcoming", "current_bid_usd": 2500, "buy_now_usd": 9899},
+                    "rounds": [],
+                }],
+            }), encoding="utf-8", newline="\n")
+            rep_p = scratch / "hist_rep.json"
+            pub_p = scratch / "hist_pub.json"
+            # build without --write-state -> publish updates registry/ + state/source_metrics.json locally (NO git!)
+            self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw), "--out", str(rep_p)]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_p), "--out", str(pub_p)]), 0)
+
+            pub = json.loads(pub_p.read_text(encoding="utf-8"))
+            self.assertTrue(pub["published"])
+            self.assertNotIn("committed", pub)
+            self.assertEqual(pub["commit_subject"], "History check 2026-12-25T15:00:00Z: 1 lots")
+            self.assertIn("registry/lots/audi-q5-2021-2024/1-75017176.md", pub["modified_files"])
+            self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1GAAFY3N2021106.md", pub["modified_files"])
+            self.assertIn("state/source_metrics.json", pub["modified_files"])
+            # Confirm history.py did NOT commit on its own
+            self.assertEqual(len(_git(td, "log", "--oneline").stdout.splitlines()), 1)
+
+            # Publish cleanly via git_sync --from-report
+            self.assertEqual(git_sync.main(["publish", "--repo-root", str(td), "--from-report", str(pub_p)]), 0)
+            self.assertEqual(len(_git(td, "log", "--oneline").stdout.splitlines()), 2)
+            self.assertEqual(_git(td, "status", "--porcelain").stdout.strip(), "")
+            committed = sorted(_git(td, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout.splitlines())
+            self.assertEqual(committed, sorted(pub["modified_files"]))
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+            shutil.rmtree(origin, ignore_errors=True)
+            shutil.rmtree(scratch, ignore_errors=True)
 
     def test_history_sources_only_confirmed_concrete_urls_and_excludes_no_records(self) -> None:
         import registry as reg  # noqa: WPS433
@@ -468,7 +685,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             }), encoding="utf-8", newline="\n")
             rep1 = td / "rep_src1.json"
             self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw1), "--out", str(rep1)]), 0)
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep1)]), 0)
 
             lots1 = reg.load_all_lots(td)
             q5_srcs = lots1["1-75017176"]["history"]["sources"]
@@ -501,7 +718,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             }), encoding="utf-8", newline="\n")
             rep2 = td / "rep_src2.json"
             self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw2), "--out", str(rep2)]), 0)
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep2)]), 0)
 
             lots2 = reg.load_all_lots(td)
             self.assertEqual([s["id"] for s in lots2["0-41966163"]["history"]["sources"]], ["iaai", "bid_rider"])
@@ -540,7 +757,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             }), encoding="utf-8")
             rep_same = td / "rep_co_same.json"
             self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw_same), "--out", str(rep_same)]), 0)
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_same), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_same)]), 0)
             lot_same = reg.load_all_lots(td)["1-75017176"]
             self.assertEqual(lot_same["auction_state"], "counteroffer")
             self.assertEqual(lot_same["counteroffer_usd"], 15500)
@@ -560,7 +777,7 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             }), encoding="utf-8")
             rep_later = td / "rep_co_later.json"
             self.assertEqual(history.main(["--repo-root", str(td), "build", "--raw", str(raw_later), "--out", str(rep_later)]), 0)
-            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_later), "--no-git"]), 0)
+            self.assertEqual(history.main(["--repo-root", str(td), "publish", "--report", str(rep_later)]), 0)
             lot_later = reg.load_all_lots(td)["1-75017176"]
             self.assertEqual(lot_later["decision"], "bidding")
             self.assertEqual(lot_later["auction_state"], "upcoming")

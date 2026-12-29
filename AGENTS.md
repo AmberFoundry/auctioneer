@@ -24,7 +24,7 @@
 
 - **`decision`** (`new | watching | bidding | rejected`), **`v_limit_usd`**, **`counteroffer_usd`** и ручной блок `## Заметки` — слой решений владельца (`Human Authority Boundary`). **Меняет только владелец** (или агент по прямому указанию владельца через `tools/registry.py decide` / `apply-batch`; карта переходов и команды-рецепты — в [LOTS.md](LOTS.md)). Автономные агенты (`MONITOR`, `TRIAGE`, `HISTORY`, `DESIRE`, `REPAIR`, `VALUE`, `THUMBS`) **никогда не перезаписывают** эти поля самовольно (кроме автосброса `counteroffer_usd` ядром `apply_public_auction_state` при выходе из `counteroffer` по новому будущему раунду).
 - **`auction_state`** разделён на два уровня:
-  - *публичные* (`upcoming | live | pending_result | not_sold | sold | disappeared`) — обновляются через единый гейткипер `tools/registry.py:apply_public_auction_state` по фактам площадок;
+  - *публичные* (`upcoming | live | pending_result | not_sold | sold | delisted`) — обновляются через единый гейткипер `tools/registry.py:apply_public_auction_state` по фактам площадок;
   - *участнические* (`counteroffer | refused | won`, только при `decision: bidding`) — фиксируются **только со слов владельца**. Агенты `HISTORY` / `MONITOR` **никогда не затирают** `won`, `counteroffer` или `refused` менее точными публичными статусами (`sold` / `pending_result` / `not_sold`) в рамках того же раунда.
 - Не трогай `rules/`, `searches/`, `AGENTS.md`, `GIT.md`, `BOARD.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `THUMBS.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md` без прямого указания владельца.
 

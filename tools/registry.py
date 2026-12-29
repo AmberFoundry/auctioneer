@@ -23,7 +23,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.parse
 from collections import defaultdict
@@ -64,10 +63,10 @@ MEDIA_SOURCES = ("vinscan", "bid_rider", "local_webp")
 
 SEARCH_STATUSES = ("draft", "active", "suspended", "retired")
 DECISIONS = ("new", "watching", "bidding", "rejected")
-PUBLIC_AUCTION_STATES = ("upcoming", "live", "pending_result", "not_sold", "sold", "disappeared")
+PUBLIC_AUCTION_STATES = ("upcoming", "live", "pending_result", "not_sold", "sold", "delisted")
 PARTICIPANT_AUCTION_STATES = ("counteroffer", "refused", "won")
 AUCTION_STATES = PUBLIC_AUCTION_STATES + PARTICIPANT_AUCTION_STATES
-FINAL_AUCTION_STATES = ("sold", "won")
+FINAL_AUCTION_STATES = ("sold", "won", "delisted")
 
 ALLOWED_DECISION_TRANSITIONS: dict[str, set[str]] = {
     "new": {"new", "watching", "bidding", "rejected"},
@@ -1314,18 +1313,17 @@ def merge_auction_state(
     if cur == "sold":
         # Terminal confirmed sale: lagging public listings must NEVER downgrade it
         return "sold"
+    if cur == "delisted":
+        # Confirmed delisting: lagging signals must NOT roll it back;
+        # only a genuinely new future round on the same lot_id reopens upcoming/live.
+        if has_new_future_round and inc in ("upcoming", "live"):
+            return inc
+        return "delisted"
     if cur in ("counteroffer", "refused") and dec == "bidding":
         # Only transition back to upcoming/live if a genuinely new future round has opened
         if has_new_future_round and inc in ("upcoming", "live"):
             return inc
         return cur
-    if inc == "disappeared":
-        # Preserve confirmed not_sold for all lots and pending_result for tracked (watching/bidding) lots;
-        # new/rejected lots in pending_result transition to disappeared so ended unreviewed lots drop off BOARD "Новые".
-        if cur == "not_sold":
-            return cur
-        if cur == "pending_result" and dec in ("watching", "bidding"):
-            return cur
     return inc
 
 
@@ -2112,8 +2110,6 @@ def _lot_signal_codes(
         codes.append("counteroffer")
     elif dec == "bidding" and astate in ("refused", "not_sold"):
         codes.append(f"bidding_{astate}")
-    elif dec in ("bidding", "watching") and astate == "disappeared":
-        codes.append("disappeared")
 
     if search_suspended and dec in ("bidding", "watching"):
         codes.append("search_suspended")
@@ -2141,18 +2137,64 @@ def _lot_signal_codes(
     return codes
 
 
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+
+
 def _git_head_sha(repo_root: Path) -> str | None:
+    """Read HEAD commit SHA directly from `.git` metadata without invoking subprocess."""
     try:
-        res = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if res.returncode == 0:
-            sha = res.stdout.strip()
-            return sha or None
+        dot_git = repo_root / ".git"
+        if dot_git.is_dir():
+            git_dir = dot_git
+            common_dir = dot_git
+        elif dot_git.is_file():
+            first_line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+            if not first_line.lower().startswith("gitdir:"):
+                return None
+            raw_gd = first_line.split(":", 1)[1].strip()
+            gd_path = Path(raw_gd)
+            git_dir = gd_path if gd_path.is_absolute() else (repo_root / gd_path).resolve()
+            common_dir = git_dir
+            commondir_file = git_dir / "commondir"
+            if commondir_file.is_file():
+                raw_cd = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                if raw_cd:
+                    cd_path = Path(raw_cd)
+                    common_dir = cd_path if cd_path.is_absolute() else (git_dir / cd_path).resolve()
+        else:
+            return None
+
+        head_file = git_dir / "HEAD"
+        if not head_file.is_file():
+            return None
+        head_text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not head_text:
+            return None
+
+        if head_text.lower().startswith("ref:"):
+            ref_name = head_text.split(":", 1)[1].strip()
+            if not ref_name:
+                return None
+            for base_dir in (git_dir, common_dir):
+                ref_file = base_dir / ref_name
+                if ref_file.is_file():
+                    sha = ref_file.read_text(encoding="utf-8", errors="replace").strip()
+                    if _HEX_SHA_RE.fullmatch(sha):
+                        return sha.lower()
+            for base_dir in (common_dir, git_dir):
+                packed = base_dir / "packed-refs"
+                if packed.is_file():
+                    for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                        s = line.strip()
+                        if not s or s.startswith("#") or s.startswith("^"):
+                            continue
+                        parts = s.split(None, 1)
+                        if len(parts) == 2 and parts[1].strip() == ref_name and _HEX_SHA_RE.fullmatch(parts[0]):
+                            return parts[0].lower()
+            return None
+
+        if _HEX_SHA_RE.fullmatch(head_text):
+            return head_text.lower()
     except Exception:
         pass
     return None
@@ -2209,8 +2251,8 @@ def build_board_json(
     new_active_cnt = 0
     won_cnt = 0
     sold_cnt = 0
+    delisted_cnt = 0
     rejected_cnt = 0
-    new_disappeared_cnt = 0
     new_hidden_ooc_cnt = 0
 
     new_by_search_cnt: dict[str, int] = defaultdict(int)
@@ -2231,6 +2273,9 @@ def build_board_json(
         elif astate == "sold":
             bucket = "sold"
             sold_cnt += 1
+        elif astate == "delisted":
+            bucket = "delisted"
+            delisted_cnt += 1
         elif dec == "rejected":
             bucket = "rejected"
             rejected_cnt += 1
@@ -2240,9 +2285,6 @@ def build_board_json(
         elif dec == "watching":
             bucket = "watching"
             watching_cnt += 1
-        elif astate == "disappeared":
-            bucket = "hidden_disappeared"
-            new_disappeared_cnt += 1
         elif mi["matches_any_active"]:
             bucket = "new"
             new_active_cnt += 1
@@ -2397,7 +2439,7 @@ def build_board_json(
             "won_count": won_cnt,
             "rejected_count": rejected_cnt,
             "sold_count": sold_cnt,
-            "new_disappeared_count": new_disappeared_cnt,
+            "delisted_count": delisted_cnt,
             "new_hidden_out_of_criteria_count": new_hidden_ooc_cnt,
         },
         "searches": search_entries,
@@ -2452,6 +2494,7 @@ def apply_decision_batch(
     raw_payload: Any,
     *,
     now: str | None = None,
+    modified_files: set[str] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], str | None]:
     """Atomically validate and apply a JSON object or list of owner decision updates.
 
@@ -2528,6 +2571,8 @@ def apply_decision_batch(
 
     for lid, updated_lot in working.items():
         vin = str(updated_lot["vin"]).upper()
+        lpath = lot_card_path(repo_root, str(updated_lot["line"]), lid)
+        old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
         save_lot_card(
             repo_root,
             updated_lot,
@@ -2535,12 +2580,25 @@ def apply_decision_batch(
             sibling_lots=lots_by_vin.get(vin, []),
             scoring_cfg=scoring_cfg,
         )
+        if modified_files is not None and lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+            modified_files.add(lpath.relative_to(repo_root).as_posix())
 
     for vin in sorted(affected_vins):
         if vin in vehicles:
-            save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            vobj = vehicles[vin]
+            vpath = vehicle_card_path(repo_root, str(vobj["line"]), vin)
+            old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
+            save_vehicle_card(repo_root, vobj, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+            if modified_files is not None and vpath.exists() and vpath.read_text(encoding="utf-8") != old_v:
+                modified_files.add(vpath.relative_to(repo_root).as_posix())
 
     return True, planned_changes, None
+
+
+def _decision_commit_subject(changed: list[dict[str, Any]]) -> str:
+    lids = list(dict.fromkeys(str(c["lot_id"]) for c in changed))
+    head = ", ".join(lids[:5]) + (f" (+{len(lids) - 5})" if len(lids) > 5 else "")
+    return f"Decision update: {len(changed)} lot(s)" + (f" [{head}]" if head else "")
 
 
 def cmd_apply_batch(args: argparse.Namespace) -> int:
@@ -2566,24 +2624,26 @@ def cmd_apply_batch(args: argparse.Namespace) -> int:
         print(f"[error] Invalid JSON payload: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
-    ok, changed, err = apply_decision_batch(repo_root, parsed)
+    mod_files: set[str] = set()
+    ok, changed, err = apply_decision_batch(repo_root, parsed, modified_files=mod_files)
     if not ok:
         print(f"[error] {err}", file=sys.stderr)
         return EXIT_ERROR
 
-    if args.commit:
-        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
-        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
-        if diff.returncode != 0:
-            lot_summary = ", ".join(dict.fromkeys(c["lot_id"] for c in changed[:5]))
-            if len(changed) > 5:
-                lot_summary += f" (+{len(changed) - 5})"
-            msg = f"Decision update: {len(changed)} lot(s) [{lot_summary}]"
-            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True, capture_output=True)
-            if args.push:
-                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
-
-    print(json.dumps({"status": "ok", "updated_count": len(changed), "updated": changed}, ensure_ascii=False, indent=2))
+    out_payload = {
+        "status": "ok",
+        "updated_count": len(changed),
+        "updated": changed,
+        "modified_files": sorted(mod_files),
+        "commit_subject": _decision_commit_subject(changed),
+        "commit_body": "",
+    }
+    text = json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8", newline="\n")
+    print(text, end="")
     return EXIT_OK
 
 
@@ -2661,21 +2721,26 @@ def cmd_decide(args: argparse.Namespace) -> int:
             item["force"] = True
         batch_items.append(item)
 
-    ok, changed, err = apply_decision_batch(repo_root, batch_items)
+    mod_files: set[str] = set()
+    ok, changed, err = apply_decision_batch(repo_root, batch_items, modified_files=mod_files)
     if not ok:
         print(f"[error] {err}", file=sys.stderr)
         return EXIT_ERROR
 
-    if args.commit:
-        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
-        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
-        if diff.returncode != 0:
-            msg = f"Decision update: {len(changed)} lot(s)"
-            subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True, capture_output=True)
-            if args.push:
-                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
-
-    print(json.dumps({"status": "ok", "updated": changed}, ensure_ascii=False, indent=2))
+    out_payload = {
+        "status": "ok",
+        "updated_count": len(changed),
+        "updated": changed,
+        "modified_files": sorted(mod_files),
+        "commit_subject": _decision_commit_subject(changed),
+        "commit_body": "",
+    }
+    text = json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8", newline="\n")
+    print(text, end="")
     return EXIT_OK
 
 
@@ -2747,19 +2812,37 @@ def cmd_vehicle_set(args: argparse.Namespace) -> int:
     for lobj in lots.values():
         lots_by_vin[str(lobj["vin"]).upper()].append(lobj)
 
+    mod_files: set[str] = set()
     if res["changed"]:
+        vpath = vehicle_card_path(repo_root, line, vin)
+        old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
         save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
-        rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
+        if vpath.exists() and vpath.read_text(encoding="utf-8") != old_v:
+            mod_files.add(vpath.relative_to(repo_root).as_posix())
+        changed_lids = rerender_lots_for_vin(
+            repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg
+        )
+        for rlid in changed_lids:
+            rlot = lots.get(rlid)
+            if rlot is not None:
+                rpath = lot_card_path(repo_root, str(rlot["line"]), rlid)
+                mod_files.add(rpath.relative_to(repo_root).as_posix())
 
-    if args.commit and res["changed"]:
-        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
-        diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
-        if diff.returncode != 0:
-            subprocess.run(["git", "commit", "-m", f"Vehicle passport update: {vin}"], cwd=str(repo_root), check=True, capture_output=True)
-            if args.push:
-                subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_root), check=True, capture_output=True)
-
-    print(json.dumps({"status": "ok", "vin": vin, "line": line, **res}, ensure_ascii=False, indent=2))
+    out_payload = {
+        "status": "ok",
+        "vin": vin,
+        "line": line,
+        **res,
+        "modified_files": sorted(mod_files),
+        "commit_subject": f"Vehicle passport update: {vin}",
+        "commit_body": "",
+    }
+    text = json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8", newline="\n")
+    print(text, end="")
     return EXIT_OK
 
 
@@ -3139,16 +3222,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_d.add_argument("--v-limit", type=float, default=None)
     sp_d.add_argument("--counteroffer", type=float, default=None)
     sp_d.add_argument("--force", action="store_true", help="Override transition guard")
-    sp_d.add_argument("--commit", action="store_true", help="Commit changes to main")
-    sp_d.add_argument("--push", action="store_true", help="Push main after commit")
+    sp_d.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     sp_d.set_defaults(func=cmd_decide)
 
     sp_ab = sub.add_parser("apply-batch", help="Atomically validate and apply JSON batch of owner decisions")
     sp_ab.add_argument("--file", default=None, help="Path to JSON file containing decision object or list")
     sp_ab.add_argument("--env-var", default=None, help="Environment variable name holding JSON payload")
     sp_ab.add_argument("--stdin", action="store_true", help="Read JSON payload from stdin")
-    sp_ab.add_argument("--commit", action="store_true", help="Commit changes to main")
-    sp_ab.add_argument("--push", action="store_true", help="Push main after commit")
+    sp_ab.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     sp_ab.set_defaults(func=cmd_apply_batch)
 
     sp_vs = sub.add_parser("vehicle-set", help="Owner override/update of static vehicle passport facts (source=owner)")
@@ -3164,8 +3245,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vs.add_argument("--sticker-source", default=None)
     sp_vs.add_argument("--lot-id", default=None, help="Optional lot_id reference for provenance")
     sp_vs.add_argument("--evidence", default=None, help="Optional factual note for provenance")
-    sp_vs.add_argument("--commit", action="store_true", help="Commit changes to main")
-    sp_vs.add_argument("--push", action="store_true", help="Push main after commit")
+    sp_vs.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     sp_vs.set_defaults(func=cmd_vehicle_set)
 
     sp_r = sub.add_parser("reconcile", help="Report lots outside current search criteria or under suspended search")

@@ -17,7 +17,7 @@
   - при `manufacture_year: 2020` производные проекции автоматически генерируют сигнал `excise_over_6y` (`⚠ акциз ×3 (2020)`) и предупреждение о тройном акцизе Грузии (`+$2 300`), которые **не затираются** последующими прогонами `MONITOR.md`.
 - Если подтверждённая комплектация **не подходит под критерии поиска** (например, обычный `SE` или `SEL` для `vw-tiguan-2021-2021`):
   - для лота со статусом `decision: new` система автоматически переводит его в корзину `hidden_out_of_criteria` (`trim_excluded:SE` / `trim_excluded:SEL`);
-  - лот **исчезает** из рабочих таблиц [BOARD.md](BOARD.md), веб-доски (`docs/`), очередей [HISTORY.md](HISTORY.md) и `SCORING`;
+  - лот **исчезает** из рабочих таблиц JSON-доски (`docs/data.json`, см. [BOARD.md](BOARD.md)), веб-доски (`docs/`) и очередей `SCORING`;
   - на всех последующих прогонах [MONITOR.md](MONITOR.md) (`tools/monitor.py`) подхватывает подтверждённый паспорт из `registry/vehicles/` и отсекает этот `VIN` на этапе фильтрации — **включая будущие ре-листы под новым `lot_id`**.
   - *(Если нецелевой лот уже находится в `watching` или `bidding`, CLI не трогает его `decision` и помечает `requires_owner_decision: true` для решения владельца через `tools/registry.py decide`.)*
 
@@ -43,7 +43,7 @@
 python3 tools/triage.py plan [--search vw-tiguan-2021-2021] [--trim-only] [--out /tmp/triage_plan.json]
 ```
 
-Команда возвращает только активные (не `sold`/`won`/`disappeared`/`rejected` и не деактивированные) лоты, которым требуется:
+Команда возвращает только активные (не `sold`/`won`/`delisted`/`rejected` и не деактивированные) лоты, которым требуется:
 - `confirm_trim` (`vehicle.trim == "unknown"`);
 - `confirm_manufacture_year` (`declaration_year - year >= 6` и `vehicle.manufacture_year == null`).
 
@@ -80,7 +80,7 @@ python3 tools/triage.py plan [--search vw-tiguan-2021-2021] [--trim-only] [--out
   - записать точную строку (`03/21`, `11/20` и т. п.) и/или 4-значный год (`2021` / `2020`).
   - если фото шильдика отсутствует или нечитаемо — оставить поле пустым (`null`), не угадывать!
 
-### Шаг 3. Записать результаты и пересобрать доску (`apply`)
+### Шаг 3. Записать результаты и опубликовать в `main` (`apply` + `GIT`)
 
 Собрать наблюдения в JSON ([schemas/raw_triage.schema.json](schemas/raw_triage.schema.json)) или компактный TSV:
 
@@ -91,11 +91,13 @@ lot_id	vin	confirmed_trim	manufacture_year	manufacture_date_raw	evidence
 1-79503096	3VV2B7AX1MM110678	SE R-Line Black	2021	04/21	Фото 10: шильдик 04/21, 255/40 R20, чёрные 20" диски, шильдик R-Line, чёрный потолок
 ```
 
-Проверить (dry-run) и применить:
+Проверить (dry-run), синхронизировать `main`, применить локально и опубликовать через компонент `GIT` ([GIT.md](GIT.md)):
 
 ```bash
 python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --dry-run
-python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--force] [--commit --push]
+python3 tools/git_sync.py sync
+python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--force] --out /tmp/triage_report.json
+python3 tools/git_sync.py publish --from-report /tmp/triage_report.json
 ```
 
 *(Поле `evidence` обязательно для подтверждения фактов триажа и сохраняется в `provenance.<field>.evidence` карточки VIN. Флаг `--force` разрешает перезапись факта того же ранга, но никогда не позволяет перебить более высокий источник `window_sticker` или `owner`.)*
@@ -104,4 +106,4 @@ python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--force] [--com
 1. Атомарно валидирует все записи (неизвестная комплектация, противоречие `manufacture_year` ↔ `manufacture_date_raw`, пустое `evidence` или несоответствие `lot_id` ↔ `vin` прерывают запуск до записи файлов).
 2. Обновляет **только** паспорт `registry/vehicles/<line>/<VIN>.md` через `tools/registry.py:apply_vehicle_facts` (`trim`, `manufacture_year`, `manufacture_date_raw` и `provenance`). YAML карточек лотов не мутируется.
 3. Перерендеривает Markdown-тело всех связанных лотов этого VIN (`rerender_lots_for_vin`) — производный `D`, снятие `unknown_vin`, сигнал `excise_over_6y` и предупреждение о тройном акцизе обновляются автоматически, а нецелевые `new`-лоты деактивируются в `hidden_out_of_criteria`.
-4. Пересобирает [BOARD.md](BOARD.md) и при `--commit` коммитит изменения прямо в `main`.
+4. Возвращает в JSON-отчёте точный список `modified_files`, `commit_subject` и `commit_body` для публикации в `main` через `tools/git_sync.py publish --from-report` (см. [GIT.md](GIT.md)).

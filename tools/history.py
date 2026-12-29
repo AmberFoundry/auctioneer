@@ -2,10 +2,10 @@
 """Deterministic auction history reconstruction & source-scoring CLI for AmberFoundry/auctioneer.
 
 Subcommands:
-  plan          Discover active lots from registry/lots/ + registry/vehicles/, emit domain-grouped query plan.
+  plan          Discover all non-rejected, non-final lots from registry/lots/ + registry/vehicles/, emit prioritized query plan.
   fetch-http    Fetch zero-browser HTTP SSR sources (e.g., Bid Rider) directly into raw JSON.
   build         Normalize raw JSON/TSV observations, apply guards & weights, dedup rounds, diff baseline.
-  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json in main.
+  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json locally (use git_sync.py to commit/push).
   rank-sources  Print source leaderboard by field weights, empirical metrics, and env reachability.
   audit         Validate rules/history_sources.yaml and state/source_metrics.json integrity.
 
@@ -23,7 +23,6 @@ import html
 import json
 import re
 import string
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -257,6 +256,8 @@ def normalize_status(raw: str | None) -> str | None:
         return None
     if "not sold" in low or "unsold" in low or "no sale" in low:
         return "Not Sold"
+    if re.search(r"\b(?:delisted|canceled|cancelled|withdrawn|removed)\b", low) or "lot removed" in low:
+        return "Delisted"
     if "on approval" in low or "sold on approval" in low or "if bid" in low:
         return "On Approval"
     if "pending" in low or "awaiting" in low:
@@ -514,29 +515,34 @@ def format_human_time_and_countdown(
 # Repository Lot Discovery (SSOT: registry/vehicles/ + registry/lots/)
 # ---------------------------------------------------------------------------
 
-def _run_git(repo_root: Path, args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=str(repo_root),
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-        check=check,
-    )
+def _parse_utc_ts(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    dt = parse_iso_utc(str(raw))
+    if dt is not None:
+        return dt
+    parsed = reg.parse_gmt_datetime(raw)
+    return parsed[0] if parsed is not None else None
 
 
 def discover_target_lots(
     repo_root: Path,
     offline: bool = False,  # kept for CLI compatibility; discovery is always local SSOT
 ) -> list[dict[str, Any]]:
-    """Discover all lots from registry/lots/ joined with registry/vehicles/ and searches/*.yaml."""
+    """Discover all lots from registry/lots/ joined with registry/vehicles/ (independent of searches/*.yaml)."""
     del offline
-    searches = reg.load_searches(repo_root)
-    s_by_line = reg.searches_by_line(searches)
-    common_rules = load_yaml_file(repo_root / "rules" / "common.yaml") if (repo_root / "rules" / "common.yaml").exists() else {}
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
+
+    line_latest_seen: dict[str, tuple[datetime, str]] = {}
+    for lot in lots.values():
+        line_key = str(lot.get("line") or "")
+        ls_raw = lot.get("last_seen_at")
+        ls_dt = _parse_utc_ts(ls_raw)
+        if line_key and ls_dt is not None:
+            prev = line_latest_seen.get(line_key)
+            if prev is None or ls_dt > prev[0]:
+                line_latest_seen[line_key] = (ls_dt, str(ls_raw))
 
     out: list[dict[str, Any]] = []
     for lid, lot in sorted(lots.items()):
@@ -547,24 +553,13 @@ def discover_target_lots(
         lst = lot.get("listing") or {}
         hist = lot.get("history") or {}
 
-        line_searches = s_by_line.get(line) or []
-        active_searches = [s for s in line_searches if s.get("status") == "active"]
-        matches_active = False
-        matched_search_ids: list[str] = []
-        for scfg in active_searches:
-            if veh_obj is not None:
-                ok, _ = reg.evaluate_lot_against_search(veh_obj, lot, scfg, common_rules)
-                if ok:
-                    matches_active = True
-                    matched_search_ids.append(scfg["id"])
-
         trim_s = reg._trim_display(veh) if veh else None
         out.append({
             "lot_id": lid,
             "vin": vin,
             "auction": lot.get("platform") or canonical_auction(None, lid),
             "line": line,
-            "search": matched_search_ids[0] if matched_search_ids else line,
+            "search": line,
             "make": veh.get("make"),
             "model": veh.get("model"),
             "year": veh.get("year"),
@@ -576,10 +571,11 @@ def discover_target_lots(
             "card_path": lot.get("_path"),
             "vehicle_path": (veh_obj or {}).get("_path"),
             "url": lot.get("url"),
+            "last_seen_at": lot.get("last_seen_at"),
+            "line_latest_seen_at": line_latest_seen[line][1] if line in line_latest_seen else None,
             "snapshot_auction_start_gmt": (hist.get("current_resolved") or {}).get("live_at_gmt") or lst.get("auction_start_gmt"),
             "snapshot_current_bid_usd": lst.get("current_bid_usd"),
             "snapshot_buy_now_usd": lst.get("buy_now_usd"),
-            "matches_active_search": matches_active,
             "history": hist if isinstance(hist, dict) and hist else None,
             "external_history_rounds": list((veh_obj or {}).get("external_history_rounds") or []),
         })
@@ -786,39 +782,69 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 continue
             if decision_filter and lot["decision"] not in decision_filter:
                 continue
-            if lot["decision"] == "new" and not lot.get("matches_active_search"):
-                continue
-            if args.search and lot.get("line") != args.search and lot.get("search") != args.search:
+            if args.search and lot.get("line") != args.search:
                 continue
             if args.only_unverified and lot.get("history"):
                 continue
             if args.upcoming_hours is not None:
-                dt_info = parse_event_datetime(lot.get("snapshot_auction_start_gmt"), "GMT", now_utc)
-                dt_obj = parse_iso_utc(dt_info.get("gmt_iso"))
-                if dt_obj is None:
+                dt_info_u = parse_event_datetime(lot.get("snapshot_auction_start_gmt"), "GMT", now_utc)
+                dt_obj_u = parse_iso_utc(dt_info_u.get("gmt_iso"))
+                if dt_obj_u is None:
                     continue
-                hours_left = (dt_obj - now_utc).total_seconds() / 3600.0
+                hours_left = (dt_obj_u - now_utc).total_seconds() / 3600.0
                 if hours_left > args.upcoming_hours:
                     continue
+
+        dt_info = parse_event_datetime(lot.get("snapshot_auction_start_gmt"), "GMT", now_utc)
+        dt_obj = parse_iso_utc(dt_info.get("gmt_iso"))
+        date_iso = dt_info.get("date_iso")
+        is_overdue = bool(
+            lot.get("auction_state") in ("upcoming", "live")
+            and (
+                (dt_obj is not None and dt_obj < now_utc)
+                or (dt_obj is None and date_iso is not None and date_iso < now_utc.strftime("%Y-%m-%d"))
+            )
+        )
+        last_seen_dt = _parse_utc_ts(lot.get("last_seen_at"))
+        line_latest_dt = _parse_utc_ts(lot.get("line_latest_seen_at"))
+        is_stale_listing = bool(
+            last_seen_dt is not None
+            and line_latest_dt is not None
+            and (line_latest_dt - last_seen_dt) > timedelta(hours=1)
+            and lot.get("auction_state") in ("upcoming", "live")
+        )
+        needs_lifecycle_check = bool(
+            is_overdue
+            or is_stale_listing
+            or lot.get("auction_state") == "pending_result"
+        )
 
         vstate = lot.get("history") or {}
         lot["has_baseline"] = bool(vstate)
         lot["iaai_item_id"] = lot.get("iaai_item_id") or vstate.get("iaai_item_id")
         lot["open_conflicts"] = vstate.get("unresolved_conflicts") or []
+        lot["is_overdue"] = is_overdue
+        lot["is_stale_listing"] = is_stale_listing
+        lot["needs_lifecycle_check"] = needs_lifecycle_check
         lot["needs_escalation"] = bool(
             lot["open_conflicts"]
-            or lot.get("auction_state") in ("disappeared", "pending_result")
+            or needs_lifecycle_check
             or vstate.get("latest_status") == "Result Pending"
             or (vstate.get("sale_type") == "On Minimum Bid" and vstate.get("seller_reserve_usd") is None)
         )
         selected.append(lot)
 
-    # Priority: bidding (0) -> watching (1) -> new (2), then nearest upcoming event, then lot_id
+    # Priority: bidding (0) -> watching (1) -> new (2), lifecycle checks first within group, then nearest event, then lot_id
     prio_map = {"bidding": 0, "watching": 1, "new": 2, "rejected": 3}
 
-    def sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
+    def sort_key(item: dict[str, Any]) -> tuple[int, int, str, str]:
         ev = str(item.get("snapshot_auction_start_gmt") or "9999-99-99 99:99")
-        return (prio_map.get(item.get("decision", "new"), 9), ev, item["lot_id"])
+        return (
+            prio_map.get(item.get("decision", "new"), 9),
+            0 if item.get("needs_lifecycle_check") else 1,
+            ev,
+            item["lot_id"],
+        )
 
     selected.sort(key=sort_key)
 
@@ -2168,7 +2194,7 @@ def render_chat_summary(
     return "\n".join(lines) + "\n"
 
 
-def _map_history_status_to_public_auction_state(vrep: dict[str, Any]) -> str:
+def _map_history_status_to_public_auction_state(vrep: dict[str, Any]) -> str | None:
     if vrep.get("sold_confirmed"):
         return "sold"
     st = str((vrep.get("current_resolved") or {}).get("status") or "").strip().lower()
@@ -2180,9 +2206,11 @@ def _map_history_status_to_public_auction_state(vrep: dict[str, Any]) -> str:
         return "not_sold"
     if st == "sold":
         return "sold"
+    if st in ("delisted", "canceled", "cancelled", "removed", "withdrawn"):
+        return "delisted"
     if st in ("upcoming", "active", "listed", "relisted"):
         return "upcoming"
-    return "pending_result"
+    return None
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -2300,16 +2328,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
     observed_at = str(report.get("observed_at") or utc_now_iso())
     dry_run = bool(args.dry_run)
 
-    # Sync main with origin/main BEFORE loading registry cards (protects concurrent owner decisions)
-    if not dry_run and not args.no_git:
-        _run_git(repo_root, ["fetch", "origin"], check=True)
-        cur_branch = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=True).stdout.strip()
-        if cur_branch != "main":
-            _run_git(repo_root, ["checkout", "main"], check=True)
-        behind = int(_run_git(repo_root, ["rev-list", "--count", "HEAD..origin/main"], check=True).stdout.strip() or "0")
-        if behind > 0:
-            _run_git(repo_root, ["rebase", "--autostash", "origin/main"], check=True)
-
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
     lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2332,7 +2350,11 @@ def cmd_publish(args: argparse.Namespace) -> int:
             continue
 
         lid_real = target_lot["lot_id"]
-        incoming_state = v.get("incoming_public_auction_state") or _map_history_status_to_public_auction_state(v)
+        incoming_state = (
+            v["incoming_public_auction_state"]
+            if "incoming_public_auction_state" in v
+            else _map_history_status_to_public_auction_state(v)
+        )
         incoming_live = (v.get("current_resolved") or {}).get("live_at_gmt")
         preview_lot = {
             "auction_state": target_lot.get("auction_state"),
@@ -2375,20 +2397,32 @@ def cmd_publish(args: argparse.Namespace) -> int:
             "_ext_rounds": ext_rounds,
         })
 
+    commit_subject = f"History check {observed_at}: {len(updates)} lots"
+    commit_body = f"Updated lots: {len(updates)}, skipped: {len(skipped)}" if (updates or skipped) else ""
+
     if dry_run:
         preview = {
             "dry_run": True,
             "observed_at": observed_at,
             "updates": [{k: val for k, val in u.items() if not k.startswith("_")} for u in updates],
             "skipped": skipped,
+            "modified_files": [],
+            "commit_subject": commit_subject,
+            "commit_body": commit_body,
         }
-        print(json.dumps(preview, ensure_ascii=False, indent=2))
+        text = json.dumps(preview, ensure_ascii=False, indent=2) + "\n"
+        if getattr(args, "out", None):
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(text, encoding="utf-8", newline="\n")
+        print(text, end="")
         return EXIT_OK
 
     registry_cfg = load_source_registry(repo_root)
     smap = source_map(registry_cfg)
     registry_order = [str(s["id"]) for s in (registry_cfg.get("sources") or [])]
 
+    modified_files: set[str] = set()
     affected_vins: set[str] = set()
     for u in updates:
         lot = u["_target_lot"]
@@ -2431,7 +2465,11 @@ def cmd_publish(args: argparse.Namespace) -> int:
             "sources": history_sources,
             "coverage": merged_cov,
         }
+        lpath = reg.lot_card_path(repo_root, str(lot["line"]), str(lot["lot_id"]))
+        old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
         reg.save_lot_card(repo_root, lot, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+        if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+            modified_files.add(lpath.relative_to(repo_root).as_posix())
 
         if vin in vehicles:
             vobj = vehicles[vin]
@@ -2444,12 +2482,18 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 vobj["external_history_rounds"] = [merged_ext[k] for k in sorted(merged_ext.keys(), key=lambda x: (x[1] or "9999-99-99", x[2], x[0]))]
             affected_vins.add(vin)
 
-    for vin in affected_vins:
-        reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []))
+    for vin in sorted(affected_vins):
+        vobj = vehicles[vin]
+        vpath = reg.vehicle_card_path(repo_root, str(vobj["line"]), vin)
+        old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
+        reg.save_vehicle_card(repo_root, vobj, lots_by_vin.get(vin, []))
+        if vpath.exists() and vpath.read_text(encoding="utf-8") != old_v:
+            modified_files.add(vpath.relative_to(repo_root).as_posix())
 
     # Persist source_metrics if deltas weren't written during build
     metrics_path = repo_root / "state" / "source_metrics.json"
     if not report.get("state_written") and report.get("metrics_deltas"):
+        old_m = metrics_path.read_text(encoding="utf-8") if metrics_path.exists() else None
         sm = load_json_state(metrics_path, empty_source_metrics())
         src_m = sm.setdefault("sources", {})
         for sid, deltas in (report.get("metrics_deltas") or {}).items():
@@ -2463,27 +2507,25 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 cur_m[k] = int(cur_m.get(k, 0)) + int(val)
         sm["updated_at"] = observed_at
         save_json_state(metrics_path, sm)
+        if metrics_path.exists() and metrics_path.read_text(encoding="utf-8") != old_m:
+            modified_files.add(metrics_path.relative_to(repo_root).as_posix())
 
-    committed = False
-    if not args.no_git:
-        to_add = ["registry/"]
-        if metrics_path.exists():
-            to_add.append("state/source_metrics.json")
-        _run_git(repo_root, ["add", *to_add], check=True)
-        if _run_git(repo_root, ["diff", "--cached", "--quiet"]).returncode != 0:
-            msg = f"History check {observed_at}: {len(updates)} lots"
-            _run_git(repo_root, ["commit", "-m", msg], check=True)
-            if not args.no_push:
-                _run_git(repo_root, ["push", "origin", "main"], check=True)
-            committed = True
-
-    print(json.dumps({
+    out_payload = {
         "published": True,
-        "committed": committed,
+        "observed_at": observed_at,
         "updated_count": len(updates),
         "updates": [{k: val for k, val in u.items() if not k.startswith("_")} for u in updates],
         "skipped": skipped,
-    }, ensure_ascii=False, indent=2))
+        "modified_files": sorted(modified_files),
+        "commit_subject": commit_subject,
+        "commit_body": commit_body,
+    }
+    text = json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8", newline="\n")
+    print(text, end="")
     return EXIT_OK
 
 
@@ -2615,11 +2657,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--out", default=None)
     p_build.set_defaults(func=cmd_build)
 
-    p_pub = sub.add_parser("publish", help="Update registry/lots + registry/vehicles and commit to main")
+    p_pub = sub.add_parser("publish", help="Update registry/lots + registry/vehicles + state/source_metrics.json locally")
     p_pub.add_argument("--report", required=True)
     p_pub.add_argument("--dry-run", action="store_true")
-    p_pub.add_argument("--no-git", action="store_true")
-    p_pub.add_argument("--no-push", action="store_true")
+    p_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     p_pub.set_defaults(func=cmd_publish)
 
     p_rank = sub.add_parser("rank-sources", help="Show ranked table of all sources")
