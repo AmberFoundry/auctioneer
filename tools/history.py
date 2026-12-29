@@ -5,7 +5,7 @@ Subcommands:
   plan          Discover active lots from registry/lots/ + registry/vehicles/, emit domain-grouped query plan.
   fetch-http    Fetch zero-browser HTTP SSR sources (e.g., Bid Rider) directly into raw JSON.
   build         Normalize raw JSON/TSV observations, apply guards & weights, dedup rounds, diff baseline.
-  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json + BOARD.md in main.
+  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json in main.
   rank-sources  Print source leaderboard by field weights, empirical metrics, and env reachability.
   audit         Validate rules/history_sources.yaml and state/source_metrics.json integrity.
 
@@ -2290,7 +2290,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: publish (Pure SSOT main updates: registry/lots + registry/vehicles + BOARD.md)
+# Subcommand: publish (Pure SSOT main updates: registry/lots + registry/vehicles)
 # ---------------------------------------------------------------------------
 
 def cmd_publish(args: argparse.Namespace) -> int:
@@ -2464,11 +2464,9 @@ def cmd_publish(args: argparse.Namespace) -> int:
         sm["updated_at"] = observed_at
         save_json_state(metrics_path, sm)
 
-    reg.write_board(repo_root, generated_at=observed_at, sync_vehicles=False)
-
     committed = False
     if not args.no_git:
-        to_add = ["registry/", "BOARD.md"]
+        to_add = ["registry/"]
         if metrics_path.exists():
             to_add.append("state/source_metrics.json")
         _run_git(repo_root, ["add", *to_add], check=True)
@@ -2617,7 +2615,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--out", default=None)
     p_build.set_defaults(func=cmd_build)
 
-    p_pub = sub.add_parser("publish", help="Update registry/lots + registry/vehicles + BOARD.md and commit to main")
+    p_pub = sub.add_parser("publish", help="Update registry/lots + registry/vehicles and commit to main")
     p_pub.add_argument("--report", required=True)
     p_pub.add_argument("--dry-run", action="store_true")
     p_pub.add_argument("--no-git", action="store_true")

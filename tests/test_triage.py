@@ -299,7 +299,7 @@ class TestPassportTriage(unittest.TestCase):
         }), encoding="utf-8")
         rep_p = self.tmp / "build_after_triage.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "vw-tiguan-2021-2021", "--raw", str(raw_p), "--out", str(rep_p)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)
 
         # Passport + provenance + evidence MUST survive MONITOR untouched!
         v = reg.load_all_vehicles(self.tmp)["3VV2B7AX1MM110678"]
@@ -308,12 +308,11 @@ class TestPassportTriage(unittest.TestCase):
         self.assertEqual(v["provenance"]["trim"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
         self.assertEqual(v["provenance"]["manufacture_year"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
 
-        # +~$2 300 excise warning & excise_over_6y signal MUST survive MONITOR in card MD, BOARD.md, and data.json!
+        # +~$2 300 excise warning & excise_over_6y signal MUST survive MONITOR in card MD and data.json (without creating BOARD.md)!
         lot_md_1 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
         self.assertIn("+~$2 300", lot_md_1)
         self.assertNotIn("trim: unknown", lot_md_1)
-        board_md = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
-        self.assertIn("акциз ×3 (2020)", board_md)
+        self.assertFalse((self.tmp / "BOARD.md").exists())
         bundle = reg.build_board_json(self.tmp)
         by_lot = {x["lot_id"]: x for x in bundle["lots"]}
         self.assertIn("excise_over_6y", by_lot["1-79503096"]["signals"])
@@ -326,7 +325,7 @@ class TestPassportTriage(unittest.TestCase):
         self.assertFalse(by_lot["1-79503096"]["desire"]["provisional"])
 
         # Repeat publish with identical observation -> zero diff on card Markdown!
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)
         lot_md_2 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
         self.assertEqual(lot_md_1, lot_md_2)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)

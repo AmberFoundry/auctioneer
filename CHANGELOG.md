@@ -5,13 +5,13 @@
 ## Границы журнала
 
 **Что добавлять:**
-- изменения методик и регламентов (`AGENTS.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
+- изменения методик и регламентов (`AGENTS.md`, `GIT.md`, `BOARD.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `THUMBS.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
 - добавление/изменение поисков и правил отбора (`searches/`, `rules/`);
 - изменения инструментов автоматизации, экстракторов, шаблонов, JSON-схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
 
 **Чего НЕ добавлять никогда:**
 - плановые снапшоты выдачи (`snapshots/`);
-- обновления `registry/`, `BOARD.md`, `state/excluded_lots.json` и `state/source_metrics.json`;
+- обновления `registry/`, `state/excluded_lots.json`, `state/vpic_cache.json` и `state/source_metrics.json`;
 - решения владельца по лотам;
 - косметические правки и опечатки, не меняющие правила или поведение инструментов.
 
@@ -20,6 +20,11 @@
 ---
 
 ## 2026-12-29 (UTC)
+
+- **Этап 3 разделения компонентов — чистый `MONITOR` (Discovery), самостоятельный `THUMBS` и JSON-проекция `BOARD` ([`tools/monitor.py`](tools/monitor.py), [`tools/thumbs.py`](tools/thumbs.py), [`THUMBS.md`](THUMBS.md), [`tools/registry.py`](tools/registry.py), [`BOARD.md`](BOARD.md), [`.github/workflows/apply_decision.yml`](.github/workflows/apply_decision.yml), [`MONITOR.md`](MONITOR.md), [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`LOTS.md`](LOTS.md), [`SEARCH.md`](SEARCH.md)):**
+  - **Очистка `MONITOR` до чистого Discovery (`B1`, `B2`, `B3`, `B5`):** из [`tools/monitor.py`](tools/monitor.py) полностью удалены делегирование в `tools/thumbs.py` (`--thumbs-mode`, `--thumbs-fallback-dir`, `thumbs_*`, `thumb_status`), расчёт `DESIRE` и вызовы приватных `reg._*` (`load_scoring_config`, `compute_lot_desire`, `_d_sort_key`, `_trim_display`), прямое чтение `lot.history` (`apply_public_auction_state` вызывается до замены `listing`, оставляя чтение прошлых раундов ядру `registry.py`), пересборка `BOARD.md` и мутация `auction_state: disappeared` (в `_map_sale_status_to_auction_state` статус `"archived"` маппится в `"pending_result"`, карточки отсутствующих в выдаче и `404`-лотов не изменяются); `new_lots_summary` содержит только чистые факты витрины (отсортировано по `lot_id`), а вместо `disappeared_summary`/`lots_marked_disappeared` отдаётся read-only `not_seen_in_listing`. [`MONITOR.md`](MONITOR.md) переработан и структурно разделён на основной контракт фазы `MONITOR` и Приложение по окружениям и маршрутизации агентов.
+  - **Самостоятельный компонент `THUMBS` ([`THUMBS.md`](THUMBS.md) + [`tools/thumbs.py`](tools/thumbs.py)):** оформлен регламент Single Writer слоя `lot.media` и `docs/thumbs/<lot_id>.webp`; в `resolve` и `import-webp` добавлены точный трекинг `modified_files`, готовые `commit_subject`/`commit_body`, флаг `--out` для `import-webp` и строго сухой режим без `--write` (совместимо с `tools/git_sync.py publish --from-report`, без вызовов `git` и `BOARD`).
+  - **Компонент `BOARD` — read-only JSON-проекция (`BOARD.md` = регламент):** из [`tools/registry.py`](tools/registry.py) удалены Markdown-генераторы `render_board`, `write_board` и `_lot_flags_summary`; подкоманда `board` переведена на генерацию канонического JSON (`docs/data.json`, read-only к `registry/` по умолчанию, с opt-in `--sync-vehicles`, сохранением `export-json` для `pages.yml`); корневой [`BOARD.md`](BOARD.md) заменён на регламент компонента; удалены мёртвые вызовы `write_board` и `"BOARD.md"` из `.github/workflows/apply_decision.yml`, `tools/triage.py`, `tools/history.py`, `tools/scoring.py`, `tools/migrate_v2_to_v3.py`; актуализированы [`AGENTS.md`](AGENTS.md), [`README.md`](README.md), [`LOTS.md`](LOTS.md), [`SEARCH.md`](SEARCH.md) и набор автотестов (`tests/test_monitor.py`, `tests/test_thumbs.py`, `tests/test_registry.py`, `tests/test_history.py`, `tests/test_scoring.py`, `tests/test_triage.py`).
 
 - **Этап 2 разделения компонентов (`domain_rules.py`, read-only `plan`/`build`, `snapshots/<search_id>/` и выделение `GIT` — [`tools/domain_rules.py`](tools/domain_rules.py), [`tools/git_sync.py`](tools/git_sync.py), [`GIT.md`](GIT.md), [`tools/monitor.py`](tools/monitor.py), [`tools/registry.py`](tools/registry.py), [`tools/scoring.py`](tools/scoring.py), [`tools/migrate_v2_to_v3.py`](tools/migrate_v2_to_v3.py), [`MONITOR.md`](MONITOR.md), [`README.md`](README.md)):**
   - **Чистый слой правил [`tools/domain_rules.py`](tools/domain_rules.py):** вынесены без файлового/сетевого I/O и без внутренних импортов `decode_vin`, `classify_sale_doc`, `_strip_jurisdiction_suffix`, `find_damage_exclusions`/`check_damage_exclusions` и единая `evaluate_vehicle_criteria` (с проверкой обеих границ `odometer_mi` и защитой `unknown`); `registry.evaluate_lot_against_search` переведён на `domain_rules`, из `scoring.py` и `migrate_v2_to_v3.py` удалён импорт `monitor.py` (строгий DAG, ни один модуль в `tools/` больше не импортирует `monitor`); `monitor.py` реэкспортирует перенесённые символы для обратной совместимости.

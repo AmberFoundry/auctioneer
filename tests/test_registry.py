@@ -145,7 +145,9 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         }
         reg.save_vehicle_card(self.tmp, self.v_q5, [self.l1])
         reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
-        reg.write_board(self.tmp)
+        # Seed a sentinel BOARD.md spec file to verify no command ever overwrites it!
+        self.board_sentinel = "# BOARD component spec sentinel\n"
+        (self.tmp / "BOARD.md").write_text(self.board_sentinel, encoding="utf-8", newline="\n")
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -192,9 +194,14 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(reg.merge_auction_state("refused", "not_sold", "bidding"), "refused")
         self.assertEqual(reg.merge_auction_state("refused", "upcoming", "bidding", has_new_future_round=True), "upcoming")
 
-        # BOARD shows COUNTEROFFER banner
-        board_txt = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
-        self.assertIn("COUNTEROFFER $14,500", board_txt)
+        # JSON board projection reflects bidding + counteroffer signal and NEVER overwrites BOARD.md
+        bundle = reg.build_board_json(self.tmp)
+        self.assertEqual(bundle["summary"]["bidding_count"], 1)
+        lot_j = bundle["lots"][0]
+        self.assertEqual(lot_j["board_bucket"], "bidding")
+        self.assertIn("counteroffer", lot_j["signals"])
+        self.assertEqual(lot_j["counteroffer_usd"], 14500)
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
         # Refused -> owner can move bidding -> watching (waiting for next round) or rejected
         rc_ref = reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--auction-state", "refused"])
@@ -202,9 +209,10 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         rc_back = reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--decision", "watching", "--auction-state", "not_sold"])
         self.assertEqual(rc_back, 0)
         self.assertEqual(reg.load_all_lots(self.tmp)["0-46141803"]["decision"], "watching")
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
     def test_suspended_search_and_criteria_narrowing_preserve_watching_with_warning(self) -> None:
-        # Move lot to watching, then suspend search -> watching stays on BOARD with warning!
+        # Move lot to watching, then suspend search -> watching stays in JSON board with `search_suspended` signal!
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--decision", "watching"]), 0)
         q5_path = self.tmp / "searches" / "audi-q5-2021-2024.yaml"
         q5_path.write_text(
@@ -212,11 +220,54 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
             encoding="utf-8",
             newline="\n",
         )
-        reg.write_board(self.tmp)
-        board = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
-        self.assertIn("`suspended`", board)
-        self.assertIn("поиск `suspended`", board)
-        self.assertIn("0-46141803", board)
+        bundle = reg.build_board_json(self.tmp)
+        searches_by_id = {s["id"]: s for s in bundle["searches"]}
+        self.assertEqual(searches_by_id["audi-q5-2021-2024"]["status"], "suspended")
+        self.assertEqual(bundle["summary"]["watching_count"], 1)
+        lot_j = bundle["lots"][0]
+        self.assertEqual(lot_j["lot_id"], "0-46141803")
+        self.assertEqual(lot_j["board_bucket"], "watching")
+        self.assertTrue(lot_j["search_suspended"])
+        self.assertIn("search_suspended", lot_j["signals"])
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
+
+    def test_board_cli_generates_json_readonly_by_default_and_never_touches_board_md(self) -> None:
+        import contextlib
+        import io
+
+        # Simulate stale vehicle ## Лоты table to verify `board` is strictly read-only without --sync-vehicles
+        vpath = self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1EAAFY0P2166632.md"
+        stale_v = vpath.read_text(encoding="utf-8").replace("`upcoming`", "`stale_marker`", 1)
+        vpath.write_text(stale_v, encoding="utf-8", newline="\n")
+
+        out_json = self.tmp / "docs" / "data.json"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = reg.main([
+                "--repo-root", str(self.tmp), "board",
+                "--out", str(out_json), "--commit-sha", "cafebabe",
+            ])
+        self.assertEqual(rc, 0)
+        status_out = json.loads(buf.getvalue())
+        self.assertEqual(status_out["status"], "ok")
+        self.assertEqual(status_out["out"], "docs/data.json")
+        self.assertEqual(status_out["summary"]["lots_count"], 1)
+        self.assertTrue(status_out["generated_at"])
+
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["commit_sha"], "cafebabe")
+        for req_k in ("summary", "searches", "vehicles", "lots"):
+            self.assertIn(req_k, data)
+        # BOARD.md sentinel and registry/vehicles/ card MUST be untouched!
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
+        self.assertEqual(vpath.read_text(encoding="utf-8"), stale_v)
+
+        # Opt-in --sync-vehicles updates stale vehicle back-link table while still leaving BOARD.md untouched
+        rc_sync = reg.main(["--repo-root", str(self.tmp), "board", "--out", str(out_json), "--sync-vehicles"])
+        self.assertEqual(rc_sync, 0)
+        self.assertNotIn("stale_marker", vpath.read_text(encoding="utf-8"))
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
     def test_audit_detects_orphan_lot(self) -> None:
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
@@ -309,6 +360,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(lot_after["v_limit_usd"], 14650)
         self.assertEqual(lot_after["counteroffer_usd"], 15500)
         self.assertEqual(lot_after["decision_reason"], "Insurance counteroffer")
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
         # 4) Exit bidding+counteroffer -> watching+not_sold with v_limit reset (0 -> null) & auto-cleared counteroffer
@@ -417,6 +469,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(v_own["vehicle"]["trim"], "Premium")
         self.assertEqual(v_own["vehicle"]["confirmed_packages"], ["convenience", "panoramic_sunroof"])
         self.assertEqual(v_own["provenance"]["trim"]["source"], "owner")
+        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
     def test_t7_staleness_warning_when_mfg_year_changes_after_value_or_repair(self) -> None:

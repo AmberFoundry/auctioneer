@@ -11,7 +11,7 @@ Migrates `registry/vehicles/<line>/<VIN>.md` and `registry/lots/<line>/<lot_id>.
       * replaces root `open_questions` with domain-owned `listing.open_questions` (dropping derived
         passport warnings & v1 boilerplate, preserving genuine manual notes in `## Заметки`);
       * renames `value.v_limit_usd` -> `value.target_all_in_usd` (if `value` is populated);
-      * bumps `schema_version` to 3 and regenerates Markdown bodies + `BOARD.md`.
+      * bumps `schema_version` to 3 and regenerates Markdown bodies.
 
 Re-running `--write` on an already-migrated v3 registry produces 0 file changes.
 """
@@ -372,9 +372,6 @@ def migrate_registry(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
                 path.write_text(new_text, encoding="utf-8", newline="\n")
                 files_written += 1
 
-        if files_written > 0:
-            reg.write_board(repo_root, sync_vehicles=False)
-
     return {
         "status": "ok",
         "written": bool(write),
@@ -395,7 +392,7 @@ def migrate_registry(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Idempotent Auctioneer SSOT migrator (schema_version 2 -> 3).")
     p.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT))
-    p.add_argument("--write", action="store_true", help="Write migrated v3 cards and BOARD.md to disk")
+    p.add_argument("--write", action="store_true", help="Write migrated v3 cards to disk")
     p.add_argument("--dry-run", action="store_true", help="Preview migration without writing files")
     args = p.parse_args(argv)
 

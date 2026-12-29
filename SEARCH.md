@@ -22,10 +22,10 @@
 draft ──► active ◄──► suspended ──► retired
 ```
 
-| Статус | Смысл | Поведение CLI и `BOARD.md` |
+| Статус | Смысл | Поведение CLI и доски ([BOARD.md](BOARD.md)) |
 |---|---|---|
-| **`draft`** | Разведка и калибровка новой гипотезы | `monitor.py` собирает пробный снапшот и VIN-таблицу без добавления лотов в рабочую очередь `BOARD.md` (или только по явному флагу); `scoring.py audit` выдаёт предупреждение вместо ошибки, если профиль `D` ещё не откалиброван |
-| **`active`** | Рабочий поиск (по умолчанию, если поле не указано) | Участвует в плановом `MONITOR`, `HISTORY`, расчёте `DESIRE` и отображается в активных секциях `BOARD.md` |
+| **`draft`** | Разведка и калибровка новой гипотезы | `monitor.py` собирает пробный снапшот и VIN-таблицу без попадания лотов в рабочую корзину `new` JSON-доски (`docs/data.json`); `scoring.py audit` выдаёт предупреждение вместо ошибки, если профиль `D` ещё не откалиброван |
+| **`active`** | Рабочий поиск (по умолчанию, если поле не указано) | Участвует в плановом `MONITOR`, `HISTORY`, расчёте `DESIRE` и отображается в активных секциях веб-доски `docs/` |
 | **`suspended`** | Временная приостановка (`suspended_at`, `suspended_reason`) | `monitor.py` блокирует сбор без `--allow-suspended`; `history.py` и `scoring.py` пропускают `new`-лоты по умолчанию; правила, VIN-таблицы, профили и карточки остаются в архиве и проходят `audit` |
 | **`retired`** | Окончательный вывод из портфеля (`retired_at`, `retired_reason`) | Аналогично `suspended`, помечен как завершённый; активные лоты (`watching`/`bidding`) должны быть закрыты до перевода в `retired` |
 
@@ -76,7 +76,7 @@ python3 tools/registry.py list-searches
 Примеры: добавление нового кода в `vin_map`, уточнение `trim_aliases`, повышение уверенности VIN (`low → high`), калибровка весов `D` или коридоров `myauto_reference_usd`.
 
 1. Обновить `rules/<line>.yaml` (+ `.md`) или [rules/scoring.yaml](rules/scoring.yaml).
-2. Пересчитать `D` по линейке (`python3 tools/scoring.py desire --search <id> --write`) — это обновит `trim`/`D` в карточках и пересоберёт `BOARD.md`.
+2. При необходимости пересчитать проекцию `D` по линейке (`python3 tools/scoring.py desire --search <id> --write`) — JSON-доска (`docs/data.json`) вычисляет `D` динамически ([BOARD.md](BOARD.md)).
 3. Прогнать `audit` + тесты и закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
 ### Класс B — Изменение критериев отбора
@@ -84,9 +84,9 @@ python3 tools/registry.py list-searches
 
 1. Обновить `searches/<id>.yaml` (URL + фильтры + дата решения владельца в комментарии).
 2. Синхронизировать `rules/<line>.md` и профиль в [rules/scoring.yaml](rules/scoring.yaml) (если менялись годы, комплектации, моторы или `v_max`).
-3. Пересобрать доску (`python3 tools/registry.py board`):
-   - лоты со статусом **`decision: new`**, переставшие проходить новые критерии, **автоматически скрываются** из секции «Новые» на `BOARD.md` (остаются в `registry/lots/` как история; при обратном расширении критериев вернутся с накопленными фактами);
-   - лоты со статусом **`decision: watching` или `bidding`**, переставшие проходить новые критерии, **не скрываются молча**, а получают на `BOARD.md` пометку **`⚠ вне критериев (<причина>)`**, чтобы владелец явно решил — оставить в работе или отклонить (`decide --decision rejected`).
+3. Проверить JSON-проекцию доски (`python3 tools/registry.py board` / `reconcile --search <id>`, см. [BOARD.md](BOARD.md)):
+   - лоты со статусом **`decision: new`**, переставшие проходить новые критерии, **автоматически скрываются** из корзины `new` (`hidden_out_of_criteria`, остаются в `registry/lots/` как история; при обратном расширении критериев вернутся с накопленными фактами);
+   - лоты со статусом **`decision: watching` или `bidding`**, переставшие проходить новые критерии, **не скрываются молча**, а получают на веб-доске `docs/` сигнал **`out_of_criteria` (`⚠ вне критериев`)**, чтобы владелец явно решил — оставить в работе или отклонить (`decide --decision rejected`).
 4. Исторические снапшоты в `snapshots/<line>/*.csv` — иммутабельный архив прошлого; менять их задним числом **запрещено**, и `audit` не требует их соответствия новым критериям.
 5. Прогнать `audit` + тесты и закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
@@ -101,15 +101,15 @@ python3 tools/registry.py list-searches
    suspended_at: YYYY-MM-DD
    suspended_reason: "Причина решения владельца"
    ```
-2. Пересобрать `BOARD.md` (`python3 tools/registry.py board`):
+2. Проверить JSON-проекцию доски (`python3 tools/registry.py board` / `reconcile --search <id>`, см. [BOARD.md](BOARD.md)):
    - все `new`-лоты поиска автоматически пропадают из рабочих секций и плановых запусков `MONITOR` / `HISTORY` / `DESIRE`;
-   - если по линейке есть незавершённые лоты в **`watching` или `bidding`**, `BOARD.md` выводит их в отдельный блок «Приостановленные поиски (требуется решение)» — владелец решает: довести конкретный лот до торгов или перевести в `rejected`.
+   - если по линейке есть незавершённые лоты в **`watching` или `bidding`**, они сохраняются на доске с сигналом **`search_suspended` (`⚠ поиск suspended`)** — владелец решает: довести конкретный лот до торгов или перевести в `rejected`.
 3. **Ничего не удалять:** `searches/<id>.yaml`, `rules/<line>.*`, профиль в `rules/scoring.yaml`, `snapshots/<line>/` и все карточки `registry/vehicles/<line>/` + `registry/lots/<line>/` остаются в репозитории как архив и база знаний.
 4. Закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
 ### Возобновление (`suspended` → `active`)
 1. Перепроверить актуальность модельных лет относительно 6-летнего порога растаможки Грузии ([VALUE.md](VALUE.md)) и свежие цены `myauto.ge`.
-2. Выставить `status: active` в `searches/<id>.yaml`, пересобрать `BOARD.md`, прогнать `audit` и закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
+2. Выставить `status: active` в `searches/<id>.yaml`, проверить JSON-проекцию (`python3 tools/registry.py board`), прогнать `audit` и закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

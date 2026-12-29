@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""SSOT Registry core, hypothesis lifecycle, owner decisions, and BOARD.md generator.
+"""SSOT Registry core, hypothesis lifecycle, owner decisions, and JSON board generator.
 
 Entities (strict 3NF separation in main, zero PRs / zero lot/* branches):
   - Searches (hypotheses): searches/<id>.yaml (status: draft | active | suspended | retired)
   - Vehicles (static VIN): registry/vehicles/<line>/<VIN>.md
   - Lots (auction listings): registry/lots/<line>/<lot_id>.md (foreign key: vin)
-  - Generated board: BOARD.md (always rebuilt from searches/ + registry/)
+  - Generated board projection: JSON (`docs/data.json`, gitignored; spec in BOARD.md / docs/CONTRACT.md)
 
 Subcommands:
   list-searches   List all searches and their lifecycle statuses.
-  board           Synchronize vehicle back-link tables and regenerate BOARD.md.
-  export-json     Export unified SSOT JSON bundle (data.json) for GitHub Pages / web UI.
+  board           Generate canonical JSON board projection (read-only to registry/ by default).
+  export-json     Backward-compatible alias for JSON board export (supports stdout when --out omitted).
   decide          Record owner decision and/or participant auction_state on lot(s).
   apply-batch     Atomically validate and apply JSON batch of owner decisions (for CI/UI).
   reconcile       Report lots out of current search criteria or under suspended searches.
@@ -2088,7 +2088,7 @@ def sync_all_vehicle_backlinks(repo_root: Path) -> int:
 
 
 # ---------------------------------------------------------------------------
-# BOARD.md generation
+# Board JSON projection (`BOARD.md` / `docs/CONTRACT.md`)
 # ---------------------------------------------------------------------------
 
 def _lot_signal_codes(
@@ -2515,7 +2515,7 @@ def apply_decision_batch(
             return False, [], f"Item #{idx} ({lid}): {err_item}"
         planned_changes.append(rec)
 
-    # Phase 2: All items valid — persist to SSOT cards and rebuild BOARD.md
+    # Phase 2: All items valid — persist to SSOT cards
     scoring_cfg = load_scoring_config(repo_root)
     affected_vins: set[str] = set()
     for lid, updated_lot in working.items():
@@ -2540,7 +2540,6 @@ def apply_decision_batch(
         if vin in vehicles:
             save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
 
-    write_board(repo_root, sync_vehicles=False)
     return True, planned_changes, None
 
 
@@ -2573,7 +2572,7 @@ def cmd_apply_batch(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     if args.commit:
-        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
         diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
         if diff.returncode != 0:
             lot_summary = ", ".join(dict.fromkeys(c["lot_id"] for c in changed[:5]))
@@ -2586,342 +2585,6 @@ def cmd_apply_batch(args: argparse.Namespace) -> int:
 
     print(json.dumps({"status": "ok", "updated_count": len(changed), "updated": changed}, ensure_ascii=False, indent=2))
     return EXIT_OK
-
-
-def _lot_flags_summary(
-    lot: dict[str, Any],
-    vehicle: dict[str, Any] | None,
-    sibling_lots: list[dict[str, Any]],
-    *,
-    out_of_criteria_reasons: list[str] | None = None,
-    search_suspended: bool = False,
-    scoring_cfg: dict[str, Any] | None = None,
-) -> str:
-    flags: list[str] = []
-    astate = str(lot.get("auction_state") or "upcoming")
-    dec = str(lot.get("decision") or "new")
-    lst = lot.get("listing") or {}
-    veh = (vehicle or {}).get("vehicle") or {}
-    decl_yr, cliff = _customs_cliff_params(scoring_cfg)
-
-    if dec == "bidding" and astate == "counteroffer":
-        co = fmt_usd(lot.get("counteroffer_usd"))
-        flags.append(f"🔥 **COUNTEROFFER {co}**")
-    elif dec == "bidding" and astate in ("refused", "not_sold"):
-        flags.append(f"⚠ `{astate}` → решить: `watching`/`rejected`")
-    elif dec in ("bidding", "watching") and astate == "disappeared":
-        flags.append("⚠ исчез — проверить `HISTORY`")
-
-    if search_suspended and dec in ("bidding", "watching"):
-        flags.append("⚠ поиск `suspended`")
-    if out_of_criteria_reasons and dec in ("bidding", "watching"):
-        flags.append(f"⚠ вне критериев ({', '.join(out_of_criteria_reasons[:2])})")
-
-    others = [s for s in sibling_lots if s.get("lot_id") != lot.get("lot_id")]
-    if others:
-        prev_desc = ", ".join(
-            f"{s['lot_id']}:{s.get('decision')}" + (f"({s['decision_reason']})" if s.get("decision_reason") else "")
-            for s in others[:2]
-        )
-        flags.append(f"relist ({prev_desc})")
-
-    if lst.get("seller_status") == "likely_insurance":
-        flags.append("likely_ins")
-    if lst.get("export_ok") is False:
-        flags.append("no_export")
-
-    mfg_yr = veh.get("manufacture_year")
-    my_yr = veh.get("year")
-    if mfg_yr is not None:
-        if (decl_yr - int(mfg_yr)) > cliff:
-            flags.append(f"⚠ акциз ×3 ({int(mfg_yr)})")
-    elif my_yr is not None and (decl_yr - int(my_yr)) >= cliff:
-        flags.append("check_2020_mfg")
-
-    if lst.get("keys") and "missing" in str(lst["keys"]).lower():
-        flags.append("no_keys")
-    if lst.get("airbags") and str(lst["airbags"]).lower() not in ("intact", "none", "not deployed"):
-        flags.append(f"srs:{lst['airbags']}")
-    return "; ".join(flags) if flags else "—"
-
-
-def _d_sort_key(lot: dict[str, Any], desire: dict[str, Any] | None = None) -> tuple[int, float, str]:
-    des = desire if desire is not None else (lot.get("desire") or {})
-    if not des:
-        return (2, 0.0, str(lot.get("lot_id") or ""))
-    if des.get("provisional"):
-        return (1, -float(des.get("d_max") or 0.0), str(lot.get("lot_id") or ""))
-    return (0, -float(des.get("d_raw") if des.get("d_raw") is not None else (des.get("d_display") or 0.0)), str(lot.get("lot_id") or ""))
-
-
-def _live_sort_key(lot: dict[str, Any], desire: dict[str, Any] | None = None) -> tuple[str, int, float, str]:
-    prices = _lot_effective_prices(lot)
-    live = str(prices.get("live_at_gmt") or "9999-99-99")
-    dk = _d_sort_key(lot, desire=desire)
-    return (live, dk[0], dk[1], str(lot.get("lot_id") or ""))
-
-
-def render_board(repo_root: Path, *, generated_at: str | None = None) -> str:
-    searches = load_searches(repo_root)
-    common_rules = load_yaml_file(repo_root / "rules" / "common.yaml") if (repo_root / "rules" / "common.yaml").exists() else {}
-    scoring_cfg = load_scoring_config(repo_root)
-    vehicles = load_all_vehicles(repo_root)
-    lots = load_all_lots(repo_root)
-
-    lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for lot in lots.values():
-        lots_by_vin[str(lot["vin"]).upper()].append(lot)
-
-    desire_by_lot: dict[str, dict[str, Any] | None] = {
-        lid: compute_lot_desire(vehicles.get(lot["vin"]), lot, scoring_cfg)
-        for lid, lot in lots.items()
-    }
-
-    s_by_line = searches_by_line(searches)
-
-    # Evaluate dynamic search matching for every lot
-    lot_match_info: dict[str, dict[str, Any]] = {}
-    for lid, lot in lots.items():
-        veh = vehicles.get(lot["vin"])
-        line = str(lot.get("line") or "")
-        line_searches = s_by_line.get(line) or []
-        active_searches = [s for s in line_searches if s.get("status") == "active"]
-        all_suspended = bool(line_searches) and all(s.get("status") in ("suspended", "retired") for s in line_searches)
-
-        matched_active: list[str] = []
-        fail_reasons: list[str] = []
-        for scfg in active_searches:
-            if veh is None:
-                continue
-            ok, reas = evaluate_lot_against_search(veh, lot, scfg, common_rules)
-            if ok:
-                matched_active.append(scfg["id"])
-            else:
-                fail_reasons.extend(reas)
-
-        lot_match_info[lid] = {
-            "matched_active": matched_active,
-            "matches_any_active": bool(matched_active),
-            "out_of_criteria_reasons": [] if matched_active else list(dict.fromkeys(fail_reasons)),
-            "all_suspended": all_suspended,
-        }
-
-    # Partition lots for board sections
-    bidding_active: list[dict[str, Any]] = []
-    watching_active: list[dict[str, Any]] = []
-    new_by_search: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    new_disappeared_cnt = 0
-    new_out_of_criteria_cnt = 0
-    won_lots: list[dict[str, Any]] = []
-    sold_tracked: list[dict[str, Any]] = []
-    sold_total = 0
-    rejected_total = 0
-
-    for lid, lot in lots.items():
-        dec = str(lot.get("decision") or "new")
-        astate = str(lot.get("auction_state") or "upcoming")
-        mi = lot_match_info[lid]
-
-        if astate == "won":
-            won_lots.append(lot)
-            continue
-        if astate == "sold":
-            sold_total += 1
-            if dec in ("bidding", "watching"):
-                sold_tracked.append(lot)
-            continue
-        if dec == "rejected":
-            rejected_total += 1
-            continue
-        if dec == "bidding":
-            bidding_active.append(lot)
-            continue
-        if dec == "watching":
-            watching_active.append(lot)
-            continue
-        # dec == "new" and not sold/won
-        if astate == "disappeared":
-            new_disappeared_cnt += 1
-            continue
-        if mi["matches_any_active"]:
-            for sid in mi["matched_active"]:
-                new_by_search[sid].append(lot)
-        else:
-            new_out_of_criteria_cnt += 1
-
-    ts = generated_at or utc_now_iso()
-    lines = [
-        "# BOARD — Сводная доска `auctioneer`",
-        "",
-        f"> Автогенерируемая проекция из `searches/*.yaml`, `registry/vehicles/` и `registry/lots/` (SSOT). Обновлено: `{ts}`.",
-        f"> Всего автомобилей (VIN): **{len(vehicles)}** | Лотов: **{len(lots)}** | В торгах (`bidding`): **{len(bidding_active)}** | В наблюдении (`watching`): **{len(watching_active)}** | Выиграно (`won`): **{len(won_lots)}** | Отклонено (`rejected`): **{rejected_total}** | Продано (`sold`): **{sold_total}**.",
-        "",
-        "---",
-        "",
-        "## 1. Поиски (гипотезы)",
-        "",
-        "| Поиск | Статус | Линейка | `bidding` | `watching` | Новых (`new`) | Примечание |",
-        "|---|---|---|---:|---:|---:|---|",
-    ]
-
-    for sid, scfg in sorted(searches.items()):
-        line = str(scfg.get("line") or sid)
-        st = str(scfg.get("status") or "active")
-        b_cnt = sum(1 for x in bidding_active if x.get("line") == line)
-        w_cnt = sum(1 for x in watching_active if x.get("line") == line)
-        n_cnt = len(new_by_search.get(sid, []))
-        note = scfg.get("suspended_reason") or scfg.get("retired_reason") or "—"
-        lines.append(f"| [`{sid}`]({scfg['_path']}) | `{st}` | `{line}` | {b_cnt} | {w_cnt} | {n_cnt} | {note} |")
-
-    def _render_focus_table(items: list[dict[str, Any]], *, show_limit: bool) -> list[str]:
-        out_t: list[str] = []
-        hdr = "| Лот | VIN | Авто | `mi` | `D` | `R` | `V` (Грузия) | Статус торгов | Ставка / Резерв / BN | "
-        sep = "|---|---|---|---:|---:|---|---|---|---|"
-        if show_limit:
-            hdr += "Лимит | "
-            sep += "---:|"
-        hdr += "Торги (GMT) | Сигналы |"
-        sep += "---|---|"
-        out_t.extend([hdr, sep])
-        for lot in items:
-            lid = lot["lot_id"]
-            vin = lot["vin"]
-            line = lot["line"]
-            veh_obj = vehicles.get(vin)
-            veh = (veh_obj or {}).get("vehicle") or {}
-            lst = lot.get("listing") or {}
-            prices = _lot_effective_prices(lot)
-            mi = lot_match_info[lid]
-            lot_link = f"[`{lid}`](registry/lots/{line}/{lid}.md)"
-            vin_link = f"[`{vin[-6:]}`](registry/vehicles/{line}/{vin}.md)"
-            car_s = f"{veh.get('year') or '?'} {veh.get('model') or ''} {_trim_display(veh)}".strip()
-            mk_s = f"{lst['mileage_k']}k" if lst.get("mileage_k") is not None else "—"
-            fl = _lot_flags_summary(
-                lot,
-                veh_obj,
-                lots_by_vin.get(vin, []),
-                out_of_criteria_reasons=mi["out_of_criteria_reasons"],
-                search_suspended=mi["all_suspended"],
-                scoring_cfg=scoring_cfg,
-            )
-            row = (
-                f"| {lot_link} | {vin_link} | {car_s} | {mk_s} | {_fmt_d_cell(desire_by_lot.get(lid))} | "
-                f"{_fmt_r_cell(lot.get('repair'))} | {_fmt_v_cell(lot.get('value'))} | "
-                f"`{lot.get('auction_state')}` | {_fmt_price_compact(prices)} | "
-            )
-            if show_limit:
-                row += f"{fmt_usd(lot.get('v_limit_usd'))} | "
-            row += f"`{prices.get('live_at_gmt') or 'TBD'}` | {fl} |"
-            out_t.append(row)
-        return out_t
-
-    # Section 2: Bidding
-    lines.extend(["", "## 2. В торгах (`decision: bidding`)", ""])
-    if bidding_active:
-        # Priority: counteroffer first, then refused/not_sold, then upcoming/live/pending by live date
-        def _bidding_prio(x: dict[str, Any]) -> tuple[int, tuple[str, int, float, str]]:
-            st = x.get("auction_state")
-            rank = 0 if st == "counteroffer" else (1 if st in ("refused", "not_sold") else 2)
-            return (rank, _live_sort_key(x, desire=desire_by_lot.get(x["lot_id"])))
-
-        bidding_active.sort(key=_bidding_prio)
-        lines.extend(_render_focus_table(bidding_active, show_limit=True))
-    else:
-        lines.append("_Активных лотов в торгах нет._")
-
-    # Section 3: Watching
-    lines.extend(["", "## 3. В наблюдении (`decision: watching`)", ""])
-    if watching_active:
-        watching_active.sort(key=lambda x: _live_sort_key(x, desire=desire_by_lot.get(x["lot_id"])))
-        lines.extend(_render_focus_table(watching_active, show_limit=False))
-    else:
-        lines.append("_Лотов в наблюдении нет._")
-
-    # Section 4: New by active search
-    lines.extend(["", "## 4. Новые (`decision: new`, активные поиски)", ""])
-    any_new = False
-    for sid, scfg in sorted(searches.items()):
-        if scfg.get("status") != "active":
-            continue
-        group = new_by_search.get(sid, [])
-        any_new = True
-        group.sort(key=lambda x: _d_sort_key(x, desire=desire_by_lot.get(x["lot_id"])))
-        lines.extend([f"### `{sid}` ({len(group)} лотов)", ""])
-        if not group:
-            lines.append("_Новых подходящих лотов нет._")
-            lines.append("")
-            continue
-        lines.extend([
-            "| Лот | VIN | Авто | `mi` | `D` | Статус | Ставка / Резерв / BN | Торги (GMT) | Сигналы |",
-            "|---|---|---|---:|---:|---|---|---|---|",
-        ])
-        for lot in group:
-            lid = lot["lot_id"]
-            vin = lot["vin"]
-            line = lot["line"]
-            veh_obj = vehicles.get(vin)
-            veh = (veh_obj or {}).get("vehicle") or {}
-            lst = lot.get("listing") or {}
-            prices = _lot_effective_prices(lot)
-            lot_link = f"[`{lid}`](registry/lots/{line}/{lid}.md)"
-            vin_link = f"[`{vin[-6:]}`](registry/vehicles/{line}/{vin}.md)"
-            car_s = f"{veh.get('year') or '?'} {_trim_display(veh)}".strip()
-            mk_s = f"{lst['mileage_k']}k" if lst.get("mileage_k") is not None else "—"
-            fl = _lot_flags_summary(lot, veh_obj, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
-            lines.append(
-                f"| {lot_link} | {vin_link} | {car_s} | {mk_s} | {_fmt_d_cell(desire_by_lot.get(lid))} | "
-                f"`{lot.get('auction_state')}` | {_fmt_price_compact(prices)} | `{prices.get('live_at_gmt') or 'TBD'}` | {fl} |"
-            )
-        lines.append("")
-
-    if not any_new:
-        lines.append("_Активных поисков нет._")
-        lines.append("")
-    if new_disappeared_cnt or new_out_of_criteria_cnt:
-        lines.append(
-            f"_Скрыто из «Новых»: исчезли из выдачи до разбора — `{new_disappeared_cnt}`, "
-            f"вне текущих критериев / приостановленных поисков — `{new_out_of_criteria_cnt}`._"
-        )
-
-    # Section 5: Won
-    if won_lots:
-        lines.extend(["", "## 5. Выигранные (`auction_state: won`)", ""])
-        won_lots.sort(key=lambda x: str(x.get("decision_at") or x.get("last_seen_at") or ""), reverse=True)
-        lines.extend(_render_focus_table(won_lots, show_limit=True))
-
-    # Section 6: Completed (sold while bidding/watching) & archive stats
-    lines.extend(["", "## 6. Завершённые и архив", ""])
-    if sold_tracked:
-        lines.extend([
-            "**Проданы на аукционе (были в `bidding` / `watching`):**",
-            "",
-            "| Лот | VIN | Авто | Было решение | Исход | Финальная ставка / BN |",
-            "|---|---|---|---|---|---|",
-        ])
-        for lot in sorted(sold_tracked, key=lambda x: str(x.get("last_seen_at") or ""), reverse=True):
-            lid, vin, line = lot["lot_id"], lot["vin"], lot["line"]
-            veh = (vehicles.get(vin) or {}).get("vehicle") or {}
-            prices = _lot_effective_prices(lot)
-            outcome = "не дотянули / ушёл другому" if lot.get("decision") == "bidding" else "ушёл другому"
-            lines.append(
-                f"| [`{lid}`](registry/lots/{line}/{lid}.md) | [`{vin[-6:]}`](registry/vehicles/{line}/{vin}.md) | "
-                f"{veh.get('year') or '?'} {veh.get('model') or ''} {_trim_display(veh)} | `{lot.get('decision')}` | {outcome} | {_fmt_price_compact(prices)} |"
-            )
-        lines.append("")
-    lines.append(
-        f"Архив реестра: проданных (`sold`) — **{sold_total}**, отклонённых (`rejected`) — **{rejected_total}**."
-    )
-
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def write_board(repo_root: Path, *, generated_at: str | None = None, sync_vehicles: bool = True) -> Path:
-    if sync_vehicles:
-        sync_all_vehicle_backlinks(repo_root)
-    text = render_board(repo_root, generated_at=generated_at)
-    board_path = repo_root / "BOARD.md"
-    board_path.write_text(text, encoding="utf-8", newline="\n")
-    return board_path
 
 
 # ---------------------------------------------------------------------------
@@ -2950,8 +2613,27 @@ def cmd_list_searches(args: argparse.Namespace) -> int:
 
 def cmd_board(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
-    board_path = write_board(repo_root, sync_vehicles=not args.no_sync_vehicles)
-    print(json.dumps({"status": "ok", "board": str(board_path.relative_to(repo_root))}, ensure_ascii=False))
+    if getattr(args, "sync_vehicles", False):
+        sync_all_vehicle_backlinks(repo_root)
+    payload = build_board_json(
+        repo_root,
+        commit_sha=args.commit_sha,
+        repo_slug=args.repo,
+    )
+    indent = None if args.compact else 2
+    text = json.dumps(payload, ensure_ascii=False, indent=indent) + "\n"
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = repo_root / out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8", newline="\n")
+    out_display = out_path.relative_to(repo_root).as_posix() if out_path.is_relative_to(repo_root) else str(out_path)
+    print(json.dumps({
+        "status": "ok",
+        "out": out_display,
+        "summary": payload["summary"],
+        "generated_at": payload["generated_at"],
+    }, ensure_ascii=False))
     return EXIT_OK
 
 
@@ -2985,7 +2667,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     if args.commit:
-        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
         diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
         if diff.returncode != 0:
             msg = f"Decision update: {len(changed)} lot(s)"
@@ -3068,10 +2750,9 @@ def cmd_vehicle_set(args: argparse.Namespace) -> int:
     if res["changed"]:
         save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
         rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
-        write_board(repo_root, generated_at=now, sync_vehicles=False)
 
     if args.commit and res["changed"]:
-        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
         diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root))
         if diff.returncode != 0:
             subprocess.run(["git", "commit", "-m", f"Vehicle passport update: {vin}"], cwd=str(repo_root), check=True, capture_output=True)
@@ -3405,9 +3086,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 if rel_t not in referenced_local_thumbs:
                     warnings.append(f"Orphan local thumbnail not referenced by any lot: docs/{rel_t}")
 
-    if not (repo_root / "BOARD.md").exists():
-        warnings.append("BOARD.md has not been generated yet (run `tools/registry.py board`).")
-
     out = {
         "status": "ok" if not errors else "failed",
         "schema_version": SCHEMA_VERSION,
@@ -3430,7 +3108,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Auctioneer SSOT Registry & BOARD.md CLI.")
+    p = argparse.ArgumentParser(description="Auctioneer SSOT Registry & JSON Board CLI.")
     p.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT), help="Repository root path")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -3438,8 +3116,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ls.add_argument("--status", choices=list(SEARCH_STATUSES), default=None)
     sp_ls.set_defaults(func=cmd_list_searches)
 
-    sp_b = sub.add_parser("board", help="Sync vehicle lot tables and regenerate BOARD.md")
-    sp_b.add_argument("--no-sync-vehicles", action="store_true")
+    sp_b = sub.add_parser("board", help="Generate canonical JSON board projection (default: docs/data.json)")
+    sp_b.add_argument("--out", default="docs/data.json", help="Output JSON file path (default: docs/data.json)")
+    sp_b.add_argument("--compact", action="store_true", help="Emit minified single-line JSON")
+    sp_b.add_argument("--commit-sha", default=None, help="Override commit SHA metadata")
+    sp_b.add_argument("--repo", default="AmberFoundry/auctioneer", help="Repository owner/name metadata")
+    sp_b.add_argument("--sync-vehicles", action="store_true", help="Synchronize ## Лоты tables in registry/vehicles/ before building JSON")
     sp_b.set_defaults(func=cmd_board)
 
     sp_ex = sub.add_parser("export-json", help="Export unified SSOT JSON bundle for GitHub Pages / web UI")

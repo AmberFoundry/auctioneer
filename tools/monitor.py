@@ -4,7 +4,7 @@
 Subcommands:
   plan        Read-only: validate raw search JSON/TSV, run phase-1 filters & registry/cache lookup, emit minimal detail_urls.
   build       Read-only: merge lot details, run full filters/VIN/diff, prepare LF CSV snapshot & cache deltas in build_report.json.
-  publish     Single local writer: write snapshot (`snapshots/<search_id>/`), merge state caches, upsert registry/, resolve thumbs, rebuild BOARD.md, emit modified_files.
+  publish     Single local writer: write snapshot (`snapshots/<search_id>/`), merge state caches, upsert MONITOR facts in registry/, emit modified_files.
   audit       Audit rules, searches, state caches, and historical snapshots (non-breaking on criteria edits).
 
 Exit codes:
@@ -2133,11 +2133,19 @@ def _map_sale_status_to_auction_state(sale_status: str | None) -> str | None:
         return "live"
     if s == "sold":
         return "sold"
-    if s in ("on_approval", "ended"):
+    if s in ("on_approval", "ended", "archived"):
         return "pending_result"
-    if s == "archived":
-        return "disappeared"
     return None
+
+
+def _format_vehicle_trim(veh: dict[str, Any]) -> str:
+    trim = veh.get("trim") or "unknown"
+    eng = veh.get("engine")
+    if trim == "unknown":
+        return f"unknown ({eng})" if eng else "unknown"
+    if eng and str(eng).lower() not in str(trim).lower():
+        return f"{trim} {eng}"
+    return str(trim)
 
 
 def _build_listing_open_questions(lot: dict[str, Any], common_rules: dict[str, Any]) -> list[str]:
@@ -2589,8 +2597,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
             modified_files.add("state/vpic_cache.json")
             vpic_cache_updated = True
 
-    scoring_cfg = reg.load_scoring_config(repo_root)
-
     vehicles = reg.load_all_vehicles(repo_root)
     lots = reg.load_all_lots(repo_root)
     lots_by_vin: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2601,7 +2607,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
     vehicles_updated: set[str] = set()
     lots_created: list[str] = []
     lots_updated: list[str] = []
-    lots_marked_disappeared: list[str] = []
 
     passing_list = report.get("passing") or report.get("new_lots") or []
     for item in passing_list:
@@ -2650,7 +2655,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
                     observed_at=observed_at,
                     model_rules=model_rules,
                     search_cfg=search_cfg,
-                    scoring_cfg=scoring_cfg,
                     lot_id=lid,
                 )
                 if vres["changed"]:
@@ -2721,10 +2725,13 @@ def cmd_publish(args: argparse.Namespace) -> int:
             if item.get("url"):
                 ldata["url"] = item["url"]
             old_lst = ldata.get("listing") or {}
-            prev_events = [
-                old_lst.get("auction_start_gmt"),
-                ((ldata.get("history") or {}).get("current_resolved") or {}).get("live_at_gmt"),
-            ]
+            # Invoke core gatekeeper BEFORE replacing `listing` so registry.py reads prior event dates internally
+            reg.apply_public_auction_state(
+                ldata,
+                incoming_state,
+                observed_at=observed_at,
+                incoming_event_gmt=new_listing.get("auction_start_gmt"),
+            )
             # Preserve already-verified detail fields of `listing` if current search row lacked them
             for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage"):
                 if new_listing.get(keep_k) is None and old_lst.get(keep_k) is not None:
@@ -2732,84 +2739,59 @@ def cmd_publish(args: argparse.Namespace) -> int:
             if old_lst.get("secondary_checked"):
                 new_listing["secondary_checked"] = True
             ldata["listing"] = new_listing
-            reg.apply_public_auction_state(
-                ldata,
-                incoming_state,
-                observed_at=observed_at,
-                incoming_event_gmt=new_listing.get("auction_start_gmt"),
-                previous_event_gmts=prev_events,
-            )
             lots_updated.append(lid)
 
-    # 3. Mark disappeared lots via core gatekeeper (preserving terminal & tracked states)
+    # 3. Read-only summary of lots not seen in current listing (MONITOR never mutates absent/404 lot cards)
     raw_seen_ids = set(report.get("raw_lot_ids") or [])
     details_not_found_set = {str(x).strip() for x in (report.get("details_not_found") or []) if str(x).strip()}
-    disappeared_summary: list[dict[str, Any]] = []
-    handled_disappeared_ids: set[str] = set()
+    not_seen_in_listing: list[dict[str, Any]] = []
+    handled_not_seen_ids: set[str] = set()
     for disp in (report.get("diff") or {}).get("disappeared_lots") or []:
         dlid = str(disp.get("lot_id") or "").strip()
         if dlid:
-            handled_disappeared_ids.add(dlid)
+            handled_not_seen_ids.add(dlid)
         absent_from_raw = dlid not in raw_seen_ids
         detail_not_found = dlid in details_not_found_set
-        gone_from_site = absent_from_raw or detail_not_found
         dlot = lots.get(dlid)
         if dlot is not None:
-            old_st = dlot.get("auction_state")
-            dec = dlot.get("decision") or "new"
-            new_st = old_st
-            if gone_from_site:
-                st_res = reg.apply_public_auction_state(dlot, "disappeared", observed_at=observed_at)
-                new_st = st_res["new_auction_state"]
-                if new_st != old_st:
-                    lots_marked_disappeared.append(dlid)
-            disappeared_summary.append({
+            not_seen_in_listing.append({
                 "lot_id": dlid,
                 "vin": str(dlot.get("vin") or disp.get("vin") or ""),
                 "trim": disp.get("trim") or "",
-                "decision": dec,
-                "old_auction_state": old_st,
-                "new_auction_state": new_st,
+                "decision": dlot.get("decision") or "new",
+                "auction_state": dlot.get("auction_state"),
                 "absent_from_raw": absent_from_raw,
                 "detail_not_found": detail_not_found,
                 "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
                 "last_bid_usd": disp.get("last_bid_usd") or "",
             })
         else:
-            disappeared_summary.append({
+            not_seen_in_listing.append({
                 "lot_id": dlid,
                 "vin": disp.get("vin") or "",
                 "trim": disp.get("trim") or "",
                 "decision": None,
-                "old_auction_state": None,
-                "new_auction_state": None,
+                "auction_state": None,
                 "absent_from_raw": absent_from_raw,
                 "detail_not_found": detail_not_found,
                 "last_auction_start_gmt": disp.get("last_auction_start_gmt") or "",
                 "last_bid_usd": disp.get("last_bid_usd") or "",
             })
 
-    for dlid in sorted(details_not_found_set - handled_disappeared_ids):
+    for dlid in sorted(details_not_found_set - handled_not_seen_ids):
         dlot = lots.get(dlid)
         if dlot is None:
             continue
-        old_st = dlot.get("auction_state")
-        dec = dlot.get("decision") or "new"
-        st_res = reg.apply_public_auction_state(dlot, "disappeared", observed_at=observed_at)
-        new_st = st_res["new_auction_state"]
-        if new_st != old_st:
-            lots_marked_disappeared.append(dlid)
         dvin = str(dlot.get("vin") or "")
         dveh = (vehicles.get(dvin.upper()) or {}).get("vehicle") or {}
         dlst = dlot.get("listing") or {}
         last_bid = dlst.get("current_bid_usd")
-        disappeared_summary.append({
+        not_seen_in_listing.append({
             "lot_id": dlid,
             "vin": dvin,
-            "trim": reg._trim_display(dveh) if dveh else "",
-            "decision": dec,
-            "old_auction_state": old_st,
-            "new_auction_state": new_st,
+            "trim": _format_vehicle_trim(dveh) if dveh else "",
+            "decision": dlot.get("decision") or "new",
+            "auction_state": dlot.get("auction_state"),
             "absent_from_raw": dlid not in raw_seen_ids,
             "detail_not_found": True,
             "last_auction_start_gmt": str(dlst.get("auction_start_gmt") or ""),
@@ -2817,7 +2799,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
         })
 
     _dec_order = {"bidding": 0, "watching": 1, "new": 2, "rejected": 3}
-    disappeared_summary.sort(
+    not_seen_in_listing.sort(
         key=lambda x: (
             _dec_order.get(str(x.get("decision")), 4),
             not (x["absent_from_raw"] or x.get("detail_not_found", False)),
@@ -2825,8 +2807,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
         )
     )
 
-    # Persist MONITOR's own updates BEFORE delegating thumbnail resolution to tools/thumbs.py
-    touched_lids = set(lots_created) | set(lots_updated) | set(lots_marked_disappeared)
+    # Persist MONITOR's own updates (only visible/passing lots & updated vehicles)
+    touched_lids = set(lots_created) | set(lots_updated)
     vehicles_created_set = set(vehicles_created)
     relisted_existing_vins: set[str] = {
         str(lots[lid]["vin"]).upper()
@@ -2841,7 +2823,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
             if vin in vehicles_created_set or vin in vehicles_updated or any(l["lot_id"] in touched_lids for l in lots_by_vin.get(vin, [])):
                 vpath = reg.vehicle_card_path(repo_root, str(vdata["line"]), str(vdata["vin"]))
                 old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
-                reg.save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+                reg.save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []))
                 if vpath.read_text(encoding="utf-8") != old_v:
                     modified_files.add(vpath.relative_to(repo_root).as_posix())
 
@@ -2856,7 +2838,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 ldata,
                 vehicles.get(ldata["vin"]),
                 sibling_lots=lots_by_vin.get(ldata["vin"], []),
-                scoring_cfg=scoring_cfg,
             )
             if lpath.read_text(encoding="utf-8") != old_l:
                 modified_files.add(lpath.relative_to(repo_root).as_posix())
@@ -2867,7 +2848,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 vin,
                 vehicles=vehicles,
                 lots_by_vin=lots_by_vin,
-                scoring_cfg=scoring_cfg,
             )
             for rlid in rerendered_lids:
                 rlot = lots.get(rlid)
@@ -2875,100 +2855,29 @@ def cmd_publish(args: argparse.Namespace) -> int:
                     rpath = reg.lot_card_path(repo_root, str(rlot["line"]), rlid)
                     modified_files.add(rpath.relative_to(repo_root).as_posix())
 
-    # 3b. Delegate missing thumbnails to Single Writer `tools/thumbs.py` (clean composition, zero direct `lot.media` writes!)
-    thumbs_mode = getattr(args, "thumbs_mode", "auto")
-    thumbs_fallback_dir_arg = getattr(args, "thumbs_fallback_dir", None)
-    thumbs_fallback_dir = Path(thumbs_fallback_dir_arg).resolve() if thumbs_fallback_dir_arg else None
-    thumbs_resolved: list[str] = []
-    thumbs_fallback_local: list[str] = []
-    thumbs_missing: list[str] = []
-    if thumbs_mode == "auto":
-        missing_thumb_lids = [
-            str(item["lot_id"])
-            for item in passing_list
-            if str(item["lot_id"]) in lots and not ((lots[str(item["lot_id"])].get("media") or {}).get("thumb_url"))
-        ]
-        if missing_thumb_lids and not args.dry_run:
-            import thumbs as thumbs_mod  # noqa: WPS433
-
-            before_lot_texts: dict[str, str | None] = {}
-            before_webp_bytes: dict[str, bytes | None] = {}
-            for mlid in missing_thumb_lids:
-                mlot = lots[mlid]
-                mlpath = reg.lot_card_path(repo_root, str(mlot["line"]), mlid)
-                before_lot_texts[mlid] = mlpath.read_text(encoding="utf-8") if mlpath.exists() else None
-                mwpath = repo_root / "docs" / "thumbs" / f"{mlid}.webp"
-                before_webp_bytes[mlid] = mwpath.read_bytes() if mwpath.is_file() else None
-
-            t_rep = thumbs_mod.resolve_registry_thumbs(
-                repo_root,
-                lot_ids=missing_thumb_lids,
-                verify=True,
-                fallback_dir=thumbs_fallback_dir,
-                write=True,
-            )
-            thumbs_resolved = [str(r["lot_id"]) for r in (t_rep.get("resolved") or [])]
-            thumbs_fallback_local = [str(r["lot_id"]) for r in (t_rep.get("fallback_local") or [])]
-            thumbs_missing = [str(r["lot_id"]) for r in (t_rep.get("missing") or [])]
-            lots = reg.load_all_lots(repo_root)
-
-            for tlid in set(thumbs_resolved) | set(thumbs_fallback_local):
-                if tlid in lots:
-                    tlpath = reg.lot_card_path(repo_root, str(lots[tlid]["line"]), tlid)
-                    if tlpath.exists() and tlpath.read_text(encoding="utf-8") != before_lot_texts.get(tlid):
-                        modified_files.add(tlpath.relative_to(repo_root).as_posix())
-            for flid in thumbs_fallback_local:
-                fwpath = repo_root / "docs" / "thumbs" / f"{flid}.webp"
-                if fwpath.is_file() and fwpath.read_bytes() != before_webp_bytes.get(flid):
-                    modified_files.add(f"docs/thumbs/{flid}.webp")
-
-    resolved_set = set(thumbs_resolved)
-    fallback_set = set(thumbs_fallback_local)
-    missing_set = set(thumbs_missing)
-    new_lot_objs = [lots[lid] for lid in lots_created if lid in lots]
-    new_lot_desires = {
-        str(l["lot_id"]): reg.compute_lot_desire(vehicles.get(str(l["vin"])), l, scoring_cfg)
-        for l in new_lot_objs
-    }
-    new_lot_objs.sort(key=lambda l: reg._d_sort_key(l, desire=new_lot_desires.get(str(l["lot_id"]))))
+    passing_by_id = {str(item["lot_id"]): item for item in passing_list}
     new_lots_summary: list[dict[str, Any]] = []
-    for ldata in new_lot_objs:
-        lid = str(ldata["lot_id"])
+    for lid in sorted(lots_created):
+        ldata = lots.get(lid)
+        if ldata is None:
+            continue
         vin = str(ldata["vin"])
         veh = (vehicles.get(vin) or {}).get("vehicle") or {}
         lst = ldata.get("listing") or {}
-        media = ldata.get("media") or {}
-        des = new_lot_desires.get(lid) or {}
-        if lid in resolved_set:
-            t_status = "resolved"
-        elif lid in fallback_set:
-            t_status = "fallback_local"
-        elif lid in missing_set:
-            t_status = "missing"
-        elif media.get("thumb_url"):
-            t_status = "existing"
-        else:
-            t_status = "skipped"
+        item_rec = passing_by_id.get(lid) or {}
+        trim_val = str(item_rec.get("trim") or "").strip() or _format_vehicle_trim(veh)
         new_lots_summary.append({
             "lot_id": lid,
             "vin": vin,
             "year": veh.get("year"),
-            "trim": reg._trim_display(veh),
+            "trim": trim_val,
             "mileage_k": lst.get("mileage_k"),
-            "d_display": des.get("d_display"),
-            "d_min": des.get("d_min"),
-            "d_max": des.get("d_max"),
-            "provisional": bool(des.get("provisional")) if des else None,
-            "thumb_status": t_status,
+            "damage": lst.get("damage"),
+            "current_bid_usd": lst.get("current_bid_usd"),
+            "buy_now_usd": lst.get("buy_now_usd"),
+            "auction_start_gmt": lst.get("auction_start_gmt"),
             "url": ldata.get("url"),
         })
-
-    if not args.dry_run:
-        board_path = repo_root / "BOARD.md"
-        old_board = board_path.read_text(encoding="utf-8") if board_path.exists() else None
-        reg.write_board(repo_root, generated_at=observed_at, sync_vehicles=False)
-        if board_path.exists() and board_path.read_text(encoding="utf-8") != old_board:
-            modified_files.add("BOARD.md")
 
     funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
     passed_count = report.get("passed_count", len(passing_list))
@@ -2978,7 +2887,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
         f"All: {total_raw} -> passed: {passed_count}\n"
         f"Excluded: {funnel_parts}\n"
         f"New lots: {len(lots_created)}, Relists: {len(report.get('relisted_lots') or [])}, "
-        f"Disappeared: {len(lots_marked_disappeared)}, Changed: {len((report.get('diff') or {}).get('changed_lots') or [])}"
+        f"Changed: {len((report.get('diff') or {}).get('changed_lots') or [])}"
     )
 
     results: dict[str, Any] = {
@@ -2993,12 +2902,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
         "vehicles_created": sorted(vehicles_created),
         "lots_created": sorted(lots_created),
         "lots_updated_count": len(lots_updated),
-        "lots_marked_disappeared": sorted(lots_marked_disappeared),
-        "thumbs_resolved": sorted(thumbs_resolved),
-        "thumbs_fallback_local": sorted(thumbs_fallback_local),
-        "thumbs_missing": sorted(thumbs_missing),
         "new_lots_summary": new_lots_summary,
-        "disappeared_summary": disappeared_summary,
+        "not_seen_in_listing": not_seen_in_listing,
         "modified_files": sorted(modified_files),
         "commit_subject": subject,
         "commit_body": body,
@@ -3283,17 +3188,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_build.add_argument("--out", help="Output path for build_report.json")
     sp_build.set_defaults(func=cmd_build)
 
-    sp_pub = sub.add_parser("publish", help="Write local snapshot/caches/registry/BOARD.md and emit modified_files (no git).")
+    sp_pub = sub.add_parser("publish", help="Write local snapshot/caches/registry MONITOR updates and emit modified_files (no git).")
     sp_pub.add_argument("--report", required=True, help="Path to build_report.json from `build`")
     sp_pub.add_argument("--dry-run", action="store_true", help="Preview local publish actions without modifying any files")
     sp_pub.add_argument("--out", help="Optional output path for publish_report.json (consumable by git_sync.py publish --from-report)")
-    sp_pub.add_argument(
-        "--thumbs-mode",
-        choices=("auto", "off"),
-        default="auto",
-        help="Thumbnail resolution via tools/thumbs.py (VinScan.ge / Bid Rider / local WebP fallback; default: auto)",
-    )
-    sp_pub.add_argument("--thumbs-fallback-dir", default=None, help="Optional dir with fallback <lot_id>.(jpg|png|webp) images")
     sp_pub.add_argument("--allow-suspended", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)
 

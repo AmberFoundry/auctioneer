@@ -335,7 +335,6 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
         reg.save_lot_card(td, l1, v1, sibling_lots=[l1])
         reg.save_vehicle_card(td, v2, [l2])
         reg.save_lot_card(td, l2, v2, sibling_lots=[l2])
-        reg.write_board(td)
         return td
 
     def test_plan_build_diff_publish_ssot_and_participant_state_protection(self) -> None:

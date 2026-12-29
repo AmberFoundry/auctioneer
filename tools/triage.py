@@ -8,13 +8,13 @@ ONLY objective facts in `registry/vehicles/<line>/<VIN>.md` without ever modifyi
 
 Non-matching `decision: new` lots (such as confirmed `SE` or `SEL` on `vw-tiguan-2021-2021`)
 are automatically deactivated via `evaluate_lot_against_search()` into `hidden_out_of_criteria`
-on `BOARD.md`, web UI (`data.json`), `HISTORY`, `SCORING`, and future `MONITOR` runs.
+on the JSON board (`docs/data.json`), web UI, `HISTORY`, `SCORING`, and future `MONITOR` runs.
 
 Subcommands:
   plan          List active lots requiring visual/sticker trim or manufacture_year verification.
   fetch-photos  Download high-res SSR photo galleries (VinScan.ge / Bid Rider) without a browser.
   apply         Validate and apply JSON/TSV triage observations to registry/vehicles/, recompute D,
-                rebuild BOARD.md, and optionally commit/push to main.
+                and optionally commit/push to main.
 """
 
 from __future__ import annotations
@@ -425,7 +425,6 @@ def apply_triage_observations(
         for vin in sorted(touched_vins):
             reg.save_vehicle_card(repo_root, vehicles[vin], lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
             reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
-        reg.write_board(repo_root, generated_at=now_iso, sync_vehicles=False)
 
     return {
         "schema_version": 1,
@@ -448,7 +447,7 @@ def _git_commit_triage(repo_root: Path, report: dict[str, Any], *, push: bool) -
     cur_branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
     if cur_branch != "main":
         _run(["git", "checkout", "main"])
-    _run(["git", "add", "--", "registry/", "BOARD.md"])
+    _run(["git", "add", "--", "registry/"])
     staged = _run(["git", "diff", "--cached", "--name-only"]).stdout.strip()
     if not staged:
         return False
@@ -739,9 +738,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_fetch.add_argument("--out", default=None, help="Optional output path for photo manifest JSON")
     sp_fetch.set_defaults(func=cmd_fetch_photos)
 
-    sp_apply = sub.add_parser("apply", help="Apply JSON/TSV passport triage observations to registry/vehicles/ and rebuild BOARD.md.")
+    sp_apply = sub.add_parser("apply", help="Apply JSON/TSV passport triage observations to registry/vehicles/.")
     sp_apply.add_argument("--obs", required=True, nargs="+", help="Path(s) to triage observations JSON or TSV")
-    sp_apply.add_argument("--write", action="store_true", help="Persist updates to registry/ and BOARD.md")
+    sp_apply.add_argument("--write", action="store_true", help="Persist updates to registry/")
     sp_apply.add_argument("--dry-run", action="store_true", help="Validate and preview outcomes without writing files")
     sp_apply.add_argument("--force", action="store_true", help="Allow overwriting an equal-rank triage fact with new evidence")
     sp_apply.add_argument("--commit", action="store_true", help="Commit changes to main (requires --write)")

@@ -11,15 +11,15 @@ Resolution pipeline per lot:
        - Cloudflare-cached WebP fallback (`vinscan.ge/api/img/...&w=400`).
      When `--verify` is enabled (default), probe image URLs via HTTP and promote
      the VinScan WebP URL if the upstream auction photo has expired.
-  2. Default fallback (when a lot is missing on VinScan.ge, lot_id mismatches, or
-     both external URLs fail verification):
+  2. Default fallback (when a lot is missing on VinScan.ge/Bid Rider, lot_id mismatches,
+     or external URLs fail verification):
      Convert a supplied local image (or browser-extracted data URL) into a compact
      <=400px WebP saved at `docs/thumbs/<lot_id>.webp` (stored in card as
-     `listing.thumb_url: "thumbs/<lot_id>.webp"`, no Git LFS needed).
+     `media.thumb_url: "thumbs/<lot_id>.webp"`).
 
 Subcommands:
-  resolve      Resolve thumbnails for registry lots via VinScan.ge (optional --fallback-dir).
-  import-webp  Convert & attach local fallback image(s) as `docs/thumbs/<lot_id>.webp`.
+  resolve      Resolve thumbnails for registry lots via VinScan.ge / Bid Rider (optional --fallback-dir, emits modified_files).
+  import-webp  Convert & attach local fallback image(s) as `docs/thumbs/<lot_id>.webp` (emits modified_files).
   audit        Audit thumbnail URLs/files across registry/lots/ and docs/thumbs/.
 """
 
@@ -1113,11 +1113,15 @@ def resolve_registry_thumbs(
         outcomes = []
 
     now_iso = reg.utc_now_iso()
+    modified_files: set[str] = set()
     for lot_obj, res in outcomes:
         lid = str(lot_obj["lot_id"])
         vin = str(lot_obj["vin"]).upper()
+        lpath = reg.lot_card_path(repo_root, str(lot_obj["line"]), lid)
+        wpath = repo_root / "docs" / "thumbs" / f"{lid}.webp"
         if res["status"] == "ok" and res.get("thumb_url"):
             if write:
+                old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
                 media_src = "bid_rider" if res.get("source") == "bid_rider" else "vinscan"
                 lot_obj["media"] = {
                     "thumb_url": res["thumb_url"],
@@ -1126,14 +1130,18 @@ def resolve_registry_thumbs(
                     "resolved_at": now_iso,
                 }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+                if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+                    modified_files.add(lpath.relative_to(repo_root).as_posix())
             resolved.append(res)
             continue
 
         # Default fallback: check local fallback_dir, existing docs/thumbs/<lid>.webp, or downloadable archive image -> local WebP
         fb_file = _find_fallback_file(fallback_dir, lid)
-        existing_local = repo_root / "docs" / "thumbs" / f"{lid}.webp"
+        existing_local = wpath
         if fb_file is not None:
             if write:
+                old_w = wpath.read_bytes() if wpath.is_file() else None
+                old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
                 rel_ref, size_b = save_local_webp_fallback(repo_root, lid, fb_file)
                 lot_obj["media"] = {
                     "thumb_url": rel_ref,
@@ -1142,6 +1150,10 @@ def resolve_registry_thumbs(
                     "resolved_at": now_iso,
                 }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+                if wpath.is_file() and wpath.read_bytes() != old_w:
+                    modified_files.add(f"docs/thumbs/{lid}.webp")
+                if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+                    modified_files.add(lpath.relative_to(repo_root).as_posix())
             else:
                 rel_ref, size_b = f"thumbs/{lid}.webp", fb_file.stat().st_size
             fallback_local.append({
@@ -1154,6 +1166,7 @@ def resolve_registry_thumbs(
         elif existing_local.is_file():
             rel_ref = f"thumbs/{lid}.webp"
             if write:
+                old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
                 lot_obj["media"] = {
                     "thumb_url": rel_ref,
                     "thumb_fallback_url": None,
@@ -1161,6 +1174,8 @@ def resolve_registry_thumbs(
                     "resolved_at": now_iso,
                 }
                 reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+                if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+                    modified_files.add(lpath.relative_to(repo_root).as_posix())
             fallback_local.append({
                 "lot_id": lid,
                 "vin": vin,
@@ -1174,6 +1189,8 @@ def resolve_registry_thumbs(
                 raw_img = dl_fn(str(res["download_url"]))
                 ext = "webp" if str(res["download_url"]).lower().endswith(".webp") else "jpg"
                 if write:
+                    old_w = wpath.read_bytes() if wpath.is_file() else None
+                    old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
                     rel_ref, size_b = save_local_webp_from_bytes(repo_root, lid, raw_img, ext=ext)
                     lot_obj["media"] = {
                         "thumb_url": rel_ref,
@@ -1182,6 +1199,10 @@ def resolve_registry_thumbs(
                         "resolved_at": now_iso,
                     }
                     reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+                    if wpath.is_file() and wpath.read_bytes() != old_w:
+                        modified_files.add(f"docs/thumbs/{lid}.webp")
+                    if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+                        modified_files.add(lpath.relative_to(repo_root).as_posix())
                 else:
                     rel_ref, size_b = f"thumbs/{lid}.webp", len(raw_img)
                 fallback_local.append({
@@ -1225,6 +1246,12 @@ def resolve_registry_thumbs(
         "resolved": resolved,
         "fallback_local": fallback_local,
         "missing": missing,
+        "modified_files": sorted(modified_files),
+        "commit_subject": f"Thumbs resolve: {len(resolved)} external, {len(fallback_local)} local",
+        "commit_body": (
+            f"Selected: {len(selected)}, resolved: {len(resolved)}, "
+            f"fallback_local: {len(fallback_local)}, missing: {len(missing)}"
+        ),
     }
 
 
@@ -1251,7 +1278,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         write=bool(args.write),
     )
     if args.out:
-        Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     summary = {k: v for k, v in report.items() if k != "resolved"}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return EXIT_OK
@@ -1289,30 +1318,68 @@ def cmd_import_webp(args: argparse.Namespace) -> int:
     now_iso = reg.utc_now_iso()
     imported: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    modified_files: set[str] = set()
     for lid, src in sorted(sources.items()):
         if lid not in lots:
             skipped.append({"lot_id": lid, "reason": "not found in registry/lots/"})
             continue
-        rel_ref, size_b = save_local_webp_fallback(
-            repo_root,
-            lid,
-            src,
-            max_width=args.max_width,
-            quality=args.quality,
-        )
         lot_obj = lots[lid]
         vin = str(lot_obj["vin"]).upper()
-        lot_obj["media"] = {
-            "thumb_url": rel_ref,
-            "thumb_fallback_url": None,
-            "source": "local_webp",
-            "resolved_at": now_iso,
-        }
         if args.write:
+            wpath = repo_root / "docs" / "thumbs" / f"{lid}.webp"
+            old_w = wpath.read_bytes() if wpath.is_file() else None
+            lpath = reg.lot_card_path(repo_root, str(lot_obj["line"]), lid)
+            old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
+            rel_ref, size_b = save_local_webp_fallback(
+                repo_root,
+                lid,
+                src,
+                max_width=args.max_width,
+                quality=args.quality,
+            )
+            lot_obj["media"] = {
+                "thumb_url": rel_ref,
+                "thumb_fallback_url": None,
+                "source": "local_webp",
+                "resolved_at": now_iso,
+            }
             reg.save_lot_card(repo_root, lot_obj, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []))
+            if wpath.is_file() and wpath.read_bytes() != old_w:
+                modified_files.add(f"docs/thumbs/{lid}.webp")
+            if lpath.exists() and lpath.read_text(encoding="utf-8") != old_l:
+                modified_files.add(lpath.relative_to(repo_root).as_posix())
+        else:
+            if not reg.LOT_ID_RE.fullmatch(lid):
+                raise ValueError(f"Invalid lot_id: {lid!r}")
+            rel_ref = f"thumbs/{lid}.webp"
+            if isinstance(src, str) and src.startswith("data:image/"):
+                m = _DATA_URL_RE.match(src.strip())
+                if not m:
+                    raise ValueError(f"Malformed image data URL for {lid}")
+                size_b = len(base64.b64decode(m.group(2)))
+            else:
+                in_path = Path(src)
+                if not in_path.is_file():
+                    raise FileNotFoundError(f"Fallback image not found: {in_path}")
+                size_b = in_path.stat().st_size
         imported.append({"lot_id": lid, "thumb_url": rel_ref, "size_bytes": size_b})
 
-    print(json.dumps({"status": "ok", "imported_count": len(imported), "imported": imported, "skipped": skipped}, ensure_ascii=False, indent=2))
+    report = {
+        "status": "ok",
+        "written": bool(args.write),
+        "imported_count": len(imported),
+        "imported": imported,
+        "skipped": skipped,
+        "modified_files": sorted(modified_files),
+        "commit_subject": f"Thumbs import-webp: {len(imported)} local",
+        "commit_body": f"Imported: {len(imported)}, skipped: {len(skipped)}",
+    }
+    payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(payload, encoding="utf-8", newline="\n")
+    print(payload, end="")
     return EXIT_OK
 
 
@@ -1401,7 +1468,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_imp.add_argument("--manifest", default=None, help="JSON file mapping lot_id -> image path or data URL")
     sp_imp.add_argument("--max-width", type=int, default=DEFAULT_WEBP_MAX_WIDTH)
     sp_imp.add_argument("--quality", type=int, default=DEFAULT_WEBP_QUALITY)
-    sp_imp.add_argument("--write", action="store_true", help="Update registry/lots/ with thumbs/<lot_id>.webp")
+    sp_imp.add_argument("--write", action="store_true", help="Write WebP files to docs/thumbs/ and update registry/lots/")
+    sp_imp.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
     sp_imp.set_defaults(func=cmd_import_webp)
 
     sp_aud = sub.add_parser("audit", help="Validate thumbnail references across registry/lots/ and docs/thumbs/")

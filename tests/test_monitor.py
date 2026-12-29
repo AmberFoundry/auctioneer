@@ -514,8 +514,8 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(rep["new_lots_count"], 2)  # 1-88888888 + relist 1-99999999
         self.assertEqual([d["lot_id"] for d in rep["diff"]["disappeared_lots"]], ["0-46473155"])
 
-        # Publish writes snapshot, excluded cache, registry/vehicles + registry/lots + BOARD.md (offline thumbs)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--thumbs-mode", "off"]), 0)
+        # Publish writes snapshot, excluded cache, registry/vehicles + registry/lots (NO BOARD.md, NO disappeared mutation)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out)]), 0)
 
         lots_after = reg.load_all_lots(self.tmp)
         vehicles_after = reg.load_all_vehicles(self.tmp)
@@ -523,7 +523,8 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(lots_after["0-46616776"]["media"]["thumb_url"], "https://vis.iaai.com/resizer?imageKeys=test&width=400&height=300")  # preserved!
         self.assertEqual(lots_after["0-46616776"]["media"]["thumb_fallback_url"], "https://vinscan.ge/api/img/test.webp?src=x&w=400")  # preserved!
         self.assertNotIn("thumb_url", lots_after["0-46616776"]["listing"])
-        self.assertEqual(lots_after["0-46473155"]["auction_state"], "disappeared")
+        # MONITOR never mutates auction_state of absent lots (remains upcoming for HISTORY to resolve)
+        self.assertEqual(lots_after["0-46473155"]["auction_state"], "upcoming")
         self.assertIn("1-88888888", lots_after)
         self.assertIn("1-99999999", lots_after)
         self.assertNotIn("desire", lots_after["1-88888888"])  # pure derived projection (omitted from YAML)!
@@ -534,7 +535,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         relist_v_text = (self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1GAAFY1R2000111.md").read_text(encoding="utf-8")
         self.assertIn("1-70783406", relist_v_text)
         self.assertIn("1-99999999", relist_v_text)
-        self.assertTrue((self.tmp / "BOARD.md").exists())
+        self.assertFalse((self.tmp / "BOARD.md").exists())
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
         # Re-run `plan` on exact same raw -> 0 detail URLs (passing cached in registry/lots/, excluded in state/excluded_lots.json)!
@@ -743,28 +744,48 @@ class TestEndToEndPipeline(unittest.TestCase):
             0,
         )
 
-        # Case A: Same auction date (2026-12-23 14:30) with on_approval -> counteroffer & amount MUST remain intact
+        # Also attach a `history.current_resolved.live_at_gmt` later than `listing.auction_start_gmt` to verify
+        # registry.py:apply_public_auction_state reads lot.history internally WITHOUT monitor.py touching lot.history!
+        l_seed = reg.load_all_lots(self.tmp)["0-46616776"]
+        v_seed = reg.load_all_vehicles(self.tmp)["WA1EAAFY0R2054190"]
+        l_seed["history"] = {
+            "iaai_item_id": None,
+            "last_checked_at": "2026-12-23T15:00:00Z",
+            "sold_confirmed": False,
+            "latest_status": "On Approval",
+            "sale_type": "On Approval",
+            "seller_reserve_usd": None,
+            "current_resolved": {"live_at_gmt": "2026-12-27 14:30"},
+            "rounds": [],
+            "unresolved_conflicts": [],
+            "sources": [],
+            "coverage": {},
+        }
+        reg.save_lot_card(self.tmp, l_seed, v_seed, sibling_lots=[l_seed])
+
+        # Case A: Incoming date equal to history.current_resolved.live_at_gmt (2026-12-27 14:30) -> NOT a new round,
+        # so counteroffer & amount MUST remain intact!
         raw_same = self.tmp / "raw_same_round.json"
         raw_same.write_text(json.dumps({
             "schema_version": 1, "status": "ok", "search_url": "x",
-            "observed_at": "2026-12-23T18:00:00Z", "counter_after": 1,
+            "observed_at": "2026-12-26T18:00:00Z", "counter_after": 1,
             "lots": [{
                 "lot_id": "0-46616776", "vin": "WA1EAAFY0R2054190", "year": 2024, "horsepower": 261,
                 "odometer_mi": 15200, "seller": "Arbella Insurance Company", "seller_approved": True,
                 "sale_doc": "Salvage (MA)", "export_ok": True, "location": "Boston South (MA)",
                 "damage": "Left front", "secondary_damage": "None", "status": "Run and Drive",
-                "auction_start_gmt": "2026-12-23 14:30", "current_bid_usd": 14500, "sale_status": "on_approval",
+                "auction_start_gmt": "2026-12-27 14:30", "current_bid_usd": 14500, "sale_status": "upcoming",
             }],
         }), encoding="utf-8")
         rep_same = self.tmp / "build_same.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_same), "--out", str(rep_same)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_same), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_same)]), 0)
         lot_same = reg.load_all_lots(self.tmp)["0-46616776"]
         self.assertEqual(lot_same["auction_state"], "counteroffer")
         self.assertEqual(lot_same["counteroffer_usd"], 15500)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-        # Case B: New future auction date (2026-12-30 14:30) -> transitions to upcoming AND clears counteroffer_usd so audit stays 0!
+        # Case B: New future auction date (2026-12-30 14:30) strictly later than both listing & history -> transitions to upcoming AND clears counteroffer_usd!
         raw_next = self.tmp / "raw_next_round.json"
         raw_next.write_text(json.dumps({
             "schema_version": 1, "status": "ok", "search_url": "x",
@@ -779,7 +800,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         }), encoding="utf-8")
         rep_next = self.tmp / "build_next.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_next), "--out", str(rep_next)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_next), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_next)]), 0)
         lot_next = reg.load_all_lots(self.tmp)["0-46616776"]
         self.assertEqual(lot_next["decision"], "bidding")
         self.assertEqual(lot_next["auction_state"], "upcoming")
@@ -811,7 +832,6 @@ class TestEndToEndPipeline(unittest.TestCase):
             encoding="utf-8",
             newline="\n",
         )
-        reg.write_board(self.tmp)
 
         git(self.tmp, "init", "-b", "main")
         git(self.tmp, "config", "user.name", "Test Bot")
@@ -926,7 +946,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(
             monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(rep_p), "--out", str(pub_p), "--thumbs-mode", "off",
+                "--report", str(rep_p), "--out", str(pub_p),
             ]),
             0,
         )
@@ -1047,7 +1067,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         # Persist excluded cache via publish, then verify repeat plan excludes 1-83000002 without re-opening!
         self.assertEqual(
-            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--thumbs-mode", "off"]),
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out)]),
             0,
         )
         plan_again = self.tmp / "plan_loss_again.json"
@@ -1159,11 +1179,11 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(rep_404_data["excluded_by_reason"].get("detail_not_found"), 1)
         self.assertEqual(rep_404_data["unverified_sellers"], [])
 
-        # 3) Publish `new_lots_summary` (sorted by D desc) + `disappeared_summary` (Variant B + sold protection)
+        # 3) Publish pure Discovery `new_lots_summary` (sorted by lot_id, no DESIRE/THUMBS) + read-only `not_seen_in_listing`
         # Seed previous snapshot with:
-        #   - 0-46616776 (watching + pending_result -> absent from raw -> MUST stay pending_result!)
-        #   - 0-46473155 (new + pending_result -> absent from raw -> MUST become disappeared!)
-        #   - 1-70783406 (rejected -> change to new + not_sold -> absent from raw -> MUST stay not_sold!)
+        #   - 0-46616776 (watching + pending_result -> absent from raw -> card MUST NOT be mutated!)
+        #   - 0-46473155 (new + pending_result -> absent from raw -> card MUST NOT be mutated!)
+        #   - 1-70783406 (new + not_sold -> absent from raw -> card MUST NOT be mutated!)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46616776", "--decision", "watching", "--auction-state", "pending_result"]), 0)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46473155", "--decision", "new", "--auction-state", "pending_result"]), 0)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "1-70783406", "--decision", "new", "--auction-state", "not_sold"]), 0)
@@ -1175,25 +1195,25 @@ class TestEndToEndPipeline(unittest.TestCase):
             newline="\n",
         )
 
-        # Two new lots: Prestige 10k mi (high D) + Premium 65k mi (lower D), plus a 3rd sold lot still lingering in raw
+        # Two new lots: 1-86000001 (Premium 65k) + 1-86000002 (Prestige 10k)
         raw_pub = self.tmp / "raw_pub.json"
         raw_pub.write_text(json.dumps({
             "schema_version": 1, "status": "ok", "search_url": "x",
             "observed_at": "2026-12-26T23:00:00Z", "counter_after": 2,
             "lots": [
                 {
+                    "lot_id": "1-86000002", "vin": "WA1CAAFY5R2000602", "year": 2024, "horsepower": 261,
+                    "mileage_k": 10, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                    "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 2000, "buy_now_usd": 17500, "sale_status": "upcoming",
+                },
+                {
                     "lot_id": "1-86000001", "vin": "WA1GAAFY5R2000601", "year": 2024, "horsepower": 261,
                     "mileage_k": 65, "seller": "Geico", "seller_approved": True,
                     "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
                     "secondary_damage": "None", "status": "Run and Drive",
                     "auction_start_gmt": "2026-12-29 14:30", "current_bid_usd": 1000, "sale_status": "upcoming",
-                },
-                {
-                    "lot_id": "1-86000002", "vin": "WA1CAAFY5R2000602", "year": 2024, "horsepower": 261,
-                    "mileage_k": 10, "seller": "Geico", "seller_approved": True,
-                    "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
-                    "secondary_damage": "None", "status": "Run and Drive",
-                    "auction_start_gmt": "2026-12-29 15:00", "current_bid_usd": 2000, "sale_status": "upcoming",
                 },
             ],
         }), encoding="utf-8")
@@ -1204,37 +1224,56 @@ class TestEndToEndPipeline(unittest.TestCase):
         )
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_pub), "--thumbs-mode", "off"])
+            rc = monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_pub)])
         self.assertEqual(rc, 0)
         pub_out = json.loads(buf.getvalue())
 
-        # new_lots_summary sorted by D descending: 1-86000002 (Prestige 10k) MUST come before 1-86000001 (Premium 65k)!
+        # Pure Discovery output: no THUMBS, no DESIRE, no disappeared mutation, no BOARD.md
+        for removed_k in ("lots_marked_disappeared", "disappeared_summary", "thumbs_resolved", "thumbs_fallback_local", "thumbs_missing"):
+            self.assertNotIn(removed_k, pub_out)
+        self.assertFalse((self.tmp / "BOARD.md").exists())
+        self.assertNotIn("BOARD.md", pub_out["modified_files"])
+
+        # new_lots_summary sorted deterministically by lot_id with pure Discovery fields only
         nls = pub_out["new_lots_summary"]
-        self.assertEqual([x["lot_id"] for x in nls], ["1-86000002", "1-86000001"])
-        self.assertGreater(nls[0]["d_display"], nls[1]["d_display"])
-        self.assertEqual(nls[0]["thumb_status"], "skipped")
+        self.assertEqual([x["lot_id"] for x in nls], ["1-86000001", "1-86000002"])
+        expected_nls_keys = {
+            "lot_id", "vin", "year", "trim", "mileage_k", "damage",
+            "current_bid_usd", "buy_now_usd", "auction_start_gmt", "url",
+        }
+        for row in nls:
+            self.assertEqual(set(row.keys()), expected_nls_keys)
+            for forbidden_k in ("d_display", "d_min", "d_max", "provisional", "thumb_status"):
+                self.assertNotIn(forbidden_k, row)
+        self.assertEqual(nls[1]["buy_now_usd"], 17500)
+        self.assertEqual(nls[0]["trim"], "Premium 45 TFSI")
 
-        # disappeared_summary: watching first, Variant B applied accurately!
-        ds = pub_out["disappeared_summary"]
-        self.assertEqual(ds[0]["lot_id"], "0-46616776")
-        self.assertEqual(ds[0]["decision"], "watching")
-        self.assertEqual(ds[0]["new_auction_state"], "pending_result")  # preserved for watching!
-        self.assertTrue(ds[0]["absent_from_raw"])
+        # Read-only not_seen_in_listing: watching first, NO old_auction_state/new_auction_state, ZERO card mutations!
+        ns = pub_out["not_seen_in_listing"]
+        self.assertEqual(ns[0]["lot_id"], "0-46616776")
+        self.assertEqual(ns[0]["decision"], "watching")
+        self.assertEqual(ns[0]["auction_state"], "pending_result")
+        self.assertTrue(ns[0]["absent_from_raw"])
+        for entry in ns:
+            self.assertNotIn("old_auction_state", entry)
+            self.assertNotIn("new_auction_state", entry)
 
-        ds_by_id = {x["lot_id"]: x for x in ds}
-        self.assertEqual(ds_by_id["0-46473155"]["new_auction_state"], "disappeared")  # new + pending_result -> disappeared!
-        self.assertEqual(ds_by_id["1-70783406"]["new_auction_state"], "not_sold")     # not_sold preserved!
+        ns_by_id = {x["lot_id"]: x for x in ns}
+        self.assertEqual(ns_by_id["0-46473155"]["auction_state"], "pending_result")
+        self.assertEqual(ns_by_id["1-70783406"]["auction_state"], "not_sold")
 
-        # Verify on BOARD.md that 0-46473155 dropped out of "Новые" while 0-46616776 stayed in "В наблюдении"
-        board_txt = (self.tmp / "BOARD.md").read_text(encoding="utf-8")
-        self.assertIn("0-46616776", board_txt)
-        self.assertNotIn("0-46473155", board_txt)
+        lots_after = reg.load_all_lots(self.tmp)
+        self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
+        self.assertEqual(lots_after["0-46473155"]["auction_state"], "pending_result")
+        self.assertEqual(lots_after["1-70783406"]["auction_state"], "not_sold")
+        for absent_lid in ("0-46616776", "0-46473155", "1-70783406"):
+            self.assertNotIn(f"registry/lots/audi-q5-2021-2024/{absent_lid}.md", pub_out["modified_files"])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
     def test_t5_media_layer_isolation_and_legacy_listing_thumb_rejected(self) -> None:
         import thumbs  # noqa: WPS433
 
-        # 1) monitor.publish --thumbs-mode off updates listing while preserving lot.media untouched
+        # 1) monitor.publish updates listing while preserving lot.media untouched
         raw_p = self.tmp / "raw_t5.json"
         raw_p.write_text(json.dumps({
             "schema_version": 1, "status": "ok", "search_url": "x",
@@ -1249,7 +1288,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         }), encoding="utf-8")
         rep_p = self.tmp / "build_t5.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--out", str(rep_p)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)
 
         lot = reg.load_all_lots(self.tmp)["0-46616776"]
         self.assertEqual(lot["listing"]["current_bid_usd"], 3333)
@@ -1348,7 +1387,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         }), encoding="utf-8")
 
         self.assertEqual(
-            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_path), "--thumbs-mode", "off"]),
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_path)]),
             0,
         )
 
@@ -2508,7 +2547,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(
             monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(build_bf_path), "--thumbs-mode", "off",
+                "--report", str(build_bf_path),
             ]),
             monitor.EXIT_OK,
         )
@@ -2556,7 +2595,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertIn("1-94000020", out_excl["excluded_cache_delta"])
         self.assertIn("1-94000021", out_excl["excluded_cache_delta"])
         self.assertEqual(
-            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_excl_path), "--thumbs-mode", "off"]),
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_excl_path)]),
             monitor.EXIT_OK,
         )
         excl_data = json.loads(excl_path.read_text(encoding="utf-8"))["lots"]
@@ -2629,7 +2668,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             out_al["excluded_by_reason"],
         )
         self.assertEqual(
-            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_al_path), "--thumbs-mode", "off"]),
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_al_path)]),
             monitor.EXIT_OK,
         )
 
@@ -2896,13 +2935,12 @@ class TestEndToEndPipeline(unittest.TestCase):
         for nf_lid in ("0-46473155", "0-46616776", "1-95000001", "1-95000002", "1-95000003"):
             self.assertNotIn(nf_lid, rep["excluded_cache_delta"])
 
-        # Publish and verify registry, persisted excluded cache, + disappeared_summary
+        # Publish and verify registry, persisted excluded cache, + read-only not_seen_in_listing (ZERO 404 card mutations!)
         buf_pub = io.StringIO()
         with contextlib.redirect_stdout(buf_pub):
             rc_pub = monitor.main([
                 "--repo-root", str(self.tmp), "publish",
                 "--report", str(build_out_path),
-                "--thumbs-mode", "off",
             ])
         self.assertEqual(rc_pub, monitor.EXIT_OK)
         pub_out = json.loads(buf_pub.getvalue())
@@ -2918,55 +2956,54 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertFalse((self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "1-95000001.md").exists())
         self.assertFalse((self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1ZZAFY5R2005001.md").exists())
 
-        # Existing upcoming 404 lots (both in prev snapshot and absent from prev snapshot) -> disappeared
-        self.assertEqual(pub_out["lots_marked_disappeared"], ["0-46473155", "1-95000002"])
+        # Existing 404 lots MUST NOT be mutated by MONITOR (lifecycle belongs to HISTORY)
+        self.assertNotIn("lots_marked_disappeared", pub_out)
+        self.assertNotIn("disappeared_summary", pub_out)
         lots_after = reg.load_all_lots(self.tmp)
         self.assertNotIn("1-95000001", lots_after)
-        self.assertEqual(lots_after["0-46473155"]["auction_state"], "disappeared")
-        self.assertEqual(lots_after["1-95000002"]["auction_state"], "disappeared")
-        # Protected states preserved despite 404!
+        self.assertEqual(lots_after["0-46473155"]["auction_state"], "upcoming")
+        self.assertEqual(lots_after["1-95000002"]["auction_state"], "upcoming")
         self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
         self.assertEqual(lots_after["1-95000003"]["auction_state"], "sold")
-        # Filtered-out non-404 lot stays upcoming!
         self.assertEqual(lots_after["1-95000004"]["auction_state"], "upcoming")
+        for untouched_lid in ("0-46473155", "1-95000002", "0-46616776", "1-95000003", "1-95000004"):
+            self.assertNotIn(f"registry/lots/audi-q5-2021-2024/{untouched_lid}.md", pub_out["modified_files"])
 
-        # Verify disappeared_summary contents and sort order:
+        # Verify read-only not_seen_in_listing contents and sort order:
         #   watching+404 (0-46616776, 1-95000003) -> new+404 (0-46473155, 1-95000002) -> new+filtered (1-95000004)
-        ds = pub_out["disappeared_summary"]
+        ns = pub_out["not_seen_in_listing"]
         self.assertEqual(
-            [x["lot_id"] for x in ds],
+            [x["lot_id"] for x in ns],
             ["0-46616776", "1-95000003", "0-46473155", "1-95000002", "1-95000004"],
         )
-        ds_by_id = {x["lot_id"]: x for x in ds}
-        self.assertNotIn("1-95000001", ds_by_id)
+        ns_by_id = {x["lot_id"]: x for x in ns}
+        self.assertNotIn("1-95000001", ns_by_id)
+        for entry in ns:
+            self.assertNotIn("old_auction_state", entry)
+            self.assertNotIn("new_auction_state", entry)
 
-        self.assertFalse(ds_by_id["0-46473155"]["absent_from_raw"])
-        self.assertTrue(ds_by_id["0-46473155"]["detail_not_found"])
-        self.assertEqual(ds_by_id["0-46473155"]["old_auction_state"], "upcoming")
-        self.assertEqual(ds_by_id["0-46473155"]["new_auction_state"], "disappeared")
+        self.assertFalse(ns_by_id["0-46473155"]["absent_from_raw"])
+        self.assertTrue(ns_by_id["0-46473155"]["detail_not_found"])
+        self.assertEqual(ns_by_id["0-46473155"]["auction_state"], "upcoming")
 
-        self.assertFalse(ds_by_id["0-46616776"]["absent_from_raw"])
-        self.assertTrue(ds_by_id["0-46616776"]["detail_not_found"])
-        self.assertEqual(ds_by_id["0-46616776"]["old_auction_state"], "pending_result")
-        self.assertEqual(ds_by_id["0-46616776"]["new_auction_state"], "pending_result")
+        self.assertFalse(ns_by_id["0-46616776"]["absent_from_raw"])
+        self.assertTrue(ns_by_id["0-46616776"]["detail_not_found"])
+        self.assertEqual(ns_by_id["0-46616776"]["auction_state"], "pending_result")
 
-        self.assertFalse(ds_by_id["1-95000002"]["absent_from_raw"])
-        self.assertTrue(ds_by_id["1-95000002"]["detail_not_found"])
-        self.assertEqual(ds_by_id["1-95000002"]["trim"], "Prestige 45 TFSI")
-        self.assertEqual(ds_by_id["1-95000002"]["old_auction_state"], "upcoming")
-        self.assertEqual(ds_by_id["1-95000002"]["new_auction_state"], "disappeared")
-        self.assertEqual(ds_by_id["1-95000002"]["last_auction_start_gmt"], "2026-12-30 14:30")
-        self.assertEqual(ds_by_id["1-95000002"]["last_bid_usd"], "1500")
+        self.assertFalse(ns_by_id["1-95000002"]["absent_from_raw"])
+        self.assertTrue(ns_by_id["1-95000002"]["detail_not_found"])
+        self.assertEqual(ns_by_id["1-95000002"]["trim"], "Prestige 45 TFSI")
+        self.assertEqual(ns_by_id["1-95000002"]["auction_state"], "upcoming")
+        self.assertEqual(ns_by_id["1-95000002"]["last_auction_start_gmt"], "2026-12-30 14:30")
+        self.assertEqual(ns_by_id["1-95000002"]["last_bid_usd"], "1500")
 
-        self.assertFalse(ds_by_id["1-95000003"]["absent_from_raw"])
-        self.assertTrue(ds_by_id["1-95000003"]["detail_not_found"])
-        self.assertEqual(ds_by_id["1-95000003"]["old_auction_state"], "sold")
-        self.assertEqual(ds_by_id["1-95000003"]["new_auction_state"], "sold")
+        self.assertFalse(ns_by_id["1-95000003"]["absent_from_raw"])
+        self.assertTrue(ns_by_id["1-95000003"]["detail_not_found"])
+        self.assertEqual(ns_by_id["1-95000003"]["auction_state"], "sold")
 
-        self.assertFalse(ds_by_id["1-95000004"]["absent_from_raw"])
-        self.assertFalse(ds_by_id["1-95000004"]["detail_not_found"])
-        self.assertEqual(ds_by_id["1-95000004"]["old_auction_state"], "upcoming")
-        self.assertEqual(ds_by_id["1-95000004"]["new_auction_state"], "upcoming")
+        self.assertFalse(ns_by_id["1-95000004"]["absent_from_raw"])
+        self.assertFalse(ns_by_id["1-95000004"]["detail_not_found"])
+        self.assertEqual(ns_by_id["1-95000004"]["auction_state"], "upcoming")
 
         # Audit temp repo after publish -> exit code 0
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
@@ -3117,7 +3154,6 @@ class TestEndToEndPipeline(unittest.TestCase):
             rc_pub = monitor.main([
                 "--repo-root", str(self.tmp), "publish",
                 "--report", str(build_ok_path),
-                "--thumbs-mode", "off",
             ])
         self.assertEqual(rc_pub, monitor.EXIT_OK)
         pub_ok = json.loads(buf_pub.getvalue())
@@ -3199,7 +3235,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         # Disk file untouched until publish merges the delta
         self.assertIsNone(json.loads(excl_path.read_text(encoding="utf-8"))["lots"]["1-97100002"]["loss_type"])
         self.assertEqual(
-            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out), "--thumbs-mode", "off"]),
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(build_out)]),
             monitor.EXIT_OK,
         )
         excl_after = json.loads(excl_path.read_text(encoding="utf-8"))["lots"]["1-97100002"]
@@ -3218,6 +3254,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertIsNone(monitor._map_sale_status_to_auction_state("unknown"))
         self.assertIsNone(monitor._map_sale_status_to_auction_state("unrecognized"))
         self.assertEqual(monitor._map_sale_status_to_auction_state("upcoming"), "upcoming")
+        self.assertEqual(monitor._map_sale_status_to_auction_state("archived"), "pending_result")
 
         # Set 3 existing lots to pending_result, not_sold, and live
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46616776", "--decision", "watching", "--auction-state", "pending_result"]), 0)
@@ -3258,7 +3295,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         }), encoding="utf-8")
         rep_p = self.tmp / "build_c3.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--vpic-mode", "off", "--out", str(rep_p)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)
 
         lots_after = reg.load_all_lots(self.tmp)
         self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
@@ -3282,7 +3319,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         }), encoding="utf-8")
         rep_p = self.tmp / "build_c6.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--vpic-mode", "off", "--out", str(rep_p)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)
 
         veh = reg.load_all_vehicles(self.tmp)["WA1ZZAFY5R2007301"]
         self.assertEqual(veh["vehicle"]["trim"], "unknown")
@@ -3770,7 +3807,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         with contextlib.redirect_stdout(buf_pub):
             rc_pub = monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(build_out), "--thumbs-mode", "off",
+                "--report", str(build_out),
             ])
         self.assertEqual(rc_pub, monitor.EXIT_OK)
         pub = json.loads(buf_pub.getvalue())
@@ -3844,7 +3881,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(build_p), "--dry-run", "--thumbs-mode", "off",
+                "--report", str(build_p), "--dry-run",
             ])
         self.assertEqual(rc, monitor.EXIT_OK)
         pub = json.loads(buf.getvalue())
@@ -3892,7 +3929,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(
             monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(build_p), "--out", str(pub_p), "--thumbs-mode", "off",
+                "--report", str(build_p), "--out", str(pub_p),
             ]),
             monitor.EXIT_OK,
         )
@@ -3948,7 +3985,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(
             monitor.main([
                 "--repo-root", str(self.tmp), "publish",
-                "--report", str(build_p), "--out", str(pub_p), "--thumbs-mode", "off",
+                "--report", str(build_p), "--out", str(pub_p),
             ]),
             monitor.EXIT_OK,
         )
@@ -3962,6 +3999,56 @@ class TestEndToEndPipeline(unittest.TestCase):
         lines_prev = prev_csv.read_text(encoding="utf-8").splitlines()
         prev_csv.write_text("\n".join([lines_prev[0]] + sorted(lines_prev[1:])) + "\n", encoding="utf-8", newline="\n")
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "audit", "--offline"]), monitor.EXIT_OK)
+
+    def test_monitor_strict_soc_ast_and_source_invariants(self) -> None:
+        import ast
+
+        src_path = REPO_ROOT / "tools" / "monitor.py"
+        source = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(src_path))
+
+        imported_modules: set[str] = set()
+        called_names: set[str] = set()
+        disappeared_gatekeeper_calls: list[int] = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_modules.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    imported_modules.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fname: str | None = None
+                if isinstance(fn, ast.Name):
+                    fname = fn.id
+                elif isinstance(fn, ast.Attribute):
+                    fname = fn.attr
+                if fname:
+                    called_names.add(fname)
+                if fname == "apply_public_auction_state":
+                    all_arg_nodes = list(node.args) + [kw.value for kw in node.keywords]
+                    for arg_n in all_arg_nodes:
+                        if isinstance(arg_n, ast.Constant) and arg_n.value == "disappeared":
+                            disappeared_gatekeeper_calls.append(getattr(node, "lineno", 0))
+
+        self.assertNotIn("thumbs", imported_modules)
+        self.assertNotIn("subprocess", imported_modules)
+
+        forbidden_calls = {
+            "load_scoring_config",
+            "compute_lot_desire",
+            "write_board",
+            "render_board",
+            "_d_sort_key",
+            "_trim_display",
+        }
+        self.assertEqual(called_names & forbidden_calls, set(), f"Forbidden calls in monitor.py: {called_names & forbidden_calls}")
+        self.assertEqual(disappeared_gatekeeper_calls, [], f"monitor.py must not pass 'disappeared' to apply_public_auction_state (lines {disappeared_gatekeeper_calls})")
+
+        for forbidden_lit in ("current_resolved", "BOARD.md", "docs/thumbs", "thumbs_mode"):
+            self.assertNotIn(forbidden_lit, source, f"Forbidden literal `{forbidden_lit}` found in tools/monitor.py")
 
 
 if __name__ == "__main__":

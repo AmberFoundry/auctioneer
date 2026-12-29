@@ -243,6 +243,17 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertEqual(rep["resolved_count"], 1)
         self.assertEqual(rep["fallback_local_count"], 1)
         self.assertEqual(rep["missing_count"], 0)
+        self.assertEqual(
+            rep["modified_files"],
+            sorted([
+                "docs/thumbs/1-99999999.webp",
+                "registry/lots/audi-q5-2021-2024/0-46506882.md",
+                "registry/lots/audi-q5-2021-2024/1-99999999.md",
+            ]),
+        )
+        self.assertEqual(rep["commit_subject"], "Thumbs resolve: 1 external, 1 local")
+        self.assertIn("resolved: 1", rep["commit_body"])
+        self.assertIn("fallback_local: 1", rep["commit_body"])
 
         lots = reg.load_all_lots(self.tmp)
         self.assertTrue(lots["0-46506882"]["media"]["thumb_url"].startswith("https://vis.iaai.com/resizer?"))
@@ -286,15 +297,137 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertEqual(lots["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
         self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
 
-    def test_import_webp_manifest_data_url(self) -> None:
+    def test_import_webp_manifest_data_url_dry_run_and_write_out(self) -> None:
         manifest = self.tmp / "thumbs.json"
         b64 = base64.b64encode(TINY_WEBP_BYTES).decode("ascii")
         manifest.write_text(json.dumps({"1-99999999": f"data:image/webp;base64,{b64}"}), encoding="utf-8")
-        rc = thumbs.main(["--repo-root", str(self.tmp), "import-webp", "--manifest", str(manifest), "--write"])
+
+        # Dry run without --write MUST NOT touch docs/thumbs/ or registry/lots/
+        dry_out = self.tmp / "import_dry.json"
+        rc_dry = thumbs.main(["--repo-root", str(self.tmp), "import-webp", "--manifest", str(manifest), "--out", str(dry_out)])
+        self.assertEqual(rc_dry, 0)
+        dry_rep = json.loads(dry_out.read_text(encoding="utf-8"))
+        self.assertFalse(dry_rep["written"])
+        self.assertEqual(dry_rep["imported_count"], 1)
+        self.assertEqual(dry_rep["modified_files"], [])
+        self.assertFalse((self.tmp / "docs" / "thumbs" / "1-99999999.webp").exists())
+        self.assertIsNone(reg.load_all_lots(self.tmp)["1-99999999"]["media"])
+
+        # With --write --out: writes WebP + lot card and emits exact modified_files + commit metadata
+        out_path = self.tmp / "import_write.json"
+        rc = thumbs.main(["--repo-root", str(self.tmp), "import-webp", "--manifest", str(manifest), "--write", "--out", str(out_path)])
         self.assertEqual(rc, 0)
+        rep = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertTrue(rep["written"])
+        self.assertEqual(rep["imported_count"], 1)
+        self.assertEqual(
+            rep["modified_files"],
+            ["docs/thumbs/1-99999999.webp", "registry/lots/audi-q5-2021-2024/1-99999999.md"],
+        )
+        self.assertEqual(rep["commit_subject"], "Thumbs import-webp: 1 local")
+        self.assertIn("Imported: 1", rep["commit_body"])
         lots = reg.load_all_lots(self.tmp)
         self.assertEqual(lots["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
         self.assertTrue((self.tmp / "docs" / "thumbs" / "1-99999999.webp").is_file())
+
+    def test_thumbs_resolve_and_import_integrate_with_git_sync_publish_from_report(self) -> None:
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+        import contextlib
+        import io
+        import subprocess
+        from unittest import mock
+        import git_sync  # noqa: WPS433
+
+        def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
+
+        origin = Path(tempfile.mkdtemp(prefix="auctioneer-thumbs-origin-"))
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer-thumbs-scratch-"))
+        self.addCleanup(lambda: shutil.rmtree(origin, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+
+        _git(origin, "init", "--bare", "-b", "main")
+        _git(self.tmp, "init", "-b", "main")
+        _git(self.tmp, "config", "user.name", "Test Bot")
+        _git(self.tmp, "config", "user.email", "test@example.com")
+        _git(self.tmp, "remote", "add", "origin", str(origin))
+        _git(self.tmp, "add", ".")
+        _git(self.tmp, "commit", "-m", "Initial seed")
+        _git(self.tmp, "push", "-u", "origin", "main")
+
+        # 1) `thumbs.py resolve --write --out` -> `git_sync.py publish --from-report`
+        res_out = scratch / "resolve_rep.json"
+        with (
+            mock.patch.object(thumbs, "default_fetch_vinscan_html", return_value=(200, SAMPLE_IAAI_HTML)),
+            mock.patch.object(thumbs, "default_verify_image_url", return_value=True),
+        ):
+            rc_res = thumbs.main([
+                "--repo-root", str(self.tmp), "resolve",
+                "--lots", "0-46506882", "--workers", "1", "--delay", "0",
+                "--write", "--out", str(res_out),
+            ])
+        self.assertEqual(rc_res, 0)
+        rep1 = json.loads(res_out.read_text(encoding="utf-8"))
+        self.assertEqual(rep1["modified_files"], ["registry/lots/audi-q5-2021-2024/0-46506882.md"])
+        self.assertEqual(rep1["commit_subject"], "Thumbs resolve: 1 external, 0 local")
+
+        buf1 = io.StringIO()
+        with contextlib.redirect_stdout(buf1):
+            rc_gp1 = git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(res_out)])
+        self.assertEqual(rc_gp1, git_sync.EXIT_OK, buf1.getvalue())
+        gp1 = json.loads(buf1.getvalue())
+        self.assertTrue(gp1["committed"])
+        self.assertTrue(gp1["pushed"])
+        self.assertEqual(gp1["staged_files"], ["registry/lots/audi-q5-2021-2024/0-46506882.md"])
+
+        # 2) `thumbs.py import-webp --write --out` -> `git_sync.py publish --from-report`
+        manifest = scratch / "manifest.json"
+        b64 = base64.b64encode(TINY_WEBP_BYTES).decode("ascii")
+        manifest.write_text(json.dumps({"1-99999999": f"data:image/webp;base64,{b64}"}), encoding="utf-8")
+        imp_out = scratch / "import_rep.json"
+        rc_imp = thumbs.main([
+            "--repo-root", str(self.tmp), "import-webp",
+            "--manifest", str(manifest), "--write", "--out", str(imp_out),
+        ])
+        self.assertEqual(rc_imp, 0)
+
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc_gp2 = git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(imp_out)])
+        self.assertEqual(rc_gp2, git_sync.EXIT_OK, buf2.getvalue())
+        gp2 = json.loads(buf2.getvalue())
+        self.assertTrue(gp2["committed"])
+        self.assertTrue(gp2["pushed"])
+        self.assertEqual(
+            gp2["staged_files"],
+            ["docs/thumbs/1-99999999.webp", "registry/lots/audi-q5-2021-2024/1-99999999.md"],
+        )
+
+    def test_thumbs_soc_ast_no_git_or_write_board(self) -> None:
+        import ast
+
+        src_path = REPO_ROOT / "tools" / "thumbs.py"
+        source = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(src_path))
+
+        called_names: set[str] = set()
+        git_subproc_calls: list[int] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+                if fname:
+                    called_names.add(fname)
+                if fname in ("run", "Popen", "check_output", "check_call", "call"):
+                    for sub_n in ast.walk(node):
+                        if isinstance(sub_n, ast.Constant) and isinstance(sub_n.value, str) and sub_n.value.strip().lower() == "git":
+                            git_subproc_calls.append(getattr(node, "lineno", 0))
+
+        self.assertNotIn("write_board", called_names)
+        self.assertNotIn("render_board", called_names)
+        self.assertEqual(git_subproc_calls, [], f"tools/thumbs.py must not invoke git (lines {git_subproc_calls})")
+        self.assertNotIn("BOARD.md", source)
 
     def test_convert_raster_to_webp_via_encoder_if_available(self) -> None:
         if not (shutil.which("ffmpeg") or shutil.which("cwebp")):

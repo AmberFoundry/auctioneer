@@ -12,7 +12,7 @@
 - **`registry/vehicles/<line>/<VIN>.md`** — статичный паспорт автомобиля. У `VIN` **нет** ни `decision`, ни `auction_state`, и переводить `VIN` между статусами нельзя.
 - **`registry/lots/<line>/<lot_id>.md`** — конкретное выставление на площадке (IAAI `0-*` / Copart `1-*`). Все решения владельца и статусы торгов принадлежат именно лоту.
 - Если тот же автомобиль (`VIN`) повторно выставлен на аукцион под новым `lot_id`, создаётся **новая** карточка лота (`decision: new`, `auction_state: upcoming`); старый лот остаётся в реестре как история и не перезаписывается.
-- **Никогда не редактируйте YAML-фронтматтер карточек лотов руками** для смены статусов — всегда используйте `tools/registry.py decide`. CLI сам проверяет переходы и инварианты, обновляет `decision_at`, синхронизирует таблицу лотов в карточке `VIN` и пересобирает [BOARD.md](BOARD.md).
+- **Никогда не редактируйте YAML-фронтматтер карточек лотов руками** для смены статусов — всегда используйте `tools/registry.py decide`. CLI сам проверяет переходы и инварианты, обновляет `decision_at` и синхронизирует таблицу лотов в карточке `VIN` (веб-доска `docs/` обновляется из JSON-проекции, см. [BOARD.md](BOARD.md)).
 
 ---
 
@@ -38,7 +38,7 @@
 | `repair` | Ось `R` ([REPAIR.md](REPAIR.md)): `evaluated`, `r_raw`, `r_display`, `r_min`, `r_max`, `provisional`, `gates[]`, `dashboard`, `body_map`, `scores`, `blocking_issues[]`, `evaluated_at` | **Только `REPAIR`** (`tools/scoring.py`) |
 | `value` | Ось `V` ([VALUE.md](VALUE.md)): `status`, `live_prices`, `fees_at_ref_bid`, `logistics`, `customs`, `landed_before_repair_usd`, `effective_market_value_usd`, `target_all_in_usd`, `scenarios`, `b_max`, `evaluated_at` | **Только `VALUE`** (`tools/scoring.py`) |
 
-> **Производные проекции (не хранятся в YAML лота):** ось **`DESIRE` (`D`)** и объединённый список **`open_questions`** (включая паспортные предупреждения `unknown_vin` / `manufacture_year: 2020 (+~$2 300)` и предупреждения об устаревании `staleness`) вычисляются детерминированно ядром [`tools/registry.py`](tools/registry.py) (`compute_lot_desire`, `collect_lot_warnings`) при рендере Markdown-карточки, `BOARD.md` и `docs/data.json`.
+> **Производные проекции (не хранятся в YAML лота):** ось **`DESIRE` (`D`)** и объединённый список **`open_questions`** (включая паспортные предупреждения `unknown_vin` / `manufacture_year: 2020 (+~$2 300)` и предупреждения об устаревании `staleness`) вычисляются детерминированно ядром [`tools/registry.py`](tools/registry.py) (`compute_lot_desire`, `collect_lot_warnings`) при рендере Markdown-карточки и JSON-проекции доски (`docs/data.json`, см. [BOARD.md](BOARD.md)).
 
 ### 2.2. Блок `history` и раздел источников (`history.sources[]`)
 
@@ -100,12 +100,12 @@ history:
 
 Меняется **только по прямому указанию владельца**. Агенты `MONITOR`, `HISTORY`, `DESIRE`, `REPAIR`, `VALUE` никогда не меняют `decision` самовольно.
 
-| Значение | Смысл | Где отображается в `BOARD.md` |
+| Значение | Смысл | Корзина `board_bucket` на доске ([BOARD.md](BOARD.md)) |
 |---|---|---|
-| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал | Раздел 4 «Новые» (только если поиск `active` и лот проходит текущие критерии) |
-| **`watching`** | Отобран владельцем в наблюдение; готовим `HISTORY` / `REPAIR` / `VALUE` | Раздел 3 «В наблюдении» (даже если поиск приостановлен или сузил критерии) |
-| **`bidding`** | Владелец участвует в торгах (или уже выиграл лот с `auction_state: won`) | Раздел 2 «В торгах» (пока не финальный) / Раздел 6 «Архив» (при `won`) |
-| **`rejected`** | Лот отклонён владельцем; исключён из плановых проверок по умолчанию | Раздел 6 «Завершённые и архив» (только счётчик) |
+| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал | `new` (только если поиск `active` и лот проходит текущие критерии; иначе `hidden_out_of_criteria` / `hidden_disappeared`) |
+| **`watching`** | Отобран владельцем в наблюдение; готовим `HISTORY` / `REPAIR` / `VALUE` | `watching` (даже если поиск приостановлен или сузил критерии) |
+| **`bidding`** | Владелец участвует в торгах (или уже выиграл лот с `auction_state: won`) | `bidding` (пока не финальный) / `won` (при `auction_state: won`) |
+| **`rejected`** | Лот отклонён владельцем; исключён из плановых проверок по умолчанию | `rejected` (архив) |
 
 #### Карта допустимых переходов `decision` (`ALLOWED_DECISION_TRANSITIONS`)
 
@@ -134,7 +134,7 @@ rejected ──► watching | bidding | new
 | Публичный | **`pending_result`** | Торги прошли, итог не подтверждён (`On Approval` / `Result Pending`) | `MONITOR` / `HISTORY` / CLI |
 | Публичный | **`not_sold`** | Раунд завершился без продажи (и мы не участвовали / вышли из торгов) | `HISTORY` / CLI |
 | Публичный | **`sold`** | Подтверждённая продажа другому покупателю (или без нашего участия) | `MONITOR` / `HISTORY` / CLI |
-| Публичный | **`disappeared`** | Лот исчез из выдачи до подтверждённого результата | `MONITOR` / CLI |
+| Публичный | **`disappeared`** | Лот исчез из выдачи до подтверждённого результата | CLI / архивные карточки |
 | Участнический | **`counteroffer`** | Страховая прислала встречное предложение по цене (`counteroffer_usd`) | **Только владелец** через `decide` |
 | Участнический | **`refused`** | Страховая отказала / выставила жёсткое «take it or leave it», мы не сошлись | **Только владелец** через `decide` |
 | Участнический | **`won`** | Мы выиграли лот (финальное состояние) | **Только владелец** через `decide` |
@@ -174,13 +174,12 @@ python3 tools/registry.py decide \
 | `--v-limit` | Верхний предел ставки владельца в USD (`v_limit_usd`, округляется до целого). Передача `--v-limit 0` очищает поле (`null`). |
 | `--counteroffer` | Сумма встречного предложения страховой в USD (`counteroffer_usd`). Используется вместе с `--auction-state counteroffer`. Передача `--counteroffer 0` очищает поле. |
 | `--force` | Отключает проверку `ALLOWED_DECISION_TRANSITIONS` (например, для `bidding → new`). **Не отключает** инвариант участнических статусов. Использовать только по явному указанию владельца. |
-| `--commit` / `--push` | Автоматически делает `git add registry/ BOARD.md`, коммит в `main` (`Decision update: N lot(s)`) и (с `--push`) пуш в `origin/main`. |
+| `--commit` / `--push` | Автоматически делает `git add registry/`, коммит в `main` (`Decision update: N lot(s)`) и (с `--push`) пуш в `origin/main`. |
 
 Что делает команда автоматически:
 1. Валидирует существование лота, допустимость перехода `decision` и инвариант `auction_state`.
 2. Обновляет `registry/lots/<line>/<lot_id>.md` (включая `decision_at` в UTC).
 3. Синхронизирует сводную таблицу лотов в `registry/vehicles/<line>/<VIN>.md`.
-4. Пересобирает [BOARD.md](BOARD.md).
 
 ### Ручная правка паспорта автомобиля владельцем (`vehicle-set`)
 
@@ -198,7 +197,7 @@ python3 tools/registry.py vehicle-set \
   [--commit] [--push]
 ```
 
-Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и пересобирает [BOARD.md](BOARD.md).
+Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN` и перерендеривает все связанные карточки лотов этого VIN.
 
 ---
 
@@ -234,7 +233,7 @@ python3 tools/registry.py decide --lot 0-46141803 --v-limit 15000
 ```
 
 ### Зафиксировать встречное предложение страховой (`counteroffer`)
-*(Подсвечивается на `BOARD.md` как `🔥 COUNTEROFFER $...` и поднимается в верх секции «В торгах».)*
+*(Получает сигнал `counteroffer` в JSON-проекции доски и поднимается в верх секции «В торгах» на веб-доске `docs/`.)*
 ```bash
 python3 tools/registry.py decide --lot 0-46141803 --decision bidding --auction-state counteroffer --counteroffer 15500 --reason "Страховая просит $15,500 после нашей ставки $14,650"
 ```
@@ -279,6 +278,6 @@ python3 tools/registry.py decide --lot 0-46141803 --decision watching --v-limit 
    python3 tools/registry.py audit
    ```
 5. **Закоммитьте и запушьте в `main`:**
-   - включайте только `registry/` и `BOARD.md`;
+   - включайте только изменённые файлы `registry/` (данные доски `docs/data.json` в `main` не коммитятся, см. [BOARD.md](BOARD.md));
    - **НЕ добавляйте запись в [CHANGELOG.md](CHANGELOG.md)** — решения владельца по лотам в системный журнал не вносятся ([AGENTS.md](AGENTS.md));
    - никаких веток `lot/*`, PR и force push.

@@ -5,12 +5,12 @@ Shared infrastructure for DESIRE.md, REPAIR.md, VALUE.md (reads/writes SSOT regi
 
 Subcommands:
   plan     Discover active lots from registry/ and list missing inputs for chosen axis (desire|repair|value|all).
-  desire   Independently compute DESIRE (D) and optionally write directly to registry/lots/ + BOARD.md.
-  repair   Independently compute REPAIR (R) + gates and optionally write directly to registry/ + BOARD.md.
-  value    Independently compute Georgia VALUE (V) and optionally write directly to registry/ + BOARD.md.
+  desire   Independently compute DESIRE (D) and optionally write directly to registry/lots/.
+  repair   Independently compute REPAIR (R) + gates and optionally write directly to registry/.
+  value    Independently compute Georgia VALUE (V) and optionally write directly to registry/.
   build    Unified compute command supporting --axis desire|repair|value|all (never overwrites other axes).
   calc-v   Standalone Georgia landed-cost, customs, equity, and b_max calculator.
-  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ + BOARD.md in main.
+  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ in main.
   audit    Validate rules/scoring.yaml math invariants and active-search profile alignment.
 
 Exit codes:
@@ -1340,7 +1340,7 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
             continue
         reg.save_lot_card(repo_root, lot, vehicles.get(vin), sibling_lots=lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
 
-    # Sync vehicle backlinks, re-render all lots (mutated + sibling) for updated vehicles, & regenerate BOARD.md
+    # Sync vehicle backlinks & re-render all lots (mutated + sibling) for updated vehicles
     affected_vins = {str(lots[lid]["vin"]).upper() for lid in updated_lots_set} | updated_vehicles_set
     for vin in sorted(affected_vins):
         if vin in vehicles:
@@ -1348,7 +1348,6 @@ def _apply_report_to_registry(repo_root: Path, report: dict[str, Any]) -> dict[s
             if vin in updated_vehicles_set:
                 reg.rerender_lots_for_vin(repo_root, vin, vehicles=vehicles, lots_by_vin=lots_by_vin, scoring_cfg=scoring_cfg)
 
-    reg.write_board(repo_root, generated_at=scored_at, sync_vehicles=False)
     return {
         "updated_lots": sorted(updated_lots_set),
         "updated_vehicles": sorted(updated_vehicles_set),
@@ -1618,7 +1617,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
     wr = _apply_report_to_registry(repo_root, report)
     committed = False
     if not args.no_git:
-        subprocess.run(["git", "add", "registry/", "BOARD.md"], cwd=str(repo_root), check=True, capture_output=True)
+        subprocess.run(["git", "add", "registry/"], cwd=str(repo_root), check=True, capture_output=True)
         if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=str(repo_root)).returncode != 0:
             axis_label = "/".join(a.upper() for a in axes)
             msg = f"Scoring ({axis_label}) {report.get('scored_at')}: {len(wr['updated_lots'])} lots"
@@ -1750,7 +1749,7 @@ def _add_common_axis_args(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--decision", default=None, help="Filter by decision(s), e.g. bidding,watching")
     sp.add_argument("--declaration-year", type=int, default=None)
     sp.add_argument("--gel-rate", type=float, default=None)
-    sp.add_argument("--write", action="store_true", help="Write computed axis directly to registry/ and BOARD.md")
+    sp.add_argument("--write", action="store_true", help="Write computed axis directly to registry/")
     sp.add_argument("--summary-only", action="store_true")
     sp.add_argument("--out", default=None)
 
@@ -1812,7 +1811,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cv.add_argument("--v-limit", type=float, default=None, help="Deprecated alias for --target-all-in")
     sp_cv.set_defaults(func=cmd_calc_v)
 
-    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ + BOARD.md and commit to main")
+    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ and commit to main")
     sp_pub.add_argument("--report", required=True)
     sp_pub.add_argument("--dry-run", action="store_true")
     sp_pub.add_argument("--no-git", action="store_true")

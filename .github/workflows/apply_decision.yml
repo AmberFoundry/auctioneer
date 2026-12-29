@@ -53,7 +53,7 @@ jobs:
             python3 tools/registry.py apply-batch --env-var DECISIONS_JSON > /tmp/apply_result.json
             python3 tools/registry.py audit
 
-            git add registry/ BOARD.md
+            git add registry/
             if git diff --cached --quiet; then
               echo "No repository changes needed."
               break

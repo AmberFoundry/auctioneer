@@ -397,7 +397,11 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertIsNone(after_v["v_limit_usd"])  # Human Authority Boundary preserved!
             self.assertEqual(after_v["value"]["target_all_in_usd"], 19500)
             self.assertIsNotNone(after_v["value"]["b_max"]["expected"]["target_all_in"])
-            self.assertTrue((root / "BOARD.md").exists())
+            self.assertFalse((root / "BOARD.md").exists())
+            bundle = reg.build_board_json(root)
+            jl = bundle["lots"][0]
+            self.assertEqual(jl["repair"]["r_display"], 10.0)
+            self.assertEqual(jl["value"]["target_all_in_usd"], 19500)
             self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
 
     def test_t3_value_human_authority_boundary_and_ssot_passport_precedence(self) -> None:
@@ -524,11 +528,11 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
                 }
                 reg.save_vehicle_card(root, v, [l])
                 reg.save_lot_card(root, l, v, sibling_lots=[l])
-            reg.write_board(root)
 
             lot1_path = root / "registry" / "lots" / "audi-q5-2021-2024" / "1-78334576.md"
             veh1_path = root / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1BAAFY1M2137977.md"
             board_path = root / "BOARD.md"
+            board_path.write_text("# BOARD spec sentinel\n", encoding="utf-8", newline="\n")
             lot1_before = lot1_path.read_text(encoding="utf-8")
             veh1_before = veh1_path.read_text(encoding="utf-8")
             board_before = board_path.read_text(encoding="utf-8")

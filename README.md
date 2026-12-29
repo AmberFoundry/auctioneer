@@ -6,12 +6,13 @@
 
 | Файл | Назначение |
 |---|---|
-| [BOARD.md](BOARD.md) | Автогенерируемая сводная доска активных поисков и лотов (`bidding`, `watching`, `new`, завершённые) |
+| [BOARD.md](BOARD.md) | Регламент read-only JSON-проекции сводной доски (`tools/registry.py board` / `export-json` → `docs/data.json`, не коммитится в `main`) |
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
 | [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): синхронизация `main` без `--autostash`, точечный `git add` и безопасный `push` с ретраями |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
 | [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
-| [MONITOR.md](MONITOR.md) | Регламент планового сбора выдачи `bid.cars`, фильтрации, снапшотов и обновления реестра |
+| [MONITOR.md](MONITOR.md) | Регламент фазы Discovery (`tools/monitor.py`): плановый сбор выдачи `bid.cars`, фильтрация, снапшоты и обновление слоя `listing` |
+| [THUMBS.md](THUMBS.md) | Регламент компонента медиа-превью (`tools/thumbs.py`): Single Writer `lot.media` (VinScan.ge / Bid Rider SSR → локальный WebP в `docs/thumbs/`) |
 | [TRIAGE.md](TRIAGE.md) | Паспортный триаж после `MONITOR.md`: определение комплектации по фото/табличке (`unknown_vin`, напр. Tiguan MY2021 `pos4=2`) и года выпуска `MY2021` без изменения `decision` |
 | [HISTORY.md](HISTORY.md) | Методика восстановления и мониторинга аукционной истории по VIN |
 | [DESIRE.md](DESIRE.md) | Ось `D` (Desirability): привлекательность автомобиля и профили линеек |
