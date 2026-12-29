@@ -119,7 +119,7 @@ python3 tools/monitor.py plan \
 ### Шаг 3. Фаза 2 — дообогащение страниц лотов (только `plan.detail_urls`)
 
 В `plan.detail_urls` попадают **только**:
-- не-`rejected` и не-финальные (`auction_state` не `sold`/`won`) лоты без подтверждённого продавца в выдаче (`seller: ---` или `?`), у которых ещё нет подтверждённого `seller_status` (`insurer` / `likely_insurance` / `non_insurer`) в `registry/lots/` или `state/excluded_lots.json`;
+- не-`rejected` и не-финальные (`auction_state` не `sold`/`won`/`delisted`) лоты без подтверждённого продавца в выдаче (`seller: ---` или `?`), у которых ещё нет подтверждённого `seller_status` (`insurer` / `likely_insurance` / `non_insurer`) в `registry/lots/` или `state/excluded_lots.json`;
 - все не-`rejected` и не-финальные лоты с `secondary_checked: false` (как новые кандидаты `new_lot_secondary_damage`, так и существующие карточки `secondary_damage_unchecked`).
 
 Если `plan.detail_urls` пуст — шаг пропускается (флаг `--details` в Шаге 4 не передаётся).
@@ -237,7 +237,7 @@ python3 tools/git_sync.py publish --from-report /tmp/publish_<id>.json
   - Если сессия уже запущена на `Gemini Neon` или среда не поддерживает `invoke_subagent` с выбором `Model` — Шаги 1–5 выполняются напрямую в текущей сессии.
   - В первой строке итогового отчёта указать: `Мониторинг (TSV) · делегировано Gemini Neon (Medium)` или `Мониторинг (TSV) · текущая сессия`.
 - **Протокол `Monitor Runner` ↔ субагент `browser` (`Model: "flash"`):**
-  - Субагент `browser` не имеет shell и не может писать в `scratch/` или `%TEMP%`: требовать возвращать сырой TSV текстом (`# all=<N> observed_at=<UTC ISO>`, строку заголовка и **все** `N` карточек без пропусков и `...`), а файл `raw_<id>.tsv` на диск записывает сам воркер `Monitor Runner`.
+  - Субагент `browser` не имеет shell и не может писать в `scratch/`: требовать возвращать сырой TSV текстом (`# all=<N> observed_at=<UTC ISO>`, строку заголовка и **все** `N` карточек без пропусков и `...`), а файл `raw_<id>.tsv` на диск записывает сам воркер `Monitor Runner`.
   - Для длинных выдач (`80–150+` карточек) допустим постраничный возврат чанками по 30–40 строк через последовательные `send_message` до полного совпадения с `All (N)`.
   - После Шага 1 оставлять субагент `browser` открытым (**не вызывать `kill`**) и переиспользовать **его же через `send_message`** для Шага 3 (`plan.detail_urls`) и последующих поисков на `bid.cars`, сохраняя прогретую Cloudflare-сессию.
 - **`Remote` vs `This Computer` и ограничение Hub window (Cloudflare):**
@@ -254,4 +254,4 @@ python3 tools/git_sync.py publish --from-report /tmp/publish_<id>.json
 
 - Не используйте `&&` и bash-переносы `\`: разделяйте команды переносом строки или `;` с проверкой `$LASTEXITCODE`; многострочные вызовы CLI пишите в одну строку либо с переносом `` ` ``.
 - Используйте установленный `python` вместо заглушки `python3` из Microsoft Store.
-- Временные файлы (`raw_*`, `plan_*`, `details_*`, `build_*`, `publish_*`) сохраняйте в рабочую `scratch/`-директорию беседы или `$env:TEMP` — никогда не кладите их в корень репозитория.
+- Временные файлы (`raw_*`, `plan_*`, `details_*`, `build_*`, `publish_*`) сохраняйте строго в `scratch/` внутри Artifact Directory Path текущей беседы — никогда не кладите их в корень репозитория.
