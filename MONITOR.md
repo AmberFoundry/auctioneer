@@ -4,7 +4,7 @@
 
 Принцип разделения ответственности:
 - **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV** (единый формат для встроенного браузера Antigravity App и облачного браузера Claude).
-- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`) детерминированно делает всё остальное: проверяет полноту `All (N)`, нормализует даты/пробеги/суммы/статусы торгов, декодирует VIN (с учётом подтверждённых паспортов в `registry/vehicles/` и fallback-валидацией NHTSA vPIC), сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, кэширует отсеянные лоты (`state/excluded_lots.json`), дедуплицирует по `lot_id` и `VIN` через SSOT-реестр `registry/`, собирает `LF`-CSV, считает diff, создаёт/обновляет слой `listing` карточек `registry/lots/<line>/<lot_id>.md` и VIN-факты паспорта через гейткипер `registry.py` (не перебивая подтверждённые факты `provenance` и не мутируя чужие слои), делегирует резолв миниатюр (`lot.media`) в [`tools/thumbs.py`](tools/thumbs.py), пересобирает `BOARD.md` (с производным расчётом `D`) и коммитит прямо в `main` по правилам [AGENTS.md](AGENTS.md).
+- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, без `pip install`, общие чистые правила в [`tools/domain_rules.py`](tools/domain_rules.py)) детерминированно делает всё остальное: в строго read-only фазах `plan` и `build` проверяет полноту `All (N)`, нормализует даты/пробеги/суммы/статусы торгов, декодирует VIN (с учётом подтверждённых паспортов в `registry/vehicles/` и fallback-валидацией NHTSA vPIC), сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, дедуплицирует по `lot_id` и `VIN` через SSOT-реестр `registry/`, собирает `LF`-CSV, считает diff и дельты кэшей; затем в единственной локальной точке записи `publish` записывает снапшот в `snapshots/<search_id>/`, мержит кэши `state/excluded_lots.json` и `state/vpic_cache.json`, обновляет слой `listing` карточек `registry/lots/<line>/<lot_id>.md` (включая перерендер сиблингов при ре-листе) и VIN-факты паспорта через гейткипер `registry.py`, делегирует резолв миниатюр (`lot.media`) в [`tools/thumbs.py`](tools/thumbs.py), пересобирает `BOARD.md` (с производным расчётом `D`) и отдаёт точный список `modified_files` для публикации в `main` через компонент `GIT` ([`tools/git_sync.py`](tools/git_sync.py), см. [GIT.md](GIT.md)) по правилам [AGENTS.md](AGENTS.md).
 
 **Не декодируйте VIN вручную, не считайте формулу пробега в уме, не конвертируйте часовые пояса и не форматируйте CSV/карточки/`BOARD.md` руками** — используйте CLI.
 
@@ -47,6 +47,8 @@
 | `BOARD.md` | Автогенерируемая сводная доска всех активных поисков и лотов |
 | `state/excluded_lots.json` | Кэш отсеянных со страниц лотов (дилеры, скрытые `Rollover/Water/Flood/Fire/Burn`), не попавших в `registry/` |
 | `state/vpic_cache.json` | VDS-кэш (`<VIN[:8]>:<ModelYear>`) ответов NHTSA vPIC для fallback-валидации неизвестных/низкоуверенных VIN |
+| `tools/domain_rules.py` | Чистый модуль общих доменных правил без I/O (`decode_vin`, `classify_sale_doc`, `check_damage_exclusions`, `evaluate_vehicle_criteria`) |
+| `tools/git_sync.py` | Самостоятельный компонент `GIT` (`status`, `sync`, `publish` по точному списку файлов без `--autostash` и `force push`, см. [GIT.md](GIT.md)) |
 | `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py`, `tools/thumbs.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `board`, `decide`, `list-searches`, `decode`, `check-rules`, `resolve`, `import-webp`) |
 | `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт сырого входа `tools/monitor.py` (поддерживается CLI и автотестами; для штатного сбора в браузере используется TSV) |
 
@@ -58,22 +60,22 @@
 
 **Порядок обхода нескольких поисков:** Шаги **1–5** выполняются **последовательно для каждого активного поиска (`1 → 2 → 3 → 4 → 5`)**. Не копите `build` от нескольких поисков до `publish`: каждый поиск завершается своим `publish` (один коммит в `main`), прежде чем переходить к следующему. При коде `2` (`incomplete`) пропустить только текущий поиск (без `build`/`publish`) и перейти к следующему; при коде `3` (`blocked`) или `4` (`layout_error`) — остановить весь запуск немедленно.
 
-*(На Windows в PowerShell 5.1 не используйте `&&` и bash-переносы `\`: разделяйте команды переносом строки или `;`, многострочные вызовы CLI пишите в одну строку либо с переносом `` ` ``; используйте установленный `python.exe` вместо заглушки `python3` из Microsoft Store, а временные файлы `raw_*` / `plan_*` / `details_*` / `build_*` сохраняйте в рабочую `scratch/`-директорию беседы или `%TEMP%` — никогда не кладите их в корень репозитория.)*
+*(На Windows в PowerShell 5.1 не используйте `&&` и bash-переносы `\`: разделяйте команды переносом строки или `;`, многострочные вызовы CLI пишите в одну строку либо с переносом `` ` ``; используйте установленный `python.exe` вместо заглушки `python3` из Microsoft Store, а временные файлы `raw_*` / `plan_*` / `details_*` / `build_*` / `publish_*` сохраняйте в рабочую `scratch/`-директорию беседы или `%TEMP%` — никогда не кладите их в корень репозитория.)*
 
 ### Шаг 0. Синхронизация, самопроверка и делегирование сбора
 
 Выполняется стартовым агентом-координатором (при ручном запуске в Antigravity — **`Gemini Helium (Medium)`**):
 
 ```bash
-git fetch origin
-git checkout main
-git rebase origin/main
+python3 tools/git_sync.py sync
 python3 tools/registry.py audit
 python3 tools/monitor.py audit --offline
 python3 tools/registry.py list-searches --status active
 ```
 
-Если `audit` завершился с кодом `5` или активных поисков нет — остановиться сразу и сообщить владельцу (без запуска браузера и без эскалации модели).
+*(Команда `tools/git_sync.py sync` проверяет чистое дерево без `--autostash`, делает `fetch`, переключается на `main` и при `behind > 0` выполняет `rebase` с гарантированным `rebase --abort` при конфликте; подробнее см. [GIT.md](GIT.md).)*
+
+Если `git_sync.py sync` завершился с ненулевым кодом (`1`/`2`/`3`), `audit` завершился с кодом `5` или активных поисков нет — остановиться сразу и сообщить владельцу (без запуска браузера и без эскалации модели).
 
 #### Делегирование сбора (`Monitor Runner`)
 
@@ -120,7 +122,7 @@ python3 tools/monitor.py plan \
 
 Команда отсекает неподходящие `trim/engine/body/drive`, первичные исключаемые повреждения и явно не-страховых продавцов, сверяется с `registry/lots/`, `registry/vehicles/` (подтверждённый паспорт `vehicle.trim` в `registry/vehicles/` перекрывает неоднозначный `unknown`-код VIN, включая повторные выставления этого `VIN`) и кэшем отсеянных `state/excluded_lots.json`.
 
-**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`, опционально `--refresh-vpic`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). *(Учтите: в режиме `--vpic-mode auto` команда `plan` при промахе кэша записывает `state/vpic_cache.json` на диск — в штатном прогоне он коммитится на Шаге 5, но при досрочной остановке на Шаге 3 проверьте `git status`; для строго read-only запуска передайте `--vpic-mode cache-only`.)* Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
+**Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и заведомо неоднозначных кодов с `possible_trims` (как Tiguan MY2021 `pos4=2`) vPIC не вызывается. Если встретился отсутствующий в `vin_map` код, код с `confidence: low/unknown`, год вне `years` или конфликт `VIN` с мощностью `HP`, `plan`/`build` (режим `--vpic-mode auto|cache-only|off`, по умолчанию `auto`, опционально `--refresh-vpic`) проверяют VDS-кэш `state/vpic_cache.json` и при промахе делают один batch-запрос в NHTSA vPIC с нормализацией по блоку `vpic:` в `rules/<line>.yaml`. При сетевой ошибке мониторинг продолжает работу без падения (graceful degradation). **Команда `plan` строго read-only для всех файлов репозитория** — `state/vpic_cache.json` на диск в `plan` никогда не записывается (при остановке на Шаге 3 рабочее дерево остаётся на 100% чистым). Предложения по пополнению правил выводятся в `vpic_rule_suggestions` (сами `rules/*.yaml` автоматически не меняются). Для ручной сверки правил доступна команда `python3 tools/vin_validator.py check-rules`.
 
 Проверить код выхода:
 - `0` — перейти к шагу 3;
@@ -173,30 +175,35 @@ python3 tools/monitor.py build \
 - `3` (`blocked`) или `4` (`layout_error`, в т. ч. при структурной ошибке `--raw`/`--details`: пробелы вместо `Tab`, пустые/дублирующиеся колонки, устаревшая колонка `status` в `details.tsv`, невалидный `row_status`, опечатка в колонке, пустой файл, лишние табы, сдвиг колонок, расхождение `detail.vin != raw.vin`, дубликат `lot_id`, битый `# all` / `observed_at`, несовпадение с `--raw`) — немедленно остановить весь запуск и сообщить в отчёте;
 - `1` — диагностировать ошибку и не запускать `publish`.
 
-Что делает `build`:
-- валидирует структуру `--raw` и `--details` (до `evaluate_lots` и NHTSA vPIC) и fail-closed полноту покрытия `plan.detail_urls` (до записи снапшота, `state/excluded_lots.json` и `state/vpic_cache.json`, если не передан `--allow-incomplete-details`);
-- применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** записи снапшота и реестра, сохраняя отсеянные лоты в `state/excluded_lots.json`);
-- записывает CSV `snapshots/<line>/<YYYY-MM-DDTHHMM>Z.csv` в формате `LF`, отсортированный по `lot_id` (22 колонки из `rules/common.yaml`), либо пропускает при `--skip-unchanged`, если CSV идентичен последнему снапшоту;
+Что делает `build` (**строго read-only** для всех файлов репозитория — ни `snapshots/`, ни `state/excluded_lots.json`, ни `state/vpic_cache.json` на диск не записываются; рабочее дерево остаётся чистым до Шага 5):
+- валидирует структуру `--raw` и `--details` (до `evaluate_lots` и NHTSA vPIC) и fail-closed полноту покрытия `plan.detail_urls` (если не передан `--allow-incomplete-details`);
+- применяет данные страниц лотов (отсекает выявленных дилеров и скрытые `Rollover/Water/Flood/Fire/Burn` во вторичных повреждениях **до** формирования снапшота и реестра) и формирует дельты кэшей `excluded_cache_delta` и `vpic_cache_delta` внутри `build_<id>.json`;
+- формирует в памяти CSV `LF` (22 колонки из `rules/common.yaml`, отсортированный по `lot_id`) и целевой путь `snapshots/<id>/<YYYY-MM-DDTHHMM>Z.csv`, помещая `snapshot_csv_text`, `snapshot_path` и флаги `write_snapshot` / `skip_unchanged` / `update_cache` в `build_<id>.json` (фактическая запись и финальная проверка `skip_unchanged` выполняются на Шаге 5 в `publish`);
 - определяет новые лоты (`new_lots`), ре-листы уже известных `VIN` (`relisted_lots` — с указанием предыдущих лотов этого `VIN`, их `decision` и `decision_reason`), пропавшие (`diff.disappeared_lots`) и изменившиеся (`diff.changed_lots`) лоты;
 - считает воронку отсева.
 
-### Шаг 5. Публикация в реестр и `main` (`publish`) *(конец цикла по `<id>`)*
+### Шаг 5. Синхронизация, локальная публикация в реестр и коммит в `main` (`publish`) *(конец цикла по `<id>`)*
+
+Шаг 5 разделён на три явных этапа — синхронизация чистого дерева (`GIT`), единственная локальная точка записи (`MONITOR`) и точечный коммит/пуш (`GIT`, подробнее в [GIT.md](GIT.md)):
 
 ```bash
-python3 tools/monitor.py publish --report /tmp/build_<id>.json
+python3 tools/git_sync.py sync
+python3 tools/monitor.py publish --report /tmp/build_<id>.json --out /tmp/publish_<id>.json
+python3 tools/git_sync.py publish --from-report /tmp/publish_<id>.json
 ```
 
-*(Для предварительного просмотра используйте `--dry-run`; для отладки без git/push доступны `--no-git` и `--no-push`.)*
+*(Для предварительного просмотра без записи на диск используйте `tools/monitor.py publish --report /tmp/build_<id>.json --dry-run`; для локального коммита без отправки на remote передайте `--no-push` в `tools/git_sync.py publish`.)*
 
-Что делает `publish`:
-1. **До чтения карточек `registry/`** синхронизирует `main` с `origin/main` (`git fetch origin` и, если `origin/main` ушёл вперёд, `git rebase --autostash origin/main`, без force push) — так изменённые в Шагах 2/4 `state/excluded_lots.json` и `state/vpic_cache.json` не ломают `rebase`, а решения владельца, попавшие в `origin/main` во время сбора, подхватываются без перезаписи.
-2. Для каждого прошедшего лота:
-   - если `VIN` новый — создаёт статичную карточку `registry/vehicles/<line>/<VIN>.md` (с `provenance`), а для уже существующего VIN обновляет только слабоуверенные поля паспорта через гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга);
-   - если `lot_id` новый — создаёт карточку `registry/lots/<line>/<lot_id>.md` с `decision: new` и `auction_state` по выдаче (при ре-листе существующего `VIN` новый лот получает пометку о предыдущих лотах этого `VIN`);
-   - если `lot_id` уже есть в `registry/lots/` — обновляет **только** слой `listing` (включая `listing.open_questions` — вопросы уровня выдачи), `last_seen_at` и `auction_state` через единый гейткипер ядра `registry.apply_public_auction_state()` (не трогая `media`, `history`, `repair`, `value`, `decision` владельца, финальные `won`/`sold` и защищённые участнические `counteroffer`/`refused` в рамках того же раунда; если у лота в `counteroffer`/`refused` открылась новая будущая дата/время торгов, гейткипер переводит `auction_state` в `upcoming`/`live` и сбрасывает `counteroffer_usd` в `null`).
-3. Для лотов из `diff.disappeared_lots`, которые **действительно отсутствуют в сырой выдаче (`raw_lot_ids`)**, **а также** для существующих карточек `registry/lots/`, получивших `not_found` (`404`) на Шаге 3 (`details_not_found`), выставляет `auction_state: disappeared` через гейткипер `apply_public_auction_state`, если текущий статус `upcoming`/`live`, либо `pending_result` у неразобранных (`decision: new` / `rejected`, чтобы отыгравшие лоты уходили из «Новых» на `BOARD.md`). Лоты, оставшиеся на `bid.cars` (и не получившие `404`, но отсеянные фильтрами или подтверждённым паспортом), статусы `sold`/`won`/`not_sold`/`refused`/`counteroffer`, а также `pending_result` у отслеживаемых лотов (`watching`/`bidding`) не перезаписываются.
-4. После сохранения карточек делегирует резолв миниатюр для лотов без `media.thumb_url` в [`tools/thumbs.py`](tools/thumbs.py) (`--thumbs-mode auto|off`: единственный писатель слоя `lot.media`; сначала `vinscan.ge` SSR HTML → чистый upstream `vis.iaai.com`/`cs.copart.com` + fallback `vinscan.ge/api/img`; при отсутствии на `vinscan.ge` — вторичный SSR `bid-rider.com`; если и там нет живого upstream — default fallback в локальный WebP `docs/thumbs/<lot_id>.webp` автоматически или через `--thumbs-fallback-dir` / `tools/thumbs.py import-webp`), обновляет обратные таблицы лотов в затронутых карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md). *(Ось **`DESIRE` (`D`)** вычисляется как чистая производная проекция при рендере карточек и доски и в YAML лота не хранится.)*
-5. Делает один коммит в `main` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) со снапшотом (если записан), карточками `registry/`, `BOARD.md`, `docs/thumbs/` (если добавлялись локальные WebP), `state/excluded_lots.json` и `state/vpic_cache.json`, пушит `main`. *(При `--skip-unchanged` дублирующий `.csv` не создаётся, но обновления `last_seen_at` карточек и `BOARD.md` коммитятся штатно.)*
+Что происходит на Шаге 5:
+1. **`tools/git_sync.py sync` (на 100% чистом рабочем дереве, до локальной записи):** проверяет чистоту дерева (без `--autostash`), делает `git fetch origin` и при `behind > 0` выполняет `git rebase origin/main` (при конфликте — гарантированный `git rebase --abort` и код `3`), так что решения владельца, попавшие в `origin/main` во время сбора, подхватываются до чтения и записи файлов.
+2. **`tools/monitor.py publish` (единственная локальная точка записи `MONITOR`, без `git`):**
+   - **снапшот:** если в `build_<id>.json` включён `write_snapshot`, сверяет `snapshot_csv_text` с актуальным последним CSV в `snapshots/<id>/` (при `skip_unchanged` и совпадении дубль не создаёт), иначе записывает `snapshots/<id>/<YYYY-MM-DDTHHMM>Z.csv` (`LF`);
+   - **мерж кэшей `state/`:** загружает актуальные `state/excluded_lots.json` и `state/vpic_cache.json` с диска и мержит в них `excluded_cache_delta` и `vpic_cache_delta` (сохраняя файл только при реальном изменении);
+   - **карточки `registry/`:** для каждого прошедшего лота создаёт/обновляет `registry/vehicles/<line>/<VIN>.md` через гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга) и `registry/lots/<line>/<lot_id>.md` (слой `listing` и `auction_state` через `registry.apply_public_auction_state()`, не трогая `media`, `history`, `repair`, `value`, `decision` и защищённые участнические/финальные статусы; при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты с обратной ссылкой на новый лот);
+   - **исчезнувшие лоты:** для лотов из `diff.disappeared_lots`, отсутствующих в `raw_lot_ids`, и существующих карточек из `details_not_found` (`404` на Шаге 3) применяет `disappeared` через `apply_public_auction_state` с защитой отслеживаемых/финальных статусов;
+   - **миниатюры и `BOARD.md`:** делегирует резолв миниатюр (`--thumbs-mode auto|off`) в [`tools/thumbs.py`](tools/thumbs.py) (единственный писатель `lot.media`), обновляет обратные таблицы лотов в карточках `registry/vehicles/` и пересобирает [BOARD.md](BOARD.md) (ось `DESIRE` вычисляется производной проекцией);
+   - записывает в `/tmp/publish_<id>.json` (и stdout) точный список реально созданных/изменённых файлов `modified_files`, а также готовые `commit_subject` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) и `commit_body`.
+3. **`tools/git_sync.py publish --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>` (посторонние файлы в рабочем дереве не захватываются), коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`) при конкурентном пуше. *(При `--skip-unchanged` дублирующий `.csv` не создаётся, но обновления `last_seen_at` карточек и `BOARD.md` коммитятся штатно.)*
 
 ---
 

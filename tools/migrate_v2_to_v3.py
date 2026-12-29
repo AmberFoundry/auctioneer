@@ -31,7 +31,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from mini_yaml import load_yaml_file  # noqa: E402
-import monitor  # noqa: E402
+import domain_rules  # noqa: E402
 import registry as reg  # noqa: E402
 import vin_validator  # noqa: E402
 
@@ -125,7 +125,7 @@ def _reconstruct_vehicle_provenance(
     primary_lot_id = str(sorted_lots[0]["lot_id"]) if sorted_lots else None
     has_scoring_eval = any(l.get("repair") or l.get("value") for l in sorted_lots)
 
-    decoded = monitor.decode_vin(vin, model_rules) if model_rules else {"valid": False, "unknown_vin": True, "confidence": "unknown"}
+    decoded = domain_rules.decode_vin(vin, model_rules) if model_rules else {"valid": False, "unknown_vin": True, "confidence": "unknown"}
     vds_key = vin_validator.vds_cache_key(vin, int(year) if year is not None else None) if len(vin) == 17 else ""
     has_vpic = vds_key in vpic_entries
 

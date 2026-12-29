@@ -37,6 +37,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from mini_yaml import dump_yaml, load_yaml_file, load_yaml_text  # noqa: E402
+import domain_rules  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -1261,73 +1262,29 @@ def evaluate_lot_against_search(
     common_rules: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """Dynamically check whether a (vehicle, lot) pair matches current search criteria."""
-    reasons: list[str] = []
     veh = vehicle_data.get("vehicle") or {}
     lst = lot_data.get("listing") or {}
 
     if str(vehicle_data.get("line") or "") != str(search_cfg.get("line") or search_cfg.get("id") or ""):
-        reasons.append(f"line_mismatch:{vehicle_data.get('line')}")
-        return False, reasons
+        return False, [f"line_mismatch:{vehicle_data.get('line')}"]
 
-    site_cfg = search_cfg.get("site") or {}
-    year = veh.get("year")
-    yr_range = site_cfg.get("year")
-    if yr_range and year is not None:
-        if not (int(yr_range[0]) <= int(year) <= int(yr_range[1])):
-            reasons.append(f"year_out_of_range:{year}")
-
-    odo_range = site_cfg.get("odometer_mi")
-    mk = lst.get("mileage_k")
-    if odo_range and mk is not None:
-        max_k = int(odo_range[1]) // 1000
-        if float(mk) > max_k:
-            reasons.append(f"mileage_over_max:{mk}k")
-
-    body_cfg = search_cfg.get("body") or {}
-    body_excl = {str(b).lower() for b in body_cfg.get("exclude", [])}
-    body = veh.get("body")
-    if body and str(body).lower() in body_excl:
-        reasons.append(f"body_excluded:{body}")
-
-    req_drive = site_cfg.get("drive")
-    drive = veh.get("drive")
-    if req_drive and drive and str(drive).lower() not in ("unknown", str(req_drive).lower()):
-        reasons.append(f"drive_excluded:{drive}")
-
-    eng_cfg = search_cfg.get("engine") or {}
-    eng_excl = {str(e).lower() for e in eng_cfg.get("exclude", [])}
-    eng_inc = {str(e).lower() for e in eng_cfg.get("include", [])}
-    eng = veh.get("engine")
-    if eng and str(eng).lower() != "unknown":
-        if str(eng).lower() in eng_excl:
-            reasons.append(f"engine_excluded:{eng}")
-        elif eng_inc and str(eng).lower() not in eng_inc:
-            reasons.append(f"engine_not_included:{eng}")
-
-    trims_cfg = search_cfg.get("trims") or {}
-    trims_excl = {str(t).lower() for t in trims_cfg.get("exclude", [])}
-    trims_inc = {str(t).lower() for t in trims_cfg.get("include", [])}
-    trim = veh.get("trim")
-    if trim and str(trim).lower() != "unknown":
-        if str(trim).lower() in trims_excl:
-            reasons.append(f"trim_excluded:{trim}")
-        elif trims_inc and str(trim).lower() not in trims_inc:
-            reasons.append(f"trim_not_included:{trim}")
+    reasons = domain_rules.evaluate_vehicle_criteria(
+        veh,
+        search_cfg,
+        year=veh.get("year"),
+        mileage_k=lst.get("mileage_k"),
+    )
 
     # Damage exclusions
-    excl_kws = list(
-        dict.fromkeys(
-            [str(k) for k in ((common_rules or {}).get("exclude_damage") or [])]
-            + [str(k) for k in (search_cfg.get("exclude_damage") or [])]
+    reasons.extend(
+        domain_rules.find_damage_exclusions(
+            None,
+            lst.get("damage"),
+            lst.get("secondary_damage"),
+            common_rules or {},
+            search_cfg,
         )
     )
-    for field_name, val in (("primary", lst.get("damage") or ""), ("secondary", lst.get("secondary_damage") or "")):
-        if not val:
-            continue
-        for kw in excl_kws:
-            if re.search(rf"\b{re.escape(kw)}\b", str(val), re.I):
-                reasons.append(f"damage_{field_name}:{kw.lower()}")
-                break
 
     # Seller check
     if str(search_cfg.get("seller") or "") == "insurance_only":

@@ -2,9 +2,9 @@
 """Deterministic agent-first monitoring CLI for AmberFoundry/auctioneer.
 
 Subcommands:
-  plan        Validate raw search JSON/TSV, run phase-1 filters & registry/cache lookup, emit minimal detail_urls.
-  build       Merge lot details, run full filters/VIN/diff, write LF CSV snapshot & update excluded-lot cache.
-  publish     Upsert registry/vehicles/ + registry/lots/, resolve missing thumbs via tools/thumbs.py, rebuild BOARD.md (derived DESIRE D), commit to main.
+  plan        Read-only: validate raw search JSON/TSV, run phase-1 filters & registry/cache lookup, emit minimal detail_urls.
+  build       Read-only: merge lot details, run full filters/VIN/diff, prepare LF CSV snapshot & cache deltas in build_report.json.
+  publish     Single local writer: write snapshot (`snapshots/<search_id>/`), merge state caches, upsert registry/, resolve thumbs, rebuild BOARD.md, emit modified_files.
   audit       Audit rules, searches, state caches, and historical snapshots (non-breaking on criteria edits).
 
 Exit codes:
@@ -24,7 +24,6 @@ import io
 import json
 import math
 import re
-import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -37,6 +36,23 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from mini_yaml import load_yaml_file  # noqa: E402
+import domain_rules  # noqa: E402
+from domain_rules import (  # noqa: E402
+    ISO3779_VIN_YEAR_CODES,
+    LOT_ID_RE,
+    STATE_SUFFIX_RE,
+    VIN_RE,
+    _JURISDICTION_CODES,
+    _JURISDICTION_NAMES,
+    _TRAILING_PAREN_RE,
+    _strip_jurisdiction_suffix,
+    check_damage_exclusions,
+    check_search_vehicle_filters,
+    classify_sale_doc,
+    decode_vin,
+    evaluate_vehicle_criteria,
+    find_damage_exclusions,
+)
 import registry as reg  # noqa: E402
 import vin_validator  # noqa: E402
 
@@ -46,44 +62,6 @@ EXIT_INCOMPLETE = 2
 EXIT_BLOCKED = 3
 EXIT_LAYOUT = 4
 EXIT_AUDIT_FAIL = 5
-
-LOT_ID_RE = re.compile(r"^[01]-\d+$")
-VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
-STATE_SUFFIX_RE = re.compile(r"\s*\([A-Z]{2}\)\s*$")  # legacy 2-letter regex; kept for import compatibility
-_TRAILING_PAREN_RE = re.compile(r"\s*\(([^()]+)\)\s*$")
-
-# US states (50) + DC + US territories (PR, GU, AS, MP, VI) + Canadian provinces & territories (13)
-_JURISDICTION_CODES: frozenset[str] = frozenset({
-    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
-    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
-    "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
-    "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
-    "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-    "DC",
-    "PR", "GU", "AS", "MP", "VI",
-    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE",
-    "QC", "SK", "YT",
-})
-
-_JURISDICTION_NAMES: frozenset[str] = frozenset({
-    "alabama", "alaska", "arizona", "arkansas", "california",
-    "colorado", "connecticut", "delaware", "florida", "georgia",
-    "hawaii", "idaho", "illinois", "indiana", "iowa",
-    "kansas", "kentucky", "louisiana", "maine", "maryland",
-    "massachusetts", "michigan", "minnesota", "mississippi", "missouri",
-    "montana", "nebraska", "nevada", "new hampshire", "new jersey",
-    "new mexico", "new york", "north carolina", "north dakota", "ohio",
-    "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina",
-    "south dakota", "tennessee", "texas", "utah", "vermont",
-    "virginia", "washington", "west virginia", "wisconsin", "wyoming",
-    "district of columbia", "washington dc", "washington d.c.",
-    "puerto rico", "guam", "american samoa", "northern mariana islands",
-    "u.s. virgin islands", "us virgin islands", "virgin islands",
-    "alberta", "british columbia", "manitoba", "new brunswick",
-    "newfoundland and labrador", "newfoundland", "northwest territories",
-    "nova scotia", "nunavut", "ontario", "prince edward island",
-    "quebec", "saskatchewan", "yukon",
-})
 
 RAW_SEARCH_ALLOWED_COLUMNS: set[str] = {
     # Колонки TSV из MONITOR.md (Шаг 1)
@@ -125,17 +103,6 @@ DETAIL_ROW_STATUSES: set[str] = {"ok", "blocked", "not_found", "layout_error"}
 SECONDARY_DETAIL_REASONS: set[str] = {
     "new_lot_secondary_damage",
     "secondary_damage_unchecked",
-}
-
-# Standard ISO 3779 10th-char VIN model-year fallback (2010–2039 cycle; model_rules.year_codes takes priority)
-ISO3779_VIN_YEAR_CODES: dict[str, int] = {
-    "A": 2010, "B": 2011, "C": 2012, "D": 2013, "E": 2014,
-    "F": 2015, "G": 2016, "H": 2017, "J": 2018, "K": 2019,
-    "L": 2020, "M": 2021, "N": 2022, "P": 2023, "R": 2024,
-    "S": 2025, "T": 2026, "V": 2027, "W": 2028, "X": 2029,
-    "Y": 2030,
-    "1": 2031, "2": 2032, "3": 2033, "4": 2034, "5": 2035,
-    "6": 2036, "7": 2037, "8": 2038, "9": 2039,
 }
 
 LEGACY_CSV_COLUMNS = [
@@ -234,156 +201,6 @@ def compute_mileage_conf(mileage_k: int, params: dict[str, Any]) -> int:
     l_fn = lambda x: 1.0 / (1.0 + math.exp(s * (x - m)))
     score = (l_fn(v) - l_fn(zero)) / (l_fn(full) - l_fn(zero)) * 100.0
     return int(round(score))
-
-
-def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | None = None) -> dict[str, Any]:
-    vin_clean = (vin or "").strip().upper()
-    if not VIN_RE.fullmatch(vin_clean):
-        return {
-            "valid": False,
-            "code": None,
-            "trim": "unknown",
-            "engine": None,
-            "body": None,
-            "drive": None,
-            "year_from_vin": None,
-            "formatted_trim": "unknown",
-            "confidence": "unknown",
-            "decode_source": "invalid",
-            "rule_matched": False,
-            "has_possible_trims": False,
-            "year_out_of_rule_years": False,
-            "unknown_vin": True,
-            "vin_power_mismatch": False,
-            "rule_note_warning": None,
-            "warnings": [f"Некорректный формат VIN: {vin!r}"],
-        }
-
-    warnings: list[str] = []
-    wmi_allowed = [str(w).upper() for w in (model_rules.get("wmi") or [])]
-    if wmi_allowed and vin_clean[:3] not in wmi_allowed:
-        warnings.append(f"Неожиданный WMI `{vin_clean[:3]}` (ожидалось {wmi_allowed})")
-
-    chassis = model_rules.get("chassis_check") or {}
-    if chassis:
-        start = int(chassis["start"]) - 1
-        end = int(chassis["end"])
-        expected = str(chassis["value"]).upper()
-        actual = vin_clean[start:end]
-        if actual != expected:
-            warnings.append(f"Код кузова VIN[{start+1}..{end}]=`{actual}` (ожидалось `{expected}`)")
-
-    year_codes = {str(k).upper(): int(v) for k, v in (model_rules.get("year_codes") or {}).items()}
-    year_from_vin = year_codes.get(vin_clean[9])
-    if year_from_vin is None:
-        year_from_vin = ISO3779_VIN_YEAR_CODES.get(vin_clean[9])
-
-    positions = [int(p) for p in model_rules.get("vin_positions", [])]
-    code = "".join(vin_clean[p - 1] for p in positions)
-    vin_map = {str(k).upper(): v for k, v in (model_rules.get("vin_map") or {}).items()}
-    entry = vin_map.get(code)
-
-    low_as_unknown = bool(model_rules.get("low_confidence_as_unknown", True))
-    trim_fmt = str(model_rules.get("trim_format", "{trim}"))
-    has_possible_trims = bool(entry and entry.get("possible_trims"))
-    rule_years = [int(y) for y in (entry.get("years") or [])] if isinstance(entry, dict) else []
-    year_out_of_rule_years = bool(entry and rule_years and year_from_vin is not None and year_from_vin not in rule_years)
-
-    rule_note_warning: str | None = None
-    if not entry:
-        trim = "unknown"
-        engine = None
-        body = None
-        drive = None
-        confidence = "unknown"
-        unknown_vin = True
-        formatted_trim = "unknown"
-        warnings.append(f"Код VIN `{code}` (позиции {positions}) отсутствует в таблице правил.")
-    else:
-        raw_trim = str(entry.get("trim", "unknown"))
-        engine = entry.get("engine")
-        body = entry.get("body")
-        drive = entry.get("drive")
-        confidence = str(entry.get("confidence", "unknown"))
-        is_low = confidence in ("low", "unknown") or raw_trim == "unknown"
-        unknown_vin = is_low and low_as_unknown
-        if unknown_vin:
-            trim = "unknown"
-            formatted_trim = "unknown"
-            if entry.get("note"):
-                rule_note_warning = str(entry["note"])
-                warnings.append(rule_note_warning)
-            else:
-                warnings.append(
-                    f"Код VIN `{code}` имеет низкую/неизвестную уверенность (`{confidence}`); требуется ручная проверка."
-                )
-        else:
-            trim = raw_trim
-            formatted_trim = trim_fmt.format(trim=trim, engine=engine or "").strip()
-
-    power_map = {int(k): str(v) for k, v in (model_rules.get("power_hp_to_engine") or {}).items()}
-    hp_engine = power_map.get(int(horsepower)) if horsepower is not None else None
-    vin_power_mismatch = False
-    if hp_engine and engine and hp_engine != engine:
-        vin_power_mismatch = True
-        warnings.append(
-            f"Конфликт VIN и мощности выдачи: VIN указывает `{engine}`, а мощность `{horsepower}HP` соответствует `{hp_engine}`."
-        )
-    elif hp_engine and not engine:
-        engine = hp_engine
-
-    return {
-        "valid": True,
-        "code": code,
-        "trim": trim,
-        "engine": engine,
-        "body": body,
-        "drive": drive,
-        "year_from_vin": year_from_vin,
-        "formatted_trim": formatted_trim,
-        "confidence": confidence,
-        "decode_source": "rules",
-        "rule_matched": bool(entry),
-        "has_possible_trims": has_possible_trims,
-        "year_out_of_rule_years": year_out_of_rule_years,
-        "unknown_vin": unknown_vin,
-        "vin_power_mismatch": vin_power_mismatch,
-        "rule_note_warning": rule_note_warning,
-        "warnings": warnings,
-    }
-
-
-def _strip_jurisdiction_suffix(raw: str) -> str:
-    s = raw.strip()
-    m = _TRAILING_PAREN_RE.search(s)
-    if not m:
-        return s
-    inner = re.sub(r"\s+", " ", m.group(1)).strip()
-    if inner.upper() in _JURISDICTION_CODES or inner.lower() in _JURISDICTION_NAMES:
-        return s[:m.start()].strip()
-    return s
-
-
-def classify_sale_doc(sale_doc: str | None, common_rules: dict[str, Any]) -> str:
-    raw = (sale_doc or "").strip()
-    if not raw or raw in ("---", "N/A", "No information"):
-        return "unverified"
-    base = _strip_jurisdiction_suffix(raw)
-    doc_rules = common_rules.get("sale_documents", {})
-
-    for pat in doc_rules.get("parts_only_patterns", []):
-        if re.search(pat, raw) or re.search(pat, base):
-            return "parts_only"
-    for pat in doc_rules.get("clean_patterns", []):
-        if re.search(pat, base):
-            return "clean"
-    for pat in doc_rules.get("salvage_patterns", []):
-        if re.search(pat, base):
-            return "salvage"
-    unverified_codes = {str(c).upper() for c in doc_rules.get("unverified_codes", [])}
-    if base.upper() in unverified_codes:
-        return "unverified"
-    return "unverified"
 
 
 def evaluate_seller(
@@ -492,86 +309,6 @@ def evaluate_seller(
         "flags": flags,
         "exclude_reason": None,
     }
-
-
-def check_damage_exclusions(
-    loss_type: str | None,
-    primary_damage: str | None,
-    secondary_damage: str | None,
-    common_rules: dict[str, Any],
-    search_cfg: dict[str, Any],
-) -> tuple[bool, str | None]:
-    keywords = list(
-        dict.fromkeys(
-            [str(k) for k in common_rules.get("exclude_damage", [])]
-            + [str(k) for k in search_cfg.get("exclude_damage", [])]
-        )
-    )
-    fields = [
-        ("loss", loss_type or ""),
-        ("primary", primary_damage or ""),
-        ("secondary", secondary_damage or ""),
-    ]
-    for source, text in fields:
-        if not text:
-            continue
-        for kw in keywords:
-            if re.search(rf"\b{re.escape(kw)}\b", text, re.I):
-                return True, f"damage_{source}:{kw.lower()}"
-    return False, None
-
-
-def check_search_vehicle_filters(
-    decoded: dict[str, Any],
-    search_cfg: dict[str, Any],
-    year: int | None,
-    mileage_k: int | None,
-) -> str | None:
-    site_cfg = search_cfg.get("site") or {}
-    year_range = site_cfg.get("year")
-    if year_range and year is not None:
-        if not (int(year_range[0]) <= int(year) <= int(year_range[1])):
-            return f"year_out_of_range:{year}"
-
-    odo_range = site_cfg.get("odometer_mi")
-    if odo_range and mileage_k is not None:
-        min_mi = int(odo_range[0])
-        if min_mi > 0 and mileage_k < (min_mi / 1000.0):
-            return f"mileage_under_min:{mileage_k}k"
-        max_k = int(odo_range[1]) // 1000
-        if mileage_k > max_k:
-            return f"mileage_over_max:{mileage_k}k"
-
-    body_cfg = search_cfg.get("body") or {}
-    body_exclude = {str(b).lower() for b in body_cfg.get("exclude", [])}
-    if decoded.get("body") and str(decoded["body"]).lower() in body_exclude:
-        return f"body_excluded:{decoded['body']}"
-
-    req_drive = site_cfg.get("drive")
-    if req_drive and decoded.get("drive") and str(decoded["drive"]).lower() not in ("unknown", str(req_drive).lower()):
-        return f"drive_excluded:{decoded['drive']}"
-
-    eng_cfg = search_cfg.get("engine") or {}
-    eng_exclude = {str(e).lower() for e in eng_cfg.get("exclude", [])}
-    eng_include = {str(e).lower() for e in eng_cfg.get("include", [])}
-    eng = decoded.get("engine")
-    if eng and str(eng).lower() != "unknown":
-        if str(eng).lower() in eng_exclude:
-            return f"engine_excluded:{eng}"
-        if eng_include and str(eng).lower() not in eng_include:
-            return f"engine_not_included:{eng}"
-
-    trims_cfg = search_cfg.get("trims") or {}
-    trims_exclude = {str(t).lower() for t in trims_cfg.get("exclude", [])}
-    trims_include = {str(t).lower() for t in trims_cfg.get("include", [])}
-    trim = decoded.get("trim")
-    if trim and trim != "unknown":
-        if str(trim).lower() in trims_exclude:
-            return f"trim_excluded:{trim}"
-        if trims_include and str(trim).lower() not in trims_include:
-            return f"trim_not_included:{trim}"
-
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -754,12 +491,8 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def run_cmd(args: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, cwd=str(cwd), text=True, capture_output=True, check=check)
-
-
-def latest_snapshot_path(repo_root: Path, line: str) -> Path | None:
-    snap_dir = repo_root / "snapshots" / line
+def latest_snapshot_path(repo_root: Path, search_id: str) -> Path | None:
+    snap_dir = repo_root / "snapshots" / search_id
     if not snap_dir.exists():
         return None
     files = sorted(snap_dir.glob("*.csv"))
@@ -2500,6 +2233,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         vpic_mode=vpic_mode,
         vpic_cache_path=repo_root / "state" / "vpic_cache.json",
         vpic_refresh=bool(getattr(args, "refresh_vpic", False)),
+        vpic_save_cache=False,
     )
 
     plan = {
@@ -2595,6 +2329,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     reg_idx = load_registry_index(repo_root)
     vpic_mode = getattr(args, "vpic_mode", "auto")
     vpic_cache_path = repo_root / "state" / "vpic_cache.json"
+    existing_vpic_entries = dict((vin_validator.load_vpic_cache(vpic_cache_path).get("entries") or {}))
     ev = evaluate_lots(
         raw,
         common_rules,
@@ -2653,18 +2388,19 @@ def cmd_build(args: argparse.Namespace) -> int:
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return EXIT_INCOMPLETE
 
-    # Persist deferred vPIC cache only AFTER fail-closed completeness check succeeds
+    # Read-only build: emit deltas for `publish` instead of writing caches/snapshots to disk
+    vpic_cache_delta: dict[str, dict[str, Any]] = {}
     if vpic_mode == "auto" and ev.get("_pending_vpic_cache") is not None:
-        vin_validator.save_vpic_cache(vpic_cache_path, ev["_pending_vpic_cache"])
+        pending_entries = ev["_pending_vpic_cache"].get("entries") or {}
+        for k, v in sorted(pending_entries.items()):
+            if existing_vpic_entries.get(k) != v:
+                vpic_cache_delta[k] = v
 
-    # Cache ONLY excluded detail-verified lots in state/excluded_lots.json (passing lots live in registry/lots/)
-    cache_updated = False
+    excluded_cache_delta: dict[str, dict[str, Any]] = {}
     if args.update_cache and details_map:
-        excl_path = repo_root / "state" / "excluded_lots.json"
-        excl_cache = reg_idx["excluded_cache"]
-        excl_lots = excl_cache.setdefault("lots", {})
+        excl_lots = (reg_idx.get("excluded_cache") or {}).get("lots") or {}
         passing_ids = {lot["lot_id"] for lot in ev["passing"]}
-        for lid, det in details_map.items():
+        for lid, det in sorted(details_map.items()):
             if det.get("status") != "ok" or lid in passing_ids:
                 continue
             if det.get("seller") is not None or det.get("secondary_damage") is not None or det.get("loss_type") is not None:
@@ -2684,13 +2420,11 @@ def cmd_build(args: argparse.Namespace) -> int:
                     "checked_at": det.get("observed_at") or raw.get("observed_at"),
                 }
                 if updated_excl != existing:
-                    excl_lots[lid] = updated_excl
-                    cache_updated = True
-        if cache_updated:
-            save_excluded_lots_cache(excl_path, excl_cache)
+                    excluded_cache_delta[lid] = updated_excl
 
+    search_id = str(search_cfg.get("id") or args.search)
     line = str(search_cfg["line"])
-    prev_path = latest_snapshot_path(repo_root, line)
+    prev_path = latest_snapshot_path(repo_root, search_id)
     prev_rows = load_snapshot_csv(prev_path) if prev_path else []
     diff = compute_snapshot_diff(prev_rows, ev["passing"])
 
@@ -2705,8 +2439,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         ts_str = dt.strftime("%Y-%m-%dT%H%MZ")
 
     csv_columns = list(common_rules.get("csv_columns") or LEGACY_CSV_COLUMNS)
-    snap_rel = f"snapshots/{line}/{ts_str}.csv"
-    snap_path = repo_root / snap_rel
+    snap_rel = f"snapshots/{search_id}/{ts_str}.csv"
 
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=csv_columns, extrasaction="ignore", lineterminator="\n")
@@ -2717,32 +2450,32 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     snapshot_written = False
     snapshot_skipped_unchanged = False
-    if args.write_snapshot:
-        if args.skip_unchanged and prev_path is not None:
-            prev_text = prev_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-            if prev_text == csv_text:
-                snapshot_skipped_unchanged = True
-                snap_rel = prev_path.relative_to(repo_root).as_posix()
-        if not snapshot_skipped_unchanged:
-            snap_path.parent.mkdir(parents=True, exist_ok=True)
-            snap_path.write_text(csv_text, encoding="utf-8", newline="\n")
-            snapshot_written = True
+    if args.write_snapshot and args.skip_unchanged and prev_path is not None:
+        prev_text = prev_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if prev_text == csv_text:
+            snapshot_skipped_unchanged = True
 
     new_lots = [lot for lot in ev["passing"] if lot["_meta"]["is_new_lot"]]
 
     report = {
         "schema_version": 2,
         "status": "ok",
-        "search": args.search,
+        "search": search_id,
         "line": line,
         "search_status": search_cfg["status"],
         "observed_at": raw.get("observed_at") or reg.utc_now_iso(),
         "timestamp": ts_str,
+        "write_snapshot": bool(args.write_snapshot),
+        "skip_unchanged": bool(args.skip_unchanged),
+        "update_cache": bool(args.update_cache),
         "snapshot_path": snap_rel,
+        "snapshot_csv_text": csv_text,
         "snapshot_written": snapshot_written,
         "snapshot_skipped_unchanged": snapshot_skipped_unchanged,
         "previous_snapshot": prev_path.relative_to(repo_root).as_posix() if prev_path else None,
-        "cache_updated": cache_updated,
+        "cache_updated": False,
+        "excluded_cache_delta": excluded_cache_delta,
+        "vpic_cache_delta": vpic_cache_delta,
         "total_raw": ev["total_raw"],
         "passed_count": ev["passed_count"],
         "excluded_by_reason": ev["excluded_by_reason"],
@@ -2767,7 +2500,9 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.out:
-        Path(args.out).write_text(payload, encoding="utf-8", newline="\n")
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(payload, encoding="utf-8", newline="\n")
     print(payload, end="")
     return EXIT_OK
 
@@ -2779,7 +2514,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
         print(f"[error] Report status is not ok: {report.get('status')}", file=sys.stderr)
         return EXIT_ERROR
 
-    search_id = report["search"]
+    search_id = str(report["search"])
     common_rules, search_cfg, model_rules = load_configs(repo_root, search_id)
     err_st = _check_search_runnable(search_cfg, args.allow_suspended)
     if err_st:
@@ -2792,19 +2527,67 @@ def cmd_publish(args: argparse.Namespace) -> int:
     ts_str = str(report.get("timestamp") or "")
     ts_human = re.sub(r"T(\d{2})(\d{2})Z$", r"T\1:\2Z", ts_str)
 
-    # Sync main with origin/main BEFORE loading registry cards so that:
-    #  1) modified tracked state files (state/excluded_lots.json, state/vpic_cache.json)
-    #     from plan/build never break `git rebase` (rebase runs only when behind > 0, with --autostash);
-    #  2) owner decisions pushed to origin/main during scraping are read fresh instead of overwritten.
-    if not args.dry_run and not args.no_git:
-        run_cmd(["git", "fetch", "origin"], repo_root)
-        cur_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root).stdout.strip()
-        if cur_branch != "main":
-            run_cmd(["git", "checkout", "main"], repo_root)
-        behind = int(run_cmd(["git", "rev-list", "--count", "HEAD..origin/main"], repo_root).stdout.strip() or "0")
-        if behind > 0:
-            run_cmd(["git", "rebase", "--autostash", "origin/main"], repo_root)
-            common_rules, search_cfg, model_rules = load_configs(repo_root, search_id)
+    modified_files: set[str] = set()
+
+    # 1. Snapshot write (`snapshots/<search_id>/<ts>.csv`, LF) with fresh skip_unchanged check
+    snapshot_written = False
+    snapshot_skipped_unchanged = False
+    csv_text = report.get("snapshot_csv_text")
+    if report.get("write_snapshot") and isinstance(csv_text, str):
+        prev_path = latest_snapshot_path(repo_root, search_id)
+        if report.get("skip_unchanged") and prev_path is not None:
+            prev_text = prev_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if prev_text == csv_text:
+                snapshot_skipped_unchanged = True
+                snap_rel = prev_path.relative_to(repo_root).as_posix()
+        if not snapshot_skipped_unchanged and not args.dry_run:
+            if not snap_rel:
+                snap_rel = f"snapshots/{search_id}/{ts_str}.csv"
+            snap_path = repo_root / snap_rel
+            old_snap = snap_path.read_text(encoding="utf-8") if snap_path.exists() else None
+            if old_snap != csv_text:
+                snap_path.parent.mkdir(parents=True, exist_ok=True)
+                snap_path.write_text(csv_text, encoding="utf-8", newline="\n")
+                modified_files.add(snap_rel)
+                snapshot_written = True
+
+    # 2. Merge deferred `state/` cache deltas onto fresh disk state
+    excluded_cache_updated = False
+    excl_delta = report.get("excluded_cache_delta")
+    if (
+        not args.dry_run
+        and isinstance(excl_delta, dict)
+        and excl_delta
+        and report.get("update_cache", True)
+    ):
+        excl_path = repo_root / "state" / "excluded_lots.json"
+        excl_cache = load_excluded_lots_cache(excl_path)
+        excl_lots = excl_cache.setdefault("lots", {})
+        changed_excl = False
+        for lid_k, entry_v in sorted(excl_delta.items()):
+            if excl_lots.get(lid_k) != entry_v:
+                excl_lots[lid_k] = entry_v
+                changed_excl = True
+        if changed_excl:
+            save_excluded_lots_cache(excl_path, excl_cache)
+            modified_files.add("state/excluded_lots.json")
+            excluded_cache_updated = True
+
+    vpic_cache_updated = False
+    vpic_delta = report.get("vpic_cache_delta")
+    if not args.dry_run and isinstance(vpic_delta, dict) and vpic_delta:
+        vpic_path = repo_root / "state" / "vpic_cache.json"
+        vpic_cache = vin_validator.load_vpic_cache(vpic_path)
+        vpic_entries = vpic_cache.setdefault("entries", {})
+        changed_vpic = False
+        for key_k, entry_v in sorted(vpic_delta.items()):
+            if vpic_entries.get(key_k) != entry_v:
+                vpic_entries[key_k] = entry_v
+                changed_vpic = True
+        if changed_vpic:
+            vin_validator.save_vpic_cache(vpic_path, vpic_cache)
+            modified_files.add("state/vpic_cache.json")
+            vpic_cache_updated = True
 
     scoring_cfg = reg.load_scoring_config(repo_root)
 
@@ -3044,15 +2827,30 @@ def cmd_publish(args: argparse.Namespace) -> int:
 
     # Persist MONITOR's own updates BEFORE delegating thumbnail resolution to tools/thumbs.py
     touched_lids = set(lots_created) | set(lots_updated) | set(lots_marked_disappeared)
+    vehicles_created_set = set(vehicles_created)
+    relisted_existing_vins: set[str] = {
+        str(lots[lid]["vin"]).upper()
+        for lid in lots_created
+        if str(lots[lid]["vin"]).upper() not in vehicles_created_set
+        and len(lots_by_vin.get(str(lots[lid]["vin"]).upper(), [])) > 1
+    }
+    vins_to_rerender = vehicles_updated | relisted_existing_vins
+
     if not args.dry_run:
         for vin, vdata in vehicles.items():
-            if vin in vehicles_created or vin in vehicles_updated or any(l["lot_id"] in touched_lids for l in lots_by_vin.get(vin, [])):
+            if vin in vehicles_created_set or vin in vehicles_updated or any(l["lot_id"] in touched_lids for l in lots_by_vin.get(vin, [])):
+                vpath = reg.vehicle_card_path(repo_root, str(vdata["line"]), str(vdata["vin"]))
+                old_v = vpath.read_text(encoding="utf-8") if vpath.exists() else None
                 reg.save_vehicle_card(repo_root, vdata, lots_by_vin.get(vin, []), scoring_cfg=scoring_cfg)
+                if vpath.read_text(encoding="utf-8") != old_v:
+                    modified_files.add(vpath.relative_to(repo_root).as_posix())
 
         for lid in sorted(touched_lids):
             ldata = lots[lid]
-            if str(ldata["vin"]).upper() in vehicles_updated:
+            if str(ldata["vin"]).upper() in vins_to_rerender:
                 continue
+            lpath = reg.lot_card_path(repo_root, str(ldata["line"]), str(ldata["lot_id"]))
+            old_l = lpath.read_text(encoding="utf-8") if lpath.exists() else None
             reg.save_lot_card(
                 repo_root,
                 ldata,
@@ -3060,15 +2858,22 @@ def cmd_publish(args: argparse.Namespace) -> int:
                 sibling_lots=lots_by_vin.get(ldata["vin"], []),
                 scoring_cfg=scoring_cfg,
             )
+            if lpath.read_text(encoding="utf-8") != old_l:
+                modified_files.add(lpath.relative_to(repo_root).as_posix())
 
-        for vin in sorted(vehicles_updated):
-            reg.rerender_lots_for_vin(
+        for vin in sorted(vins_to_rerender):
+            rerendered_lids = reg.rerender_lots_for_vin(
                 repo_root,
                 vin,
                 vehicles=vehicles,
                 lots_by_vin=lots_by_vin,
                 scoring_cfg=scoring_cfg,
             )
+            for rlid in rerendered_lids:
+                rlot = lots.get(rlid)
+                if rlot is not None:
+                    rpath = reg.lot_card_path(repo_root, str(rlot["line"]), rlid)
+                    modified_files.add(rpath.relative_to(repo_root).as_posix())
 
     # 3b. Delegate missing thumbnails to Single Writer `tools/thumbs.py` (clean composition, zero direct `lot.media` writes!)
     thumbs_mode = getattr(args, "thumbs_mode", "auto")
@@ -3086,6 +2891,15 @@ def cmd_publish(args: argparse.Namespace) -> int:
         if missing_thumb_lids and not args.dry_run:
             import thumbs as thumbs_mod  # noqa: WPS433
 
+            before_lot_texts: dict[str, str | None] = {}
+            before_webp_bytes: dict[str, bytes | None] = {}
+            for mlid in missing_thumb_lids:
+                mlot = lots[mlid]
+                mlpath = reg.lot_card_path(repo_root, str(mlot["line"]), mlid)
+                before_lot_texts[mlid] = mlpath.read_text(encoding="utf-8") if mlpath.exists() else None
+                mwpath = repo_root / "docs" / "thumbs" / f"{mlid}.webp"
+                before_webp_bytes[mlid] = mwpath.read_bytes() if mwpath.is_file() else None
+
             t_rep = thumbs_mod.resolve_registry_thumbs(
                 repo_root,
                 lot_ids=missing_thumb_lids,
@@ -3097,6 +2911,16 @@ def cmd_publish(args: argparse.Namespace) -> int:
             thumbs_fallback_local = [str(r["lot_id"]) for r in (t_rep.get("fallback_local") or [])]
             thumbs_missing = [str(r["lot_id"]) for r in (t_rep.get("missing") or [])]
             lots = reg.load_all_lots(repo_root)
+
+            for tlid in set(thumbs_resolved) | set(thumbs_fallback_local):
+                if tlid in lots:
+                    tlpath = reg.lot_card_path(repo_root, str(lots[tlid]["line"]), tlid)
+                    if tlpath.exists() and tlpath.read_text(encoding="utf-8") != before_lot_texts.get(tlid):
+                        modified_files.add(tlpath.relative_to(repo_root).as_posix())
+            for flid in thumbs_fallback_local:
+                fwpath = repo_root / "docs" / "thumbs" / f"{flid}.webp"
+                if fwpath.is_file() and fwpath.read_bytes() != before_webp_bytes.get(flid):
+                    modified_files.add(f"docs/thumbs/{flid}.webp")
 
     resolved_set = set(thumbs_resolved)
     fallback_set = set(thumbs_fallback_local)
@@ -3139,10 +2963,33 @@ def cmd_publish(args: argparse.Namespace) -> int:
             "url": ldata.get("url"),
         })
 
+    if not args.dry_run:
+        board_path = repo_root / "BOARD.md"
+        old_board = board_path.read_text(encoding="utf-8") if board_path.exists() else None
+        reg.write_board(repo_root, generated_at=observed_at, sync_vehicles=False)
+        if board_path.exists() and board_path.read_text(encoding="utf-8") != old_board:
+            modified_files.add("BOARD.md")
+
+    funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
+    passed_count = report.get("passed_count", len(passing_list))
+    total_raw = report.get("total_raw", len(report.get("raw_lot_ids") or passing_list))
+    subject = f"Snapshot {search_id} {ts_human}: {passed_count} lots"
+    body = (
+        f"All: {total_raw} -> passed: {passed_count}\n"
+        f"Excluded: {funnel_parts}\n"
+        f"New lots: {len(lots_created)}, Relists: {len(report.get('relisted_lots') or [])}, "
+        f"Disappeared: {len(lots_marked_disappeared)}, Changed: {len((report.get('diff') or {}).get('changed_lots') or [])}"
+    )
+
     results: dict[str, Any] = {
         "search": search_id,
         "line": line,
         "dry_run": bool(args.dry_run),
+        "snapshot_path": snap_rel,
+        "snapshot_written": snapshot_written,
+        "snapshot_skipped_unchanged": snapshot_skipped_unchanged,
+        "excluded_cache_updated": excluded_cache_updated,
+        "vpic_cache_updated": vpic_cache_updated,
         "vehicles_created": sorted(vehicles_created),
         "lots_created": sorted(lots_created),
         "lots_updated_count": len(lots_updated),
@@ -3152,42 +2999,17 @@ def cmd_publish(args: argparse.Namespace) -> int:
         "thumbs_missing": sorted(thumbs_missing),
         "new_lots_summary": new_lots_summary,
         "disappeared_summary": disappeared_summary,
-        "committed": False,
+        "modified_files": sorted(modified_files),
+        "commit_subject": subject,
+        "commit_body": body,
     }
 
-    if args.dry_run:
-        print(json.dumps(results, ensure_ascii=False, indent=2))
-        return EXIT_OK
-
-    reg.write_board(repo_root, generated_at=observed_at, sync_vehicles=False)
-
-    if not args.no_git:
-        files_to_stage = ["registry/", "BOARD.md"]
-        if snap_rel and (repo_root / snap_rel).exists():
-            files_to_stage.append(snap_rel)
-        if (repo_root / "state" / "excluded_lots.json").exists():
-            files_to_stage.append("state/excluded_lots.json")
-        if (repo_root / "state" / "vpic_cache.json").exists():
-            files_to_stage.append("state/vpic_cache.json")
-        if (repo_root / "docs" / "thumbs").exists():
-            files_to_stage.append("docs/thumbs/")
-        run_cmd(["git", "add", "--", *files_to_stage], repo_root)
-        staged = run_cmd(["git", "diff", "--cached", "--name-only"], repo_root).stdout.strip()
-        if staged:
-            funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
-            subject = f"Snapshot {search_id} {ts_human}: {report['passed_count']} lots"
-            body = (
-                f"All: {report['total_raw']} -> passed: {report['passed_count']}\n"
-                f"Excluded: {funnel_parts}\n"
-                f"New lots: {len(lots_created)}, Relists: {len(report.get('relisted_lots') or [])}, "
-                f"Disappeared: {len(lots_marked_disappeared)}, Changed: {len((report.get('diff') or {}).get('changed_lots') or [])}"
-            )
-            run_cmd(["git", "commit", "-m", subject, "-m", body], repo_root)
-            if not args.no_push:
-                run_cmd(["git", "push", "origin", "main"], repo_root)
-            results["committed"] = True
-
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+    payload = json.dumps(results, ensure_ascii=False, indent=2) + "\n"
+    if getattr(args, "out", None):
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(payload, encoding="utf-8", newline="\n")
+    print(payload, end="")
     return EXIT_OK
 
 
@@ -3227,6 +3049,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     allowed_confidences = {"high", "medium", "low", "unknown"}
     validated_model_paths: set[Path] = set()
     searches = reg.load_searches(repo_root)
+    search_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     search_by_line: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for sid, scfg in sorted(searches.items()):
         if scfg.get("status") not in reg.SEARCH_STATUSES:
@@ -3255,6 +3078,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 errors.append(f"searches/{sid}.yaml: missing model_rules {mpath}")
                 continue
             mcfg = load_yaml_file(mpath)
+            search_by_id[sid] = (scfg, mcfg)
             search_by_line[str(scfg["line"])] = (scfg, mcfg)
             if mpath not in validated_model_paths:
                 validated_model_paths.add(mpath)
@@ -3348,7 +3172,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     criteria_drift_rows = 0
     if snap_root.exists():
         for csv_path in sorted(snap_root.glob("*/*.csv")):
-            line = csv_path.parent.name
+            snap_key = csv_path.parent.name
             if b"\r\n" in csv_path.read_bytes():
                 crlf_files.append(csv_path.relative_to(repo_root).as_posix())
             with csv_path.open("r", encoding="utf-8", newline="") as f:
@@ -3368,10 +3192,11 @@ def cmd_audit(args: argparse.Namespace) -> int:
             lot_ids = [r.get("lot_id", "") for r in rows]
             if lot_ids != sorted(lot_ids):
                 errors.append(f"{csv_path.relative_to(repo_root)}: rows not sorted by lot_id")
-            if line not in search_by_line:
-                warnings.append(f"{csv_path.relative_to(repo_root)}: archived snapshot line `{line}` has no search config")
+            matched = search_by_id.get(snap_key) or search_by_line.get(snap_key)
+            if matched is None:
+                warnings.append(f"{csv_path.relative_to(repo_root)}: archived snapshot `{snap_key}` has no search config")
                 continue
-            scfg, _mcfg = search_by_line[line]
+            scfg, _mcfg = matched
             has_valid_mc = (
                 isinstance(scfg.get("mileage_confidence"), dict)
                 and all(k in scfg["mileage_confidence"] for k in ("full", "zero", "m", "s"))
@@ -3439,14 +3264,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_plan.add_argument("--allow-suspended", action="store_true", help="Allow running on suspended/retired search")
     sp_plan.set_defaults(func=cmd_plan)
 
-    sp_build = sub.add_parser("build", help="Merge details, filter, build LF CSV snapshot, diff, and update excluded cache.")
+    sp_build = sub.add_parser("build", help="Read-only: merge details, filter, compute diff, and emit snapshot/cache deltas into build_report.json.")
     sp_build.add_argument("--search", required=True, help="Search id")
     sp_build.add_argument("--raw", required=True, help="Path to raw search JSON or TSV")
     sp_build.add_argument("--details", help="Optional path to raw lot details JSON or TSV")
     sp_build.add_argument("--timestamp", help="UTC snapshot timestamp YYYY-MM-DDTHHMMZ (defaults to observed_at)")
-    sp_build.add_argument("--write-snapshot", action="store_true", help="Write CSV snapshot into snapshots/<line>/")
-    sp_build.add_argument("--skip-unchanged", action="store_true", help="Skip writing snapshot if identical to latest CSV")
-    sp_build.add_argument("--update-cache", action="store_true", help="Persist excluded detail-verified lots to state/excluded_lots.json")
+    sp_build.add_argument("--write-snapshot", action="store_true", help="Instruct publish to write CSV snapshot into snapshots/<search_id>/")
+    sp_build.add_argument("--skip-unchanged", action="store_true", help="Instruct publish to skip writing snapshot if identical to latest CSV")
+    sp_build.add_argument("--update-cache", action="store_true", help="Emit excluded detail-verified lots delta for publish to merge into state/excluded_lots.json")
     sp_build.add_argument("--vpic-mode", choices=vin_validator.VPIC_MODES, default="auto", help="NHTSA vPIC fallback mode (default: auto)")
     sp_build.add_argument("--refresh-vpic", action="store_true", help="Ignore VDS cache and re-query NHTSA vPIC")
     sp_build.add_argument(
@@ -3458,11 +3283,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_build.add_argument("--out", help="Output path for build_report.json")
     sp_build.set_defaults(func=cmd_build)
 
-    sp_pub = sub.add_parser("publish", help="Upsert registry/vehicles + registry/lots, rebuild BOARD.md, and commit to main.")
+    sp_pub = sub.add_parser("publish", help="Write local snapshot/caches/registry/BOARD.md and emit modified_files (no git).")
     sp_pub.add_argument("--report", required=True, help="Path to build_report.json from `build`")
-    sp_pub.add_argument("--dry-run", action="store_true", help="Preview registry actions without modifying files or git")
-    sp_pub.add_argument("--no-git", action="store_true", help="Write registry/ and BOARD.md without running git commands")
-    sp_pub.add_argument("--no-push", action="store_true", help="Commit to main locally without pushing")
+    sp_pub.add_argument("--dry-run", action="store_true", help="Preview local publish actions without modifying any files")
+    sp_pub.add_argument("--out", help="Optional output path for publish_report.json (consumable by git_sync.py publish --from-report)")
     sp_pub.add_argument(
         "--thumbs-mode",
         choices=("auto", "off"),
@@ -3487,10 +3311,6 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except FileNotFoundError as exc:
         print(f"[error] {exc}", file=sys.stderr)
-        return EXIT_ERROR
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or exc.stdout or str(exc)).strip()
-        print(f"[error] CalledProcessError: {detail}", file=sys.stderr)
         return EXIT_ERROR
     except Exception as exc:
         print(f"[error] {type(exc).__name__}: {exc}", file=sys.stderr)

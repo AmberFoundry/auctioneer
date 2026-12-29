@@ -8,6 +8,7 @@
 |---|---|
 | [BOARD.md](BOARD.md) | Автогенерируемая сводная доска активных поисков и лотов (`bidding`, `watching`, `new`, завершённые) |
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
+| [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): синхронизация `main` без `--autostash`, точечный `git add` и безопасный `push` с ретраями |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
 | [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
 | [MONITOR.md](MONITOR.md) | Регламент планового сбора выдачи `bid.cars`, фильтрации, снапшотов и обновления реестра |
@@ -26,7 +27,7 @@
 - `rules/` — общие правила (`common.yaml`), таблицы VIN по линейкам (`<line>.yaml|.md`), реестр источников истории (`history_sources.yaml`) и параметры `D`/`R`/`V` (`scoring.yaml`).
 - `registry/vehicles/<line>/<VIN>.md` — SSOT-карточки автомобилей (статичный паспорт навсегда).
 - `registry/lots/<line>/<lot_id>.md` — SSOT-карточки лотов (`auction_state`, `decision`, торги, `D`/`R`/`V`).
-- `snapshots/<line>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
+- `snapshots/<search_id>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
 - `state/` — системный кэш отсеянных лотов (`excluded_lots.json`), VDS-кэш NHTSA vPIC (`vpic_cache.json`) и метрики источников (`source_metrics.json`).
-- `tools/` — zero-dependency CLI (`registry.py`, `monitor.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
+- `tools/` — zero-dependency CLI (`domain_rules.py`, `git_sync.py`, `registry.py`, `monitor.py`, `thumbs.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
 - `docs/` и `.github/workflows/` — статический веб-интерфейс доски (GitHub Pages) и workflow деплоя (`pages.yml`) / записи решений владельца (`apply_decision.yml`).

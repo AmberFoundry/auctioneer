@@ -39,7 +39,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from mini_yaml import load_yaml_file  # noqa: E402
-import monitor as mon  # noqa: E402
+import domain_rules  # noqa: E402
 import registry as reg  # noqa: E402
 
 EXIT_OK = 0
@@ -180,7 +180,7 @@ def extract_trim_and_engine(
     vin_notes: list[str] = []
 
     if vin and model_rules:
-        dec = mon.decode_vin(vin, model_rules)
+        dec = domain_rules.decode_vin(vin, model_rules)
         if dec.get("valid"):
             source = "vin"
             raw_t = dec.get("trim")
@@ -255,7 +255,7 @@ def extract_non_tech_gates(
 
     sale_doc = str(fact.get("sale_doc") or lot_meta.get("sale_doc") or "").strip()
     if sale_doc:
-        doc_cls = mon.classify_sale_doc(sale_doc, common_rules)
+        doc_cls = domain_rules.classify_sale_doc(sale_doc, common_rules)
         if doc_cls == "parts_only":
             gates.append({
                 "code": "doc_parts_only",
@@ -1486,7 +1486,7 @@ def _run_axis_build(args: argparse.Namespace, axes: list[str]) -> int:
             merged_vi = _deep_merge_obs(prev_vi, obs.get("value_inputs") or {})
 
             raw_sd = str(lot.get("sale_doc") or "")
-            doc_cls = mon.classify_sale_doc(raw_sd, common_rules) if raw_sd else "salvage"
+            doc_cls = domain_rules.classify_sale_doc(raw_sd, common_rules) if raw_sd else "salvage"
             v_res = compute_value_assessment(
                 va_cfg=va_cfg,
                 profile=profile,

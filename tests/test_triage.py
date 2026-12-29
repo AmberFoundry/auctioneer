@@ -299,7 +299,7 @@ class TestPassportTriage(unittest.TestCase):
         }), encoding="utf-8")
         rep_p = self.tmp / "build_after_triage.json"
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "build", "--search", "vw-tiguan-2021-2021", "--raw", str(raw_p), "--out", str(rep_p)]), 0)
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
 
         # Passport + provenance + evidence MUST survive MONITOR untouched!
         v = reg.load_all_vehicles(self.tmp)["3VV2B7AX1MM110678"]
@@ -326,7 +326,7 @@ class TestPassportTriage(unittest.TestCase):
         self.assertFalse(by_lot["1-79503096"]["desire"]["provisional"])
 
         # Repeat publish with identical observation -> zero diff on card Markdown!
-        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--no-git", "--thumbs-mode", "off"]), 0)
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p), "--thumbs-mode", "off"]), 0)
         lot_md_2 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
         self.assertEqual(lot_md_1, lot_md_2)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
