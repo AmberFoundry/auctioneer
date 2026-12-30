@@ -1,4 +1,4 @@
-"""Unit and E2E tests for tools/mini_yaml.py (dump_yaml) and tools/registry.py (SSOT + BOARD)."""
+"""Unit and E2E tests for tools/mini_yaml.py (dump_yaml) and tools/registry.py (SSOT Core)."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class TestMiniYamlRoundTrip(unittest.TestCase):
         self.assertEqual(reloaded, sample)
 
 
-class TestRegistryLifecycleAndBoard(unittest.TestCase):
+class TestRegistryLifecycle(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-reg-test-"))
         shutil.copytree(REPO_ROOT / "rules", self.tmp / "rules")
@@ -199,14 +199,6 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         # Refused -> upcoming allowed ONLY when genuinely new future round opens
         self.assertEqual(reg.merge_auction_state("refused", "not_sold", "bidding"), "refused")
         self.assertEqual(reg.merge_auction_state("refused", "upcoming", "bidding", has_new_future_round=True), "upcoming")
-
-        # JSON board projection reflects bidding + counteroffer signal and NEVER overwrites BOARD.md
-        bundle = reg.build_board_json(self.tmp)
-        self.assertEqual(bundle["summary"]["bidding_count"], 1)
-        lot_j = bundle["lots"][0]
-        self.assertEqual(lot_j["board_bucket"], "bidding")
-        self.assertIn("counteroffer", lot_j["signals"])
-        self.assertEqual(lot_j["counteroffer_usd"], 14500)
         self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
         # Refused -> owner can move bidding -> watching (waiting for next round) or rejected
@@ -217,61 +209,34 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(reg.load_all_lots(self.tmp)["0-46141803"]["decision"], "watching")
         self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
-    def test_suspended_search_and_criteria_narrowing_preserve_watching_with_warning(self) -> None:
-        # Move lot to watching, then suspend search -> watching stays in JSON board with `search_suspended` signal!
-        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--decision", "watching"]), 0)
-        q5_path = self.tmp / "searches" / "audi-q5-2021-2024.yaml"
-        q5_path.write_text(
-            q5_path.read_text(encoding="utf-8").replace("status: active", "status: suspended\nsuspended_reason: Pause test"),
-            encoding="utf-8",
-            newline="\n",
-        )
-        bundle = reg.build_board_json(self.tmp)
-        searches_by_id = {s["id"]: s for s in bundle["searches"]}
-        self.assertEqual(searches_by_id["audi-q5-2021-2024"]["status"], "suspended")
-        self.assertEqual(bundle["summary"]["watching_count"], 1)
-        lot_j = bundle["lots"][0]
-        self.assertEqual(lot_j["lot_id"], "0-46141803")
-        self.assertEqual(lot_j["board_bucket"], "watching")
-        self.assertTrue(lot_j["search_suspended"])
-        self.assertIn("search_suspended", lot_j["signals"])
-        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
-
-    def test_board_cli_generates_json_readonly_by_default_and_never_touches_board_md(self) -> None:
+    def test_sync_vehicles_cli_updates_stale_backlinks_and_board_commands_removed(self) -> None:
         import contextlib
         import io
 
-        # Simulate stale vehicle ## Лоты table to verify `board` is strictly read-only without --sync-vehicles
+        # Verify `board` and `export-json` subcommands were removed cleanly from tools/registry.py (moved to tools/board.py)
+        self.assertFalse(hasattr(reg, "build_board_json"))
+        for removed_cmd in ("board", "export-json"):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(SystemExit) as cm:
+                    reg.main(["--repo-root", str(self.tmp), removed_cmd])
+            self.assertEqual(cm.exception.code, 2)
+
+        # Simulate stale vehicle ## Лоты table and verify `sync-vehicles --out` updates it cleanly
         vpath = self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1EAAFY0P2166632.md"
         stale_v = vpath.read_text(encoding="utf-8").replace("`upcoming`", "`stale_marker`", 1)
         vpath.write_text(stale_v, encoding="utf-8", newline="\n")
 
-        out_json = self.tmp / "docs" / "data.json"
+        out_rep = self.tmp / "sync_report.json"
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = reg.main([
-                "--repo-root", str(self.tmp), "board",
-                "--out", str(out_json), "--commit-sha", "cafebabe",
-            ])
+            rc = reg.main(["--repo-root", str(self.tmp), "sync-vehicles", "--out", str(out_rep)])
         self.assertEqual(rc, 0)
-        status_out = json.loads(buf.getvalue())
-        self.assertEqual(status_out["status"], "ok")
-        self.assertEqual(status_out["out"], "docs/data.json")
-        self.assertEqual(status_out["summary"]["lots_count"], 1)
-        self.assertTrue(status_out["generated_at"])
-
-        data = json.loads(out_json.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema_version"], 1)
-        self.assertEqual(data["commit_sha"], "cafebabe")
-        for req_k in ("summary", "searches", "vehicles", "lots"):
-            self.assertIn(req_k, data)
-        # BOARD.md sentinel and registry/vehicles/ card MUST be untouched!
-        self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
-        self.assertEqual(vpath.read_text(encoding="utf-8"), stale_v)
-
-        # Opt-in --sync-vehicles updates stale vehicle back-link table while still leaving BOARD.md untouched
-        rc_sync = reg.main(["--repo-root", str(self.tmp), "board", "--out", str(out_json), "--sync-vehicles"])
-        self.assertEqual(rc_sync, 0)
+        rep = json.loads(out_rep.read_text(encoding="utf-8"))
+        self.assertEqual(rep["status"], "ok")
+        self.assertEqual(rep["updated_count"], 1)
+        self.assertEqual(rep["modified_files"], ["registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md"])
+        self.assertEqual(rep["commit_subject"], "Sync vehicle backlinks: 1 vehicle(s)")
         self.assertNotIn("stale_marker", vpath.read_text(encoding="utf-8"))
         self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
 
@@ -309,26 +274,8 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         reg.save_lot_card(self.tmp, self.l1, self.v_q5, sibling_lots=[self.l1])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)
 
-    def test_export_json_and_apply_batch_atomic_validation(self) -> None:
-        # 1) export-json emits full SSOT contract with rules, summary, searches, vehicles, lots
-        out_json = self.tmp / "data.json"
-        self.assertEqual(
-            reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(out_json), "--commit-sha", "abc1234"]),
-            0,
-        )
-        data = json.loads(out_json.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema_version"], 1)
-        self.assertEqual(data["commit_sha"], "abc1234")
-        self.assertEqual(data["workflow"]["apply_decision"], "apply_decision.yml")
-        self.assertEqual(data["summary"]["lots_count"], 1)
-        self.assertEqual(data["summary"]["new_active_count"], 1)
-        self.assertIn("WA1EAAFY0P2166632", data["vehicles"])
-        self.assertEqual(data["lots"][0]["lot_id"], "0-46141803")
-        self.assertEqual(data["lots"][0]["board_bucket"], "new")
-        self.assertIn("watching", data["rules"]["allowed_decision_transitions"]["bidding"])
-        self.assertNotIn("new", data["rules"]["allowed_decision_transitions"]["bidding"])
-
-        # 2) Atomic rollback: batch with valid item #1 + invalid item #2 mutates NOTHING on disk
+    def test_apply_batch_atomic_validation_and_counteroffer_invariants(self) -> None:
+        # 1) Atomic rollback: batch with valid item #1 + invalid item #2 mutates NOTHING on disk
         bad_batch = [
             {"lot_id": "0-46141803", "decision": "watching", "reason": "Looks good"},
             {"lot_id": "0-46141803", "decision": "watching", "auction_state": "counteroffer", "counteroffer_usd": 15000},
@@ -338,7 +285,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "apply-batch", "--file", str(bad_file)]), reg.EXIT_ERROR)
         self.assertEqual(reg.load_all_lots(self.tmp)["0-46141803"]["decision"], "new")
 
-        # 3) Valid batch via env var: new -> bidding + counteroffer + v_limit
+        # 2) Valid batch via env var: new -> bidding + counteroffer + v_limit
         import os
 
         good_batch = [
@@ -369,7 +316,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual((self.tmp / "BOARD.md").read_text(encoding="utf-8"), self.board_sentinel)
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-        # 4) Exit bidding+counteroffer -> watching+not_sold with v_limit reset (0 -> null) & auto-cleared counteroffer
+        # 3) Exit bidding+counteroffer -> watching+not_sold with v_limit reset (0 -> null) & auto-cleared counteroffer
         exit_batch = self.tmp / "exit_batch.json"
         exit_batch.write_text(json.dumps({
             "lot_id": "0-46141803",
@@ -387,14 +334,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertIsNone(lot_exit["decision_reason"])
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-        # 5) Re-export JSON reflects updated bucket & counts
-        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(out_json)]), 0)
-        data2 = json.loads(out_json.read_text(encoding="utf-8"))
-        self.assertEqual(data2["summary"]["watching_count"], 1)
-        self.assertEqual(data2["summary"]["new_active_count"], 0)
-        self.assertEqual(data2["lots"][0]["board_bucket"], "watching")
-
-        # 6) counteroffer_usd strictly rejected unless decision=bidding AND auction_state=counteroffer
+        # 4) counteroffer_usd strictly rejected unless decision=bidding AND auction_state=counteroffer
         #    (in decide, apply-batch, and audit!)
         self.assertEqual(
             reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--counteroffer", "15000"]),
@@ -506,12 +446,8 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(len(wbd["staleness"]), 2)
         self.assertTrue(any("VALUE" in w for w in wbd["staleness"]))
         self.assertTrue(any("REPAIR" in w for w in wbd["staleness"]))
-
-        # Reflected in data.json open_questions & warnings_by_domain.staleness
-        bundle = reg.build_board_json(self.tmp)
-        jl = bundle["lots"][0]
-        self.assertEqual(len(jl["warnings_by_domain"]["staleness"]), 2)
-        self.assertTrue(any("VALUE" in q for q in jl["open_questions"]))
+        flat_oqs = reg.flatten_open_questions(wbd, include_history_and_repair=False)
+        self.assertTrue(any("VALUE" in q for q in flat_oqs))
 
         # Reflected in scoring.py plan missing_inputs
         plan_out = self.tmp / "sc_plan.json"
@@ -635,21 +571,6 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertNotIn("body", v["provenance"])
         self.assertNotIn("drive", v["provenance"])
         reg.save_vehicle_card(self.tmp, v, [])
-        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
-
-    def test_delisted_board_bucket_and_summary_counter(self) -> None:
-        self.assertEqual(
-            reg.main(["--repo-root", str(self.tmp), "decide", "--lot", "0-46141803", "--auction-state", "delisted"]),
-            0,
-        )
-        bundle = reg.build_board_json(self.tmp)
-        self.assertIn("delisted", bundle["rules"]["public_auction_states"])
-        self.assertIn("delisted", bundle["rules"]["final_auction_states"])
-        self.assertNotIn("disappeared", bundle["rules"]["public_auction_states"])
-        self.assertEqual(bundle["summary"]["delisted_count"], 1)
-        self.assertEqual(bundle["summary"]["new_active_count"], 0)
-        self.assertNotIn("new_disappeared_count", bundle["summary"])
-        self.assertEqual(bundle["lots"][0]["board_bucket"], "delisted")
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
     def test_pure_python_git_head_sha_reads_loose_packed_detached_and_none(self) -> None:

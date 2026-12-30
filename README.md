@@ -6,7 +6,7 @@
 
 | Файл | Назначение |
 |---|---|
-| [BOARD.md](BOARD.md) | Регламент read-only JSON-проекции сводной доски (`tools/registry.py board` / `export-json` → `docs/data.json`, не коммитится в `main`) |
+| [BOARD.md](BOARD.md) | Регламент read-only JSON-проекции сводной доски (зона `board`; `docs/data.json`, не коммитится в `main`) |
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
 | [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): зоны владения (`--zone`), ветки `main`/`core/*`/`board/*`, синхронизация без `--autostash`, точечный `git add` и безопасный `push` |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
@@ -22,6 +22,7 @@
 | [docs/CONTRACT.md](docs/CONTRACT.md) | Технический контракт GitHub Pages (`data.json` и `apply_decision.yml`) для интерактивной доски в `docs/` |
 | [BACKLOG.md](BACKLOG.md) | Отложенные улучшения, известные ограничения и триггеры к их решению |
 | [decisions/](decisions/) | Архитектурные решения (ADR), начиная с [001-ownership-and-pr-workflow.md](decisions/001-ownership-and-pr-workflow.md) |
+| [handoffs/](handoffs/) | Межзонные запросы (`to-core/`, `to-board/`) между агентами `core` и `board` |
 
 ## Структура репозитория
 
@@ -31,6 +32,7 @@
 - `registry/lots/<line>/<lot_id>.md` — SSOT-карточки лотов (`auction_state`, `decision`, торги, `D`/`R`/`V`).
 - `snapshots/<search_id>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
 - `state/` — системный кэш отсеянных лотов (`excluded_lots.json`), VDS-кэш NHTSA vPIC (`vpic_cache.json`) и метрики источников (`source_metrics.json`).
-- `tools/` — zero-dependency CLI (`domain_rules.py`, `git_sync.py`, `registry.py`, `monitor.py`, `thumbs.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
+- `tools/` — zero-dependency CLI (`domain_rules.py`, `git_sync.py`, `registry.py`, `board.py`, `monitor.py`, `thumbs.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
 - `decisions/` — архитектурные решения (ADR, 3-значная нумерация `001-...md`).
+- `handoffs/` — карточки межзонных запросов (`to-core/`, `to-board/`).
 - `docs/` и `.github/` — статический веб-интерфейс доски (GitHub Pages), карта владения (`ownership.json`) и workflow CI (`ci.yml`), деплоя (`pages.yml`) и записи решений владельца (`apply_decision.yml`).

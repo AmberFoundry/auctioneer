@@ -268,12 +268,6 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), 0)
         self.assertEqual(thumbs.main(["--repo-root", str(self.tmp), "audit"]), 0)
 
-        # Exported JSON carries media.thumb_url + media.thumb_fallback_url
-        bundle = reg.build_board_json(self.tmp, commit_sha="deadbeef")
-        by_id = {x["lot_id"]: x for x in bundle["lots"]}
-        self.assertEqual(by_id["1-99999999"]["media"]["thumb_url"], "thumbs/1-99999999.webp")
-        self.assertTrue(by_id["0-46506882"]["media"]["thumb_url"].startswith("https://vis.iaai.com/"))
-
         # Deleting the local WebP file causes registry audit to fail!
         (self.tmp / "docs" / "thumbs" / "1-99999999.webp").unlink()
         self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_AUDIT_FAIL)

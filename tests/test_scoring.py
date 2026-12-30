@@ -398,10 +398,6 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertEqual(after_v["value"]["target_all_in_usd"], 19500)
             self.assertIsNotNone(after_v["value"]["b_max"]["expected"]["target_all_in"])
             self.assertFalse((root / "BOARD.md").exists())
-            bundle = reg.build_board_json(root)
-            jl = bundle["lots"][0]
-            self.assertEqual(jl["repair"]["r_display"], 10.0)
-            self.assertEqual(jl["value"]["target_all_in_usd"], 19500)
             self.assertEqual(reg.main(["--repo-root", str(root), "audit"]), 0)
 
     def test_t3_value_human_authority_boundary_and_ssot_passport_precedence(self) -> None:

@@ -182,17 +182,21 @@ class TestPassportTriage(unittest.TestCase):
         w_754 = reg.collect_lot_warnings(lots["1-75455756"], vehicles["3VV4B7AX2MM155900"])
         self.assertTrue(any("тройной акциз" in q for q in w_754["passport"]))
 
-        # Export JSON confirms 0-46302653 is automatically hidden_out_of_criteria, and 1-75455756 carries excise_over_6y!
-        export_path = self.tmp / "data.json"
-        self.assertEqual(reg.main(["--repo-root", str(self.tmp), "export-json", "--out", str(export_path)]), 0)
-        bundle = json.loads(export_path.read_text(encoding="utf-8"))
-        by_lot = {x["lot_id"]: x for x in bundle["lots"]}
-        self.assertEqual(by_lot["0-46302653"]["board_bucket"], "hidden_out_of_criteria")
-        self.assertIsNone(by_lot["0-46302653"]["desire"])
-        self.assertEqual(by_lot["1-79503096"]["board_bucket"], "new")
-        self.assertEqual(by_lot["1-75455756"]["board_bucket"], "bidding")
-        self.assertIn("excise_over_6y", by_lot["1-75455756"]["signals"])
-        self.assertTrue(any("тройной акциз" in q for q in by_lot["1-75455756"]["open_questions"]))
+        # Core criteria evaluation confirms 0-46302653 fails search criteria while 1-79503096 passes,
+        # and 1-75455756 exposes the 2020 triple-excise warning in flattened open questions.
+        searches = reg.load_searches(self.tmp)
+        common_rules = reg.load_yaml_file(self.tmp / "rules" / "common.yaml")
+        ok_046, reasons_046 = reg.evaluate_lot_against_search(
+            vehicles["3VV2B7AX9MM033560"], lots["0-46302653"], searches["vw-tiguan-2021-2021"], common_rules,
+        )
+        self.assertFalse(ok_046)
+        self.assertTrue(any("SE" in r for r in reasons_046))
+        ok_795, reasons_795 = reg.evaluate_lot_against_search(
+            vehicles["3VV2B7AX1MM110678"], lots["1-79503096"], searches["vw-tiguan-2021-2021"], common_rules,
+        )
+        self.assertTrue(ok_795, reasons_795)
+        flat_754 = reg.flatten_open_questions(w_754, include_history_and_repair=False)
+        self.assertTrue(any("тройной акциз" in q for q in flat_754))
 
         # Re-running triage plan returns 0 targets!
         plan2 = triage.build_triage_plan(self.tmp, search_filter="vw-tiguan-2021-2021")
@@ -308,21 +312,24 @@ class TestPassportTriage(unittest.TestCase):
         self.assertEqual(v["provenance"]["trim"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
         self.assertEqual(v["provenance"]["manufacture_year"]["evidence"], "Photo 9: 255/40 R20, label 10/20")
 
-        # +~$2 300 excise warning & excise_over_6y signal MUST survive MONITOR in card MD and data.json (without creating BOARD.md)!
+        # +~$2 300 excise warning MUST survive MONITOR in card MD and core warnings (without creating BOARD.md)!
         lot_md_1 = (self.tmp / "registry" / "lots" / "vw-tiguan-2021-2021" / "1-79503096.md").read_text(encoding="utf-8")
         self.assertIn("+~$2 300", lot_md_1)
         self.assertNotIn("trim: unknown", lot_md_1)
         self.assertFalse((self.tmp / "BOARD.md").exists())
-        bundle = reg.build_board_json(self.tmp)
-        by_lot = {x["lot_id"]: x for x in bundle["lots"]}
-        self.assertIn("excise_over_6y", by_lot["1-79503096"]["signals"])
-        self.assertTrue(any("+~$2 300" in w for w in by_lot["1-79503096"]["warnings_by_domain"]["passport"]))
-        self.assertTrue(any("+~$2 300" in q for q in by_lot["1-79503096"]["open_questions"]))
+        all_lots = reg.load_all_lots(self.tmp)
+        all_vehs = reg.load_all_vehicles(self.tmp)
+        sc_cfg = reg.load_scoring_config(self.tmp)
+        w_795 = reg.collect_lot_warnings(all_lots["1-79503096"], all_vehs["3VV2B7AX1MM110678"], sc_cfg)
+        self.assertTrue(any("+~$2 300" in w for w in w_795["passport"]))
+        self.assertTrue(any("+~$2 300" in q for q in reg.flatten_open_questions(w_795, include_history_and_repair=False)))
         # T4: desire omitted from YAML, exact for SE R-Line Black, None for confirmed SE, zero diff on repeat publish!
-        for lobj in reg.load_all_lots(self.tmp).values():
+        for lobj in all_lots.values():
             self.assertNotIn("desire", lobj)
-        self.assertIsNone(by_lot["0-46302653"]["desire"])
-        self.assertFalse(by_lot["1-79503096"]["desire"]["provisional"])
+        self.assertIsNone(reg.compute_lot_desire(all_vehs["3VV2B7AX9MM033560"], all_lots["0-46302653"], sc_cfg))
+        d_795 = reg.compute_lot_desire(all_vehs["3VV2B7AX1MM110678"], all_lots["1-79503096"], sc_cfg)
+        self.assertIsNotNone(d_795)
+        self.assertFalse(d_795["provisional"])
 
         # Repeat publish with identical observation -> zero diff on card Markdown!
         self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(rep_p)]), 0)

@@ -370,9 +370,6 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             vehs_after_1 = reg.load_all_vehicles(td)
             self.assertNotIn("iaai_item_id", lots_after_1["0-41966163"])
             self.assertEqual(lots_after_1["0-41966163"]["history"]["iaai_item_id"], "42457596")
-            # Projected to root in data.json for frontend compatibility
-            json_lots = {x["lot_id"]: x for x in reg.build_board_json(td)["lots"]}
-            self.assertEqual(json_lots["0-41966163"]["iaai_item_id"], "42457596")
             self.assertEqual(len(lots_after_1["0-41966163"]["history"]["rounds"]), 1)
             # External archival round for 0-11111111 routed to Vehicle card (NOT cluttering registry/lots/)!
             self.assertEqual(len(vehs_after_1["WA1DECF31M1127887"]["external_history_rounds"]), 1)
