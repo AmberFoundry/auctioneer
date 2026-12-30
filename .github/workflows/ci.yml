@@ -1,0 +1,40 @@
+name: CI — Tests & Audits
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run CLI audits
+        run: |
+          set -euo pipefail
+          python3 tools/registry.py audit
+          python3 tools/monitor.py audit --offline
+          python3 tools/thumbs.py audit
+          python3 tools/history.py audit
+          python3 tools/scoring.py audit --offline

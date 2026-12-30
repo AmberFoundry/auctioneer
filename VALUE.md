@@ -171,5 +171,5 @@ python3 tools/scoring.py value --obs /tmp/raw_value.json --lots 0-46141803 --wri
 # (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/value_report.json --out /tmp/value_pub.json [--dry-run])
 
 # 3. Опубликовать изменённые карточки в main через компонент GIT (см. GIT.md)
-python3 tools/git_sync.py publish --from-report /tmp/value_report.json
+python3 tools/git_sync.py publish --zone core --from-report /tmp/value_report.json
 ```

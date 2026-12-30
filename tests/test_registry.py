@@ -701,6 +701,8 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
                 ["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True
             ).stdout.strip()
 
+        (self.tmp / ".github").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".github" / "ownership.json", self.tmp / ".github" / "ownership.json")
         _git(origin, "init", "--bare", "-b", "main")
         _git(self.tmp, "init", "-b", "main")
         _git(self.tmp, "config", "user.name", "Registry Bot")
@@ -723,7 +725,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md", dec_data["modified_files"])
         self.assertTrue(dec_data["commit_subject"].startswith("Decision update: 1 lot(s)"))
         self.assertEqual(dec_data["commit_body"], "")
-        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(dec_rep)]), 0)
+        self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(dec_rep)]), 0)
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
 
         # 2) apply-batch --out -> git_sync publish --from-report
@@ -738,7 +740,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(batch_data["updated_count"], 1)
         self.assertEqual(len(batch_data["updated"]), 1)
         self.assertIn("registry/lots/audi-q5-2021-2024/0-46141803.md", batch_data["modified_files"])
-        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(batch_rep)]), 0)
+        self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(batch_rep)]), 0)
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
 
         # 3) vehicle-set --out -> git_sync publish --from-report
@@ -755,7 +757,7 @@ class TestRegistryLifecycleAndBoard(unittest.TestCase):
         self.assertEqual(vs_data["commit_subject"], "Vehicle passport update: WA1EAAFY0P2166632")
         self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1EAAFY0P2166632.md", vs_data["modified_files"])
         self.assertIn("registry/lots/audi-q5-2021-2024/0-46141803.md", vs_data["modified_files"])
-        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(vs_rep)]), 0)
+        self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(vs_rep)]), 0)
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
         self.assertEqual(len(_git(self.tmp, "log", "--oneline").splitlines()), 4)
 

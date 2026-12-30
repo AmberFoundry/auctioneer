@@ -1458,7 +1458,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_res.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="HTTP timeout in seconds")
     sp_res.add_argument("--fallback-dir", default=None, help="Directory with fallback <lot_id>.(jpg|png|webp) files")
     sp_res.add_argument("--write", action="store_true", help="Persist resolved thumb_url into registry/lots/")
-    sp_res.add_argument("--out", default=None, help="Optional JSON report output path")
+    sp_res.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_res.set_defaults(func=cmd_resolve)
 
     sp_imp = sub.add_parser("import-webp", help="Convert local fallback image(s) to docs/thumbs/<lot_id>.webp")
@@ -1469,7 +1469,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_imp.add_argument("--max-width", type=int, default=DEFAULT_WEBP_MAX_WIDTH)
     sp_imp.add_argument("--quality", type=int, default=DEFAULT_WEBP_QUALITY)
     sp_imp.add_argument("--write", action="store_true", help="Write WebP files to docs/thumbs/ and update registry/lots/")
-    sp_imp.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    sp_imp.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_imp.set_defaults(func=cmd_import_webp)
 
     sp_aud = sub.add_parser("audit", help="Validate thumbnail references across registry/lots/ and docs/thumbs/")

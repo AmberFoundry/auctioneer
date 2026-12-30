@@ -688,6 +688,8 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             def _git(cwd: Path, *args: str) -> str:
                 return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True).stdout.strip()
 
+            (root / ".github").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / ".github" / "ownership.json", root / ".github" / "ownership.json")
             _git(origin, "init", "--bare", "-b", "main")
             _git(root, "init", "-b", "main")
             _git(root, "config", "user.name", "Scoring Bot")
@@ -726,7 +728,7 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertIn("registry/lots/audi-q5-2021-2024/1-78334576.md", pub_data["modified_files"])
             self.assertIn("registry/vehicles/audi-q5-2021-2024/WA1BAAFY1M2137977.md", pub_data["modified_files"])
             self.assertTrue(pub_data["commit_subject"].startswith("Scoring (REPAIR) "))
-            self.assertEqual(git_sync.main(["publish", "--repo-root", str(root), "--from-report", str(pub_r)]), 0)
+            self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(root), "--from-report", str(pub_r)]), 0)
             self.assertEqual(_git(root, "status", "--porcelain"), "")
 
             # 2) scoring.py value --write --out -> git_sync publish --from-report directly
@@ -743,7 +745,7 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             v_data = json.loads(rep_v.read_text(encoding="utf-8"))
             self.assertIn("registry/lots/audi-q5-2021-2024/1-78334576.md", v_data["modified_files"])
             self.assertTrue(v_data["commit_subject"].startswith("Scoring (VALUE) "))
-            self.assertEqual(git_sync.main(["publish", "--repo-root", str(root), "--from-report", str(rep_v)]), 0)
+            self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(root), "--from-report", str(rep_v)]), 0)
             self.assertEqual(_git(root, "status", "--porcelain"), "")
             self.assertEqual(len(_git(root, "log", "--oneline").splitlines()), 3)
 

@@ -833,6 +833,9 @@ class TestEndToEndPipeline(unittest.TestCase):
             newline="\n",
         )
 
+        (self.tmp / ".github").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".github" / "ownership.json", self.tmp / ".github" / "ownership.json")
+
         git(self.tmp, "init", "-b", "main")
         git(self.tmp, "config", "user.name", "Test Bot")
         git(self.tmp, "config", "user.email", "test@example.com")
@@ -930,7 +933,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             0,
         )
         self.assertEqual(
-            git_sync.main(["publish", "--repo-root", str(other), "--from-report", str(owner_dec_p)]),
+            git_sync.main(["publish", "--zone", "core", "--repo-root", str(other), "--from-report", str(owner_dec_p)]),
             git_sync.EXIT_OK,
         )
 
@@ -966,10 +969,10 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertNotIn("registry/lots/audi-q5-2021-2024/1-70783406.md", pub_data["modified_files"])
         self.assertNotIn("committed", pub_data)
 
-        # Step 5.3: `git_sync.py publish --from-report pub.json` commits & pushes ONLY `modified_files`!
+        # Step 5.3: `git_sync.py publish --zone core --from-report pub.json` commits & pushes ONLY `modified_files`!
         buf_gp = io.StringIO()
         with contextlib.redirect_stdout(buf_gp):
-            rc_gp = git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(pub_p)])
+            rc_gp = git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(pub_p)])
         self.assertEqual(rc_gp, git_sync.EXIT_OK, buf_gp.getvalue())
         gp_out = json.loads(buf_gp.getvalue())
         self.assertTrue(gp_out["committed"])

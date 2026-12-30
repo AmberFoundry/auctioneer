@@ -14,7 +14,7 @@ Subcommands:
   plan          List active lots requiring visual/sticker trim or manufacture_year verification.
   fetch-photos  Download high-res SSR photo galleries (VinScan.ge / Bid Rider) without a browser.
   apply         Validate and apply JSON/TSV triage observations to registry/vehicles/ locally
-                (use `tools/git_sync.py publish --from-report` to commit/push to main).
+                (use `tools/git_sync.py publish --zone core --from-report` to commit/push to main).
 """
 
 from __future__ import annotations
@@ -739,7 +739,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_apply.add_argument("--write", action="store_true", help="Persist updates to registry/")
     sp_apply.add_argument("--dry-run", action="store_true", help="Validate and preview outcomes without writing files")
     sp_apply.add_argument("--force", action="store_true", help="Allow overwriting an equal-rank triage fact with new evidence")
-    sp_apply.add_argument("--out", default=None, help="Optional output path for triage report JSON (consumable by git_sync.py publish --from-report)")
+    sp_apply.add_argument("--out", default=None, help="Optional output path for triage report JSON (consumable by git_sync.py publish --zone core --from-report)")
     sp_apply.set_defaults(func=cmd_apply)
 
     return p

@@ -10,7 +10,7 @@ Subcommands:
   value    Independently compute Georgia VALUE (V) and optionally write directly to registry/.
   build    Unified compute command supporting --axis desire|repair|value|all (never overwrites other axes).
   calc-v   Standalone Georgia landed-cost, customs, equity, and b_max calculator.
-  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ locally (use git_sync.py to commit/push).
+  publish  Write computed axis block(s) to registry/lots/ + permanent passport facts to registry/vehicles/ locally (use git_sync.py publish --zone core to commit/push).
   audit    Validate rules/scoring.yaml math invariants and active-search profile alignment.
 
 Exit codes:
@@ -1839,10 +1839,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cv.add_argument("--v-limit", type=float, default=None, help="Deprecated alias for --target-all-in")
     sp_cv.set_defaults(func=cmd_calc_v)
 
-    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ locally (use git_sync.py to commit/push)")
+    sp_pub = sub.add_parser("publish", help="Write axis report to registry/ locally (use git_sync.py publish --zone core to commit/push)")
     sp_pub.add_argument("--report", required=True)
     sp_pub.add_argument("--dry-run", action="store_true")
-    sp_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    sp_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_pub.set_defaults(func=cmd_publish)
 
     sp_aud = sub.add_parser("audit", help="Validate rules/scoring.yaml and active-search alignment")

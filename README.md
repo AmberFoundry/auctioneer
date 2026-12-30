@@ -8,7 +8,7 @@
 |---|---|
 | [BOARD.md](BOARD.md) | Регламент read-only JSON-проекции сводной доски (`tools/registry.py board` / `export-json` → `docs/data.json`, не коммитится в `main`) |
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
-| [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): синхронизация `main` без `--autostash`, точечный `git add` и безопасный `push` с ретраями |
+| [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): зоны владения (`--zone`), ветки `main`/`core/*`/`board/*`, синхронизация без `--autostash`, точечный `git add` и безопасный `push` |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
 | [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
 | [MONITOR.md](MONITOR.md) | Регламент фазы Discovery (`tools/monitor.py`): плановый сбор выдачи `bid.cars`, фильтрация, снапшоты и обновление слоя `listing` |
@@ -21,6 +21,7 @@
 | [CHANGELOG.md](CHANGELOG.md) | Журнал системных изменений |
 | [docs/CONTRACT.md](docs/CONTRACT.md) | Технический контракт GitHub Pages (`data.json` и `apply_decision.yml`) для интерактивной доски в `docs/` |
 | [BACKLOG.md](BACKLOG.md) | Отложенные улучшения, известные ограничения и триггеры к их решению |
+| [decisions/](decisions/) | Архитектурные решения (ADR), начиная с [001-ownership-and-pr-workflow.md](decisions/001-ownership-and-pr-workflow.md) |
 
 ## Структура репозитория
 
@@ -31,4 +32,5 @@
 - `snapshots/<search_id>/<timestamp>.csv` — иммутабельные исторические срезы выдачи.
 - `state/` — системный кэш отсеянных лотов (`excluded_lots.json`), VDS-кэш NHTSA vPIC (`vpic_cache.json`) и метрики источников (`source_metrics.json`).
 - `tools/` — zero-dependency CLI (`domain_rules.py`, `git_sync.py`, `registry.py`, `monitor.py`, `thumbs.py`, `triage.py`, `vin_validator.py`, `history.py`, `scoring.py`, `mini_yaml.py`).
-- `docs/` и `.github/workflows/` — статический веб-интерфейс доски (GitHub Pages) и workflow деплоя (`pages.yml`) / записи решений владельца (`apply_decision.yml`).
+- `decisions/` — архитектурные решения (ADR, 3-значная нумерация `001-...md`).
+- `docs/` и `.github/` — статический веб-интерфейс доски (GitHub Pages), карта владения (`ownership.json`) и workflow CI (`ci.yml`), деплоя (`pages.yml`) и записи решений владельца (`apply_decision.yml`).

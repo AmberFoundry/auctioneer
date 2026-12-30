@@ -427,6 +427,8 @@ class TestPassportTriage(unittest.TestCase):
         def _git(cwd: Path, *args: str) -> str:
             return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True).stdout.strip()
 
+        (self.tmp / ".github").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".github" / "ownership.json", self.tmp / ".github" / "ownership.json")
         _git(origin, "init", "--bare", "-b", "main")
         _git(self.tmp, "init", "-b", "main")
         _git(self.tmp, "config", "user.name", "Triage Bot")
@@ -446,7 +448,7 @@ class TestPassportTriage(unittest.TestCase):
         self.assertIn("registry/vehicles/vw-tiguan-2021-2021/3VV2B7AX1MM110678.md", rep_data["modified_files"])
         self.assertIn("registry/lots/vw-tiguan-2021-2021/1-79503096.md", rep_data["modified_files"])
         self.assertTrue(rep_data["commit_subject"].startswith("Passport triage: 1 vehicles"))
-        self.assertEqual(git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(pub_rep)]), 0)
+        self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(pub_rep)]), 0)
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
         committed = sorted(_git(self.tmp, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines())
         self.assertEqual(committed, sorted(rep_data["modified_files"]))

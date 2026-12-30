@@ -347,6 +347,8 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(origin, ignore_errors=True))
         self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
 
+        (self.tmp / ".github").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".github" / "ownership.json", self.tmp / ".github" / "ownership.json")
         _git(origin, "init", "--bare", "-b", "main")
         _git(self.tmp, "init", "-b", "main")
         _git(self.tmp, "config", "user.name", "Test Bot")
@@ -374,7 +376,7 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
 
         buf1 = io.StringIO()
         with contextlib.redirect_stdout(buf1):
-            rc_gp1 = git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(res_out)])
+            rc_gp1 = git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(res_out)])
         self.assertEqual(rc_gp1, git_sync.EXIT_OK, buf1.getvalue())
         gp1 = json.loads(buf1.getvalue())
         self.assertTrue(gp1["committed"])
@@ -394,7 +396,7 @@ class TestRegistryBackfillAndLocalWebpFallback(unittest.TestCase):
 
         buf2 = io.StringIO()
         with contextlib.redirect_stdout(buf2):
-            rc_gp2 = git_sync.main(["publish", "--repo-root", str(self.tmp), "--from-report", str(imp_out)])
+            rc_gp2 = git_sync.main(["publish", "--zone", "core", "--repo-root", str(self.tmp), "--from-report", str(imp_out)])
         self.assertEqual(rc_gp2, git_sync.EXIT_OK, buf2.getvalue())
         gp2 = json.loads(buf2.getvalue())
         self.assertTrue(gp2["committed"])

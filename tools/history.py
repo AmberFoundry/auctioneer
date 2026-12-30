@@ -5,7 +5,7 @@ Subcommands:
   plan          Discover all non-rejected, non-final lots from registry/lots/ + registry/vehicles/, emit prioritized query plan.
   fetch-http    Fetch zero-browser HTTP SSR sources (e.g., Bid Rider) directly into raw JSON.
   build         Normalize raw JSON/TSV observations, apply guards & weights, dedup rounds, diff baseline.
-  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json locally (use git_sync.py to commit/push).
+  publish       Update registry/lots/ + registry/vehicles/ + state/source_metrics.json locally (use git_sync.py publish --zone core to commit/push).
   rank-sources  Print source leaderboard by field weights, empirical metrics, and env reachability.
   audit         Validate rules/history_sources.yaml and state/source_metrics.json integrity.
 
@@ -2660,7 +2660,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub = sub.add_parser("publish", help="Update registry/lots + registry/vehicles + state/source_metrics.json locally")
     p_pub.add_argument("--report", required=True)
     p_pub.add_argument("--dry-run", action="store_true")
-    p_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    p_pub.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     p_pub.set_defaults(func=cmd_publish)
 
     p_rank = sub.add_parser("rank-sources", help="Show ranked table of all sources")

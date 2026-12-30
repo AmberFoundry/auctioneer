@@ -134,5 +134,5 @@ python3 tools/scoring.py repair --obs /tmp/raw_repair.json --lots 0-46141803 --w
 # (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/repair_report.json --out /tmp/repair_pub.json [--dry-run])
 
 # 3. Опубликовать изменённые карточки в main через компонент GIT (см. GIT.md)
-python3 tools/git_sync.py publish --from-report /tmp/repair_report.json
+python3 tools/git_sync.py publish --zone core --from-report /tmp/repair_report.json
 ```

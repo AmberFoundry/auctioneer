@@ -5,9 +5,9 @@
 ## Границы журнала
 
 **Что добавлять:**
-- изменения методик и регламентов (`AGENTS.md`, `GIT.md`, `BOARD.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `THUMBS.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`);
+- изменения методик и регламентов (`AGENTS.md`, `GIT.md`, `BOARD.md`, `SEARCH.md`, `LOTS.md`, `MONITOR.md`, `THUMBS.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`) и архитектурных решений (`decisions/`);
 - добавление/изменение поисков и правил отбора (`searches/`, `rules/`);
-- изменения инструментов автоматизации, экстракторов, шаблонов, JSON-схем и тестов (`tools/`, `templates/`, `schemas/`, `tests/`).
+- изменения инструментов автоматизации, экстракторов, шаблонов, JSON-схем, CI/ownership-конфигурации и тестов (`tools/`, `templates/`, `schemas/`, `.github/`, `tests/`).
 
 **Чего НЕ добавлять никогда:**
 - плановые снапшоты выдачи (`snapshots/`);
@@ -18,6 +18,15 @@
 Запись добавляется в `CHANGELOG.md` прямо в `main` (см. [AGENTS.md](AGENTS.md)).
 
 ---
+
+## 2026-12-30 (UTC)
+
+- **Этап 1 разделения владения (`core` vs `board`), ADR-001 (Вариант B), контроль зон в `GIT` и CI ([`decisions/001-ownership-and-pr-workflow.md`](decisions/001-ownership-and-pr-workflow.md), [`.github/ownership.json`](.github/ownership.json), [`tools/git_sync.py`](tools/git_sync.py), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`AGENTS.md`](AGENTS.md), [`GIT.md`](GIT.md), [`README.md`](README.md), операционные регламенты и автотесты):**
+  - **Архитектурное решение [`decisions/001-ownership-and-pr-workflow.md`](decisions/001-ownership-and-pr-workflow.md):** закреплён Single Owner (`core` — Gemini, `board` — Claude) и выбран **Вариант B** (данные, `handoffs/` и локальный код своей зоны без `contract: true` публикуются напрямую в `main`; файлы с `contract: true` и `--cross-zone` — через PR из веток `core/*` или `board/*` со squash-слиянием и немедленным возвратом рабочей копии на `main`), описаны критерии и 3-шаговая инструкция перехода к Варианту A.
+  - **Единая карта владения [`.github/ownership.json`](.github/ownership.json):** единый SSOT зон (`core`, `board`, `shared`), флагов `direct: true` (для Варианта A) и ортогонального `contract: true` (`docs/CONTRACT.md`, `schemas/lot.schema.json`, `schemas/vehicle.schema.json`, `.github/workflows/apply_decision.yml`, `.github/ownership.json`).
+  - **Доработка [`tools/git_sync.py`](tools/git_sync.py):** добавлен обязательный `--zone <core|board>` на `publish`, флаг `--cross-zone` (запрещён на `main`), поддержка веток `core/*` и `board/*` в `sync` (4-шаговый `merge --no-edit` с гарантированным `git merge --abort` и кодом `3`) и `publish` (прямой `git push -u` без rebase), read-only подкоманда `check-zone`, код выхода `4` (`zone_violation`: `foreign_zone` / `pr_required`, `source: requested | existing_commit`), чтение карты из `<remote>/main` (`map_source: remote | working_tree`), трёхточечный diff `git diff --no-renames --name-only -z <remote>/main...HEAD` везде и `--no-renames` в `_get_staged_files` / `_get_dirty_files` (перехват `git mv` чужих файлов), возврат `contract_files` и `requires_review`.
+  - **CI [`.github/workflows/ci.yml`](.github/workflows/ci.yml):** добавлен workflow (`push` в `main` и `pull_request` в `main`, `fetch-depth: 0`, Python 3.12), запускающий полный `unittest` и все 5 CLI-аудитов (`registry`, `monitor --offline`, `thumbs`, `history`, `scoring --offline`).
+  - **Документация, справка и тесты:** обновлены [`AGENTS.md`](AGENTS.md), [`GIT.md`](GIT.md), [`README.md`](README.md), все операционные регламенты (`LOTS.md`, `MONITOR.md`, `THUMBS.md`, `TRIAGE.md`, `HISTORY.md`, `DESIRE.md`, `REPAIR.md`, `VALUE.md`) и справка CLI (`tools/*.py`) на `git_sync.py publish --zone core`; актуализированы и расширены автотесты (`tests/test_git_sync.py`, `tests/test_monitor.py`, `tests/test_thumbs.py`, `tests/test_history.py`, `tests/test_registry.py`, `tests/test_scoring.py`, `tests/test_triage.py`).
 
 ## 2026-12-29 (UTC)
 

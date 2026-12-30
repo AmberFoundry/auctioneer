@@ -3191,7 +3191,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_pub = sub.add_parser("publish", help="Write local snapshot/caches/registry MONITOR updates and emit modified_files (no git).")
     sp_pub.add_argument("--report", required=True, help="Path to build_report.json from `build`")
     sp_pub.add_argument("--dry-run", action="store_true", help="Preview local publish actions without modifying any files")
-    sp_pub.add_argument("--out", help="Optional output path for publish_report.json (consumable by git_sync.py publish --from-report)")
+    sp_pub.add_argument("--out", help="Optional output path for publish_report.json (consumable by git_sync.py publish --zone core --from-report)")
     sp_pub.add_argument("--allow-suspended", action="store_true")
     sp_pub.set_defaults(func=cmd_publish)
 

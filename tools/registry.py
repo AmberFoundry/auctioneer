@@ -3222,14 +3222,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_d.add_argument("--v-limit", type=float, default=None)
     sp_d.add_argument("--counteroffer", type=float, default=None)
     sp_d.add_argument("--force", action="store_true", help="Override transition guard")
-    sp_d.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    sp_d.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_d.set_defaults(func=cmd_decide)
 
     sp_ab = sub.add_parser("apply-batch", help="Atomically validate and apply JSON batch of owner decisions")
     sp_ab.add_argument("--file", default=None, help="Path to JSON file containing decision object or list")
     sp_ab.add_argument("--env-var", default=None, help="Environment variable name holding JSON payload")
     sp_ab.add_argument("--stdin", action="store_true", help="Read JSON payload from stdin")
-    sp_ab.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    sp_ab.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_ab.set_defaults(func=cmd_apply_batch)
 
     sp_vs = sub.add_parser("vehicle-set", help="Owner override/update of static vehicle passport facts (source=owner)")
@@ -3245,7 +3245,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vs.add_argument("--sticker-source", default=None)
     sp_vs.add_argument("--lot-id", default=None, help="Optional lot_id reference for provenance")
     sp_vs.add_argument("--evidence", default=None, help="Optional factual note for provenance")
-    sp_vs.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --from-report)")
+    sp_vs.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")
     sp_vs.set_defaults(func=cmd_vehicle_set)
 
     sp_r = sub.add_parser("reconcile", help="Report lots outside current search criteria or under suspended search")

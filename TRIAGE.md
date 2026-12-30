@@ -97,7 +97,7 @@ lot_id	vin	confirmed_trim	manufacture_year	manufacture_date_raw	evidence
 python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --dry-run
 python3 tools/git_sync.py sync
 python3 tools/triage.py apply --obs /tmp/triage_obs.tsv --write [--force] --out /tmp/triage_report.json
-python3 tools/git_sync.py publish --from-report /tmp/triage_report.json
+python3 tools/git_sync.py publish --zone core --from-report /tmp/triage_report.json
 ```
 
 *(Поле `evidence` обязательно для подтверждения фактов триажа и сохраняется в `provenance.<field>.evidence` карточки VIN. Флаг `--force` разрешает перезапись факта того же ранга, но никогда не позволяет перебить более высокий источник `window_sticker` или `owner`.)*
@@ -106,4 +106,4 @@ python3 tools/git_sync.py publish --from-report /tmp/triage_report.json
 1. Атомарно валидирует все записи (неизвестная комплектация, противоречие `manufacture_year` ↔ `manufacture_date_raw`, пустое `evidence` или несоответствие `lot_id` ↔ `vin` прерывают запуск до записи файлов).
 2. Обновляет **только** паспорт `registry/vehicles/<line>/<VIN>.md` через `tools/registry.py:apply_vehicle_facts` (`trim`, `manufacture_year`, `manufacture_date_raw` и `provenance`). YAML карточек лотов не мутируется.
 3. Перерендеривает Markdown-тело всех связанных лотов этого VIN (`rerender_lots_for_vin`) — производный `D`, снятие `unknown_vin`, сигнал `excise_over_6y` и предупреждение о тройном акцизе обновляются автоматически, а нецелевые `new`-лоты деактивируются в `hidden_out_of_criteria`.
-4. Возвращает в JSON-отчёте точный список `modified_files`, `commit_subject` и `commit_body` для публикации в `main` через `tools/git_sync.py publish --from-report` (см. [GIT.md](GIT.md)).
+4. Возвращает в JSON-отчёте точный список `modified_files`, `commit_subject` и `commit_body` для публикации в `main` через `tools/git_sync.py publish --zone core --from-report` (см. [GIT.md](GIT.md)).

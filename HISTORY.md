@@ -475,7 +475,7 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
   - пересобирается автогенерируемая таблица `## Лоты`.
 - **Метрики и синхронизация в `main` ([GIT.md](GIT.md)):**
   - `tools/history.py publish` работает строго локально (без встроенного `git`): обновляет `registry/lots/`, `registry/vehicles/` и `state/source_metrics.json`, и возвращает `modified_files`, `commit_subject`, `commit_body` (с сохранением в `--out <path>`);
-  - синхронизация перед локальной записью (`python3 tools/git_sync.py sync`) и точечная публикация в `main` (`python3 tools/git_sync.py publish --from-report <path>`) выполняются через компонент `GIT` ([GIT.md](GIT.md)); сводная доска является производной JSON-проекцией (`docs/data.json`, не коммитится, см. [BOARD.md](BOARD.md)).
+  - синхронизация перед локальной записью (`python3 tools/git_sync.py sync`) и точечная публикация в `main` (`python3 tools/git_sync.py publish --zone core --from-report <path>`) выполняются через компонент `GIT` ([GIT.md](GIT.md)); сводная доска является производной JSON-проекцией (`docs/data.json`, не коммитится, см. [BOARD.md](BOARD.md)).
 
 ## 10. Хранение машиночитаемых данных и минимальная структура записи
 
@@ -489,7 +489,7 @@ Estimated Value, ACV, ERC, Estimated Retail Value, оценка стоимост
   - `python3 tools/history.py build --raw /tmp/raw_http.json --raw /tmp/raw_browser.json --out /tmp/history_report.json` *(нормализация денег/TZ, предохранители, расчёт отметок и diff `было → стало`, рендер таблиц и сводки)*;
   - `python3 tools/git_sync.py sync` *(синхронизация `main` перед локальной записью, см. [GIT.md](GIT.md))*;
   - `python3 tools/history.py publish --report /tmp/history_report.json --out /tmp/history_publish.json` *(поддерживает `--dry-run`; локально обновляет `registry/lots/`, `registry/vehicles/`, `state/source_metrics.json` и возвращает `modified_files` / `commit_subject` / `commit_body`)*;
-  - `python3 tools/git_sync.py publish --from-report /tmp/history_publish.json` *(точечный коммит и пуш в `main` через компонент `GIT`, см. [GIT.md](GIT.md))*;
+  - `python3 tools/git_sync.py publish --zone core --from-report /tmp/history_publish.json` *(точечный коммит и пуш в `main` через компонент `GIT`, см. [GIT.md](GIT.md))*;
   - `python3 tools/history.py rank-sources --env local_browser` и `python3 tools/history.py audit --offline`.
 
 Минимальные поля одного наблюдения в карточке лота (`history`):

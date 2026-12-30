@@ -64,7 +64,7 @@
 
 Список активных поисков всегда берётся из CLI на Шаге 0 (не хардкодить список моделей). *(Поиски в статусе `suspended` и `retired` пропускаются автоматически; запуск `plan`/`build`/`publish` по ним блокируется без явного `--allow-suspended`. Поиски в `draft` можно собирать для разведки — их лоты не попадают в активные рабочие корзины JSON-доски до перевода в `active`.)*
 
-**Порядок обхода нескольких поисков:** Шаги **1–5** выполняются **последовательно для каждого активного поиска (`1 → 2 → 3 → 4 → 5`)**. Не копите `build` от нескольких поисков до `publish`: каждый поиск завершается своим `publish` и коммитом через `tools/git_sync.py publish` в `main`, прежде чем переходить к следующему. При коде `2` (`incomplete`) пропустить только текущий поиск (без `build`/`publish`) и перейти к следующему; при коде `3` (`blocked`) или `4` (`layout_error`) — остановить весь запуск немедленно.
+**Порядок обхода нескольких поисков:** Шаги **1–5** выполняются **последовательно для каждого активного поиска (`1 → 2 → 3 → 4 → 5`)**. Не копите `build` от нескольких поисков до `publish`: каждый поиск завершается своим `publish` и коммитом через `tools/git_sync.py publish --zone core` в `main`, прежде чем переходить к следующему. При коде `2` (`incomplete`) пропустить только текущий поиск (без `build`/`publish`) и перейти к следующему; при коде `3` (`blocked`) или `4` (`layout_error`) — остановить весь запуск немедленно.
 
 ### Шаг 0. Синхронизация и самопроверка
 
@@ -170,7 +170,7 @@ python3 tools/monitor.py build \
 ```bash
 python3 tools/git_sync.py sync
 python3 tools/monitor.py publish --report /tmp/build_<id>.json --out /tmp/publish_<id>.json
-python3 tools/git_sync.py publish --from-report /tmp/publish_<id>.json
+python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.json
 ```
 
 *(Для предварительного просмотра без записи на диск используйте `--dry-run` в `monitor.py publish`; для локального коммита без отправки на remote передайте `--no-push` в `git_sync.py publish`.)*
@@ -185,7 +185,7 @@ python3 tools/git_sync.py publish --from-report /tmp/publish_<id>.json
      - `registry/lots/<line>/<lot_id>.md`: обновляет только слой `listing`, `last_seen_at`, `url` и публичный `sale_status` витрины через `registry.apply_public_auction_state()` (ядро само читает предыдущую дату раунда и защищает `won`/`sold`/`counteroffer`/`refused`, автоматически сбрасывая `counteroffer_usd` при новом будущем раунде; при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты);
      - **отсутствующие в выдаче и `404`-лоты не мутируются:** их карточки `registry/lots/` остаются нетронутыми и попадают в чисто информационную read-only сводку `not_seen_in_listing`;
    - записывает в `/tmp/publish_<id>.json` (и stdout) точный список реально созданных/изменённых файлов `modified_files`, чистую Discovery-сводку `new_lots_summary`, read-only `not_seen_in_listing`, а также `commit_subject` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) и `commit_body`.
-3. **`tools/git_sync.py publish --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>`, коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`).
+3. **`tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, права зоны `core` по `.github/ownership.json`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>`, коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`).
 
 ---
 

@@ -174,7 +174,7 @@ python3 tools/registry.py decide \
 | `--v-limit` | Верхний предел ставки владельца в USD (`v_limit_usd`, округляется до целого). Передача `--v-limit 0` очищает поле (`null`). |
 | `--counteroffer` | Сумма встречного предложения страховой в USD (`counteroffer_usd`). Используется вместе с `--auction-state counteroffer`. Передача `--counteroffer 0` очищает поле. |
 | `--force` | Отключает проверку `ALLOWED_DECISION_TRANSITIONS` (например, для `bidding → new`). **Не отключает** инвариант участнических статусов. Использовать только по явному указанию владельца. |
-| `--out` | Опциональный путь сохранения JSON-отчёта (`modified_files`, `commit_subject`, `commit_body`) для публикации в `main` через `tools/git_sync.py publish --from-report` (см. [GIT.md](GIT.md)). |
+| `--out` | Опциональный путь сохранения JSON-отчёта (`modified_files`, `commit_subject`, `commit_body`) для публикации в `main` через `tools/git_sync.py publish --zone core --from-report` (см. [GIT.md](GIT.md)). |
 
 Что делает команда автоматически:
 1. Валидирует существование лота, допустимость перехода `decision` и инвариант `auction_state`.
@@ -198,7 +198,7 @@ python3 tools/registry.py vehicle-set \
   [--out /tmp/vehicle_set_report.json]
 ```
 
-Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и возвращает `modified_files` / `commit_subject` / `commit_body` для `tools/git_sync.py publish --from-report` ([GIT.md](GIT.md)).
+Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и возвращает `modified_files` / `commit_subject` / `commit_body` для `tools/git_sync.py publish --zone core --from-report` ([GIT.md](GIT.md)).
 
 ---
 
@@ -280,7 +280,7 @@ python3 tools/registry.py decide --lot 0-46141803 --decision watching --v-limit 
    ```
 5. **Опубликуйте изменения в `main` через компонент `GIT` ([GIT.md](GIT.md)):**
    ```bash
-   python3 tools/git_sync.py publish --from-report /tmp/decide_report.json
+   python3 tools/git_sync.py publish --zone core --from-report /tmp/decide_report.json
    ```
    - в коммит попадают строго файлы `modified_files` из `registry/` (данные доски `docs/data.json` в `main` не коммитятся, см. [BOARD.md](BOARD.md));
    - **НЕ добавляйте запись в [CHANGELOG.md](CHANGELOG.md)** — решения владельца по лотам в системный журнал не вносятся ([AGENTS.md](AGENTS.md));

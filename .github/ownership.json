@@ -1,0 +1,27 @@
+[
+  {"path": "registry/**",                          "zone": "core",   "direct": true},
+  {"path": "snapshots/**",                         "zone": "core",   "direct": true},
+  {"path": "state/**",                             "zone": "core",   "direct": true},
+  {"path": "docs/thumbs/**",                       "zone": "core",   "direct": true},
+  {"path": "handoffs/**",                          "zone": "shared", "direct": true},
+
+  {"path": "docs/CONTRACT.md",                     "zone": "board",  "contract": true},
+  {"path": "schemas/lot.schema.json",              "zone": "core",   "contract": true},
+  {"path": "schemas/vehicle.schema.json",          "zone": "core",   "contract": true},
+  {"path": ".github/workflows/apply_decision.yml", "zone": "core",   "contract": true},
+  {"path": ".github/ownership.json",               "zone": "shared", "contract": true},
+
+  {"path": "CHANGELOG.md",                         "zone": "shared"},
+  {"path": "AGENTS.md",                            "zone": "shared"},
+  {"path": "README.md",                            "zone": "shared"},
+  {"path": "BACKLOG.md",                           "zone": "shared"},
+  {"path": "decisions/**",                         "zone": "shared"},
+
+  {"path": "docs/**",                              "zone": "board"},
+  {"path": "BOARD.md",                             "zone": "board"},
+  {"path": "tools/board.py",                       "zone": "board"},
+  {"path": "tests/test_board*.py",                 "zone": "board"},
+  {"path": ".github/workflows/pages.yml",          "zone": "board"},
+
+  {"path": "**",                                   "zone": "core"}
+]

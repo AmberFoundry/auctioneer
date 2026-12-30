@@ -190,7 +190,7 @@ python3 tools/scoring.py desire [--search audi-q5-2021-2024] [--lots 0-46141803]
 # (Либо применить готовый отчёт отдельно: python3 tools/scoring.py publish --report /tmp/desire_report.json --out /tmp/desire_pub.json [--dry-run])
 
 # 3. Опубликовать изменённые файлы в main через компонент GIT (см. GIT.md)
-python3 tools/git_sync.py publish --from-report /tmp/desire_report.json
+python3 tools/git_sync.py publish --zone core --from-report /tmp/desire_report.json
 ```
 
 ## 6. Калибровка и контроль качества

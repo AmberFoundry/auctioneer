@@ -612,6 +612,8 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(["git", *args], cwd=str(cwd), text=True, capture_output=True, check=True)
 
+            (td / ".github").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / ".github" / "ownership.json", td / ".github" / "ownership.json")
             _git(origin, "init", "--bare", "-b", "main")
             _git(td, "init", "-b", "main")
             _git(td, "config", "user.name", "History Bot")
@@ -647,8 +649,8 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             # Confirm history.py did NOT commit on its own
             self.assertEqual(len(_git(td, "log", "--oneline").stdout.splitlines()), 1)
 
-            # Publish cleanly via git_sync --from-report
-            self.assertEqual(git_sync.main(["publish", "--repo-root", str(td), "--from-report", str(pub_p)]), 0)
+            # Publish cleanly via git_sync --zone core --from-report
+            self.assertEqual(git_sync.main(["publish", "--zone", "core", "--repo-root", str(td), "--from-report", str(pub_p)]), 0)
             self.assertEqual(len(_git(td, "log", "--oneline").stdout.splitlines()), 2)
             self.assertEqual(_git(td, "status", "--porcelain").stdout.strip(), "")
             committed = sorted(_git(td, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout.splitlines())
