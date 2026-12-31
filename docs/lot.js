@@ -1,6 +1,6 @@
-import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20261229-1';
-import {decisionCard} from './decision.js?v=20261229-1';
-import {token} from './token.js?v=20261229-1';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20261231-1';
+import {decisionCard} from './decision.js?v=20261231-1';
+import {token} from './token.js?v=20261231-1';
 
 const id = new URLSearchParams(location.search).get('id') || '';
 const restoreScroll = keepScroll('lot-' + id);

@@ -19,6 +19,14 @@
 
 ---
 
+## 2026-12-31 (UTC)
+
+- **Контрактный гейт доски ([`tests/test_board_contract.py`](tests/test_board_contract.py), [`BOARD.md`](BOARD.md), [`docs/`](docs/)):**
+  - добавлена проверка, что все поля карточек, которые читает сайт, есть в `schemas/lot.schema.json` и `schemas/vehicle.schema.json`: раньше переименование поля в `core` проходило незамеченным;
+  - публикацию больше не останавливают неверный адрес фото у одного лота (его ловит `registry.py audit`) и ошибка в `tools/thumbs.py`; сверка разрешённых адресов фото между `registry.py`, `common.js` и CSP сохранена;
+  - названия моделей на сайте берутся из `searches/*.yaml` (`site.make`, `site.model`, `site.year`): новый поиск не требует правки сайта;
+  - форма решения различает «решение не применено» и «решение сохранено, но сайт не обновился».
+
 ## 2026-12-30 (UTC)
 
 - **Этап 2 разделения владения — выделение [`tools/board.py`](tools/board.py), контрактный гейт в `pages.yml`, дедупликация документации и `handoffs/` ([`tools/board.py`](tools/board.py), [`tools/registry.py`](tools/registry.py), [`tests/test_board.py`](tests/test_board.py), [`tests/test_board_contract.py`](tests/test_board_contract.py), [`.github/workflows/pages.yml`](.github/workflows/pages.yml), [`BOARD.md`](BOARD.md), [`docs/CONTRACT.md`](docs/CONTRACT.md), [`LOTS.md`](LOTS.md), [`SEARCH.md`](SEARCH.md), [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`handoffs/`](handoffs/)):**

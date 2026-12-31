@@ -1,6 +1,6 @@
 // Решение владельца: просмотр всегда, запись через workflow_dispatch (CONTRACT.md §3–4).
-import {h, loadData, STATE, DECISION, usd, text, when} from './common.js?v=20261229-1';
-import {token} from './token.js?v=20261229-1';
+import {h, loadData, STATE, DECISION, usd, text, when} from './common.js?v=20261231-1';
+import {token} from './token.js?v=20261231-1';
 
 const HINT = {new: 'Ещё не разбирали', watching: 'Готовим оценку', bidding: 'Участвуем в торгах', rejected: 'Не интересен'};
 const POLL_MS = 4000, POLL_LIMIT_MS = 90000;
@@ -8,7 +8,7 @@ const seen = new Set(); // уже завершённые запуски, что�
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function api(data, path, init = {}) {
-  return fetch(`https://api.github.com/repos/${data.repo}/actions/workflows/${data.workflow.apply_decision}/${path}`, {
+  return fetch(`https://api.github.com/repos/${data.repo}/actions/${path}`, {
     ...init, cache: 'no-store', referrerPolicy: 'no-referrer',
     headers: {Authorization: `Bearer ${token.get()}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(init.body ? {'Content-Type': 'application/json'} : {})}});
 }
@@ -78,9 +78,17 @@ export function decisionCard(data, lot, rerender, note) {
     const {item, errors, dirty} = update(); if (!dirty || errors.length || !token.get()) return;
     fields.disabled = true; say('', 'Отправляю в GitHub…');
     const from = Date.now(); let res;
-    try { res = await api(data, 'dispatches', {method: 'POST', body: JSON.stringify({ref: data.workflow.branch, inputs: {[data.workflow.input_name]: JSON.stringify([item])}})}); } catch { res = null; }
+    try { res = await api(data, `workflows/${data.workflow.apply_decision}/dispatches`, {method: 'POST', body: JSON.stringify({ref: data.workflow.branch, inputs: {[data.workflow.input_name]: JSON.stringify([item])}})}); } catch { res = null; }
     if (!res?.ok) { fields.disabled = false; update(); return say('bad', res ? HTTP[res.status] || `GitHub ответил ошибкой ${res.status}.` : 'Нет связи с GitHub. Решение не отправлено.', ...([401, 403, 404].includes(res?.status) ? [' ', h('a', {href: 'settings.html'}, 'Открыть настройки')] : [])); }
     track(item, from);
+  }
+
+  // Решение записывает задача apply, сайт публикует следующая. null: узнать не удалось
+  async function isSaved(run) {
+    try {
+      const r = await api(data, `runs/${run.id}/jobs`), job = r.ok && (await r.json()).jobs.find((x) => x.name === 'apply');
+      return job ? job.conclusion === 'success' : null;
+    } catch { return null; }
   }
 
   // Ждём запуск и свежий data.json до 90 секунд, затем предлагаем проверить ещё раз
@@ -91,12 +99,16 @@ export function decisionCard(data, lot, rerender, note) {
     while (Date.now() < end && card.isConnected) {
       await wait(POLL_MS);
       try {
-        const r = await api(data, 'runs?event=workflow_dispatch&per_page=3');
+        const r = await api(data, `workflows/${data.workflow.apply_decision}/runs?event=workflow_dispatch&per_page=3`);
         if (r.ok) run = (await r.json()).workflow_runs.filter((x) => Date.parse(x.created_at) >= from - 15000 && !seen.has(x.id)).at(-1) || run;
       } catch { /* повторим на следующем шаге */ }
       if (run?.status === 'completed' && run.conclusion !== 'success') {
-        seen.add(run.id); fields.disabled = false; update();
-        return say('bad', run.conclusion === 'skipped' ? 'Запуск пропущен: решения принимаются только от аккаунта владельца. ' : 'Решение не применено, репозиторий не изменён или сайт не пересобрался. ', log());
+        seen.add(run.id);
+        const saved = run.conclusion === 'skipped' ? false : await isSaved(run);
+        // Сохранённое решение второй раз отправлять незачем: форма остаётся закрытой, пока сайт не обновится
+        if (saved) return say('', 'Решение сохранено, но сайт не обновился: публикация завершилась с ошибкой. Повторно сохранять не нужно. ', log());
+        fields.disabled = false; update();
+        return say('bad', run.conclusion === 'skipped' ? 'Запуск пропущен: решения принимаются только от аккаунта владельца. ' : saved === false ? 'Решение не применено, репозиторий не изменён. ' : 'Запуск завершился с ошибкой. Проверьте в логе, сохранилось ли решение. ', log());
       }
       try { const d = await loadData(); if (d.commit_sha !== data.commit_sha) fresh = d; } catch { /* сайт ещё собирается */ }
       const l = fresh?.lots.find((x) => x.lot_id === lot.lot_id);

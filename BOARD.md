@@ -20,7 +20,7 @@
 ## 2. Схема, корзины (`board_bucket`) и вычисляемая проекция
 
 - **Формальный JSON-контракт:** [`docs/CONTRACT.md`](docs/CONTRACT.md) (`schema_version: 1`).
-- **Контрактный гейт:** [`tests/test_board_contract.py`](tests/test_board_contract.py) проверяет совместимость Core ↔ Board (публичное API `registry.py`, `_path`/`_notes`, enum `decision`/`auction_state`, `ALLOWED_THUMB_HOSTS` ↔ `common.js` ↔ CSP, метаданные поисков и структуру `data.json`) и запускается как блокирующая проверка в [`.github/workflows/pages.yml`](.github/workflows/pages.yml) перед деплоем GitHub Pages.
+- **Контрактный гейт:** [`tests/test_board_contract.py`](tests/test_board_contract.py) проверяет совместимость Core ↔ Board (публичное API `registry.py`, `_path`/`_notes`, enum `decision`/`auction_state`, `ALLOWED_THUMB_HOSTS` ↔ `common.js` ↔ CSP, наличие в схемах лота и автомобиля всех полей, которые читает сайт, метаданные поисков и структуру `data.json`) и запускается как блокирующая проверка в [`.github/workflows/pages.yml`](.github/workflows/pages.yml) перед деплоем GitHub Pages.
 - **Потребители единого артефакта `data.json`:**
   1. Веб-интерфейс доски [`docs/`](docs/) (публикуется на GitHub Pages через [`.github/workflows/pages.yml`](.github/workflows/pages.yml)).
   2. Локальные скрипты и ИИ-агенты (чтение очередей `bidding` / `watching` / `new`, сводных счётчиков, сигналов и производного `D`).

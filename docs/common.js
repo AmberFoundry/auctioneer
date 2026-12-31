@@ -4,6 +4,7 @@ export async function loadData() {
   if (!res.ok) throw new Error(`data.json: HTTP ${res.status}`);
   const data = await res.json();
   if (data.schema_version !== 1) throw new Error(`data.json: неизвестная версия схемы ${data.schema_version}`);
+  lineNames = nameLines(data.searches);
   return data;
 }
 
@@ -22,8 +23,16 @@ export function h(tag, attrs, ...kids) {
   return el;
 }
 
-const LINES = {'audi-q3-2021-2024': 'Audi Q3', 'audi-q5-2021-2024': 'Audi Q5', 'vw-tiguan-2022-2024': 'VW Tiguan', 'vw-tiguan-2021-2021': 'VW Tiguan 2021'};
-export const lineName = (l) => LINES[l] || l;
+// Название модели берём из данных поиска, чтобы новый поиск не требовал правки сайта.
+// Если одну модель ищут несколькими поисками, добавляем годы: VW Tiguan 2021, VW Tiguan 2022–2024
+const SHORT = {Volkswagen: 'VW'};
+let lineNames = {};
+function nameLines(searches) {
+  const base = ({site: s}) => `${SHORT[s.make] || s.make} ${s.model}`, years = ({site: {year: [a, b]}}) => a === b ? a : `${a}–${b}`;
+  const twin = (s) => searches.some((x) => x.line !== s.line && base(x) === base(s));
+  return Object.fromEntries(searches.map((s) => [s.line, twin(s) ? `${base(s)} ${years(s)}` : base(s)]));
+}
+export const lineName = (l) => lineNames[l] || l;
 
 // Статусы и решения показываем как в данных, только «_» заменяем пробелом
 const names = (...keys) => Object.fromEntries(keys.map((k) => [k, k.replaceAll('_', ' ')]));

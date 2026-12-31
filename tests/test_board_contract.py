@@ -20,7 +20,46 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 import board  # noqa: E402
 import registry as reg  # noqa: E402
-import thumbs  # noqa: E402
+
+# Поля карточек, которые читают tools/board.py и docs/*.js. board.py отдаёт null, если поля нет, поэтому
+# переименование в Core без этой проверки прошло бы незамеченным: сайт просто потерял бы данные.
+LOT_FIELDS_READ = (
+    "lot_id", "vin", "line", "platform", "url", "first_seen_at", "last_seen_at",
+    "auction_state", "decision", "decision_reason", "decision_at", "v_limit_usd", "counteroffer_usd",
+    "listing", "listing.mileage_k", "listing.mileage_conf", "listing.damage", "listing.secondary_damage",
+    "listing.secondary_checked", "listing.vehicle_status", "listing.keys", "listing.airbags",
+    "listing.est_min_usd", "listing.est_max_usd", "listing.seller", "listing.seller_status", "listing.sale_doc",
+    "listing.export_ok", "listing.location", "listing.auction_start_gmt", "listing.current_bid_usd", "listing.buy_now_usd",
+    "media", "media.thumb_url", "media.thumb_fallback_url",
+    "history", "history.iaai_item_id", "history.last_checked_at", "history.last_known_seller_reserve",
+    "history.rounds", "history.sources", "history.sources[].id", "history.sources[].name", "history.sources[].url",
+    "history.unresolved_conflicts", "history.current_resolved", "history.seller_reserve_usd", "history.sale_type",
+    "repair", "value",
+)
+VEHICLE_FIELDS_READ = (
+    "vin", "line", "provenance", "external_history_rounds",
+    "vehicle.make", "vehicle.model", "vehicle.year", "vehicle.manufacture_year", "vehicle.trim", "vehicle.engine",
+    "vehicle.body", "vehicle.drive", "vehicle.confirmed_packages", "vehicle.window_sticker_source",
+)
+
+
+def _schema_paths(node: dict, root: dict, prefix: str = "") -> set[str]:
+    """Return every property path a JSON schema declares, e.g. `listing.keys` or `history.sources[].id`."""
+    if "$ref" in node:
+        target = root
+        for part in node["$ref"].lstrip("#/").split("/"):
+            target = target[part]
+        node = target
+    paths: set[str] = set()
+    for combinator in ("anyOf", "oneOf", "allOf"):
+        for option in node.get(combinator, []):
+            paths |= _schema_paths(option, root, prefix)
+    for name, child in node.get("properties", {}).items():
+        path = f"{prefix}.{name}" if prefix else name
+        paths |= {path} | _schema_paths(child, root, path)
+    if isinstance(node.get("items"), dict):
+        paths |= _schema_paths(node["items"], root, f"{prefix}[]")
+    return paths
 
 
 def _extract_csp_img_hosts(html_path: Path) -> set[str]:
@@ -148,15 +187,19 @@ class TestBoardCoreContract(unittest.TestCase):
         self.assertEqual(_extract_js_names_call(common_js, "DECISION"), set(reg.DECISIONS))
         self.assertEqual(_extract_js_names_call(common_js, "STATE"), set(reg.AUCTION_STATES))
 
+    def test_card_fields_read_by_board_and_frontend_exist_in_schemas(self) -> None:
+        for entity, fields in (("lot", LOT_FIELDS_READ), ("vehicle", VEHICLE_FIELDS_READ)):
+            schema = json.loads((REPO_ROOT / "schemas" / f"{entity}.schema.json").read_text(encoding="utf-8"))
+            missing = sorted(set(fields) - _schema_paths(schema, schema))
+            self.assertEqual(missing, [], f"Fields the site reads are missing in schemas/{entity}.schema.json: {missing}")
+
     def test_thumb_hosts_and_local_pattern_parity_across_core_js_and_csp(self) -> None:
         core_hosts = {h.lower() for h in reg.ALLOWED_THUMB_HOSTS}
-        thumbs_hosts = {h.lower() for h in thumbs.ALLOWED_THUMB_HOSTS}
         common_js = (DOCS_DIR / "common.js").read_text(encoding="utf-8")
         js_hosts = _extract_js_set_strings(common_js, "THUMB_HOSTS")
         index_csp_hosts = _extract_csp_img_hosts(DOCS_DIR / "index.html")
         lot_csp_hosts = _extract_csp_img_hosts(DOCS_DIR / "lot.html")
 
-        self.assertEqual(thumbs_hosts, core_hosts, "thumbs.ALLOWED_THUMB_HOSTS diverged from registry.ALLOWED_THUMB_HOSTS")
         self.assertEqual(js_hosts, core_hosts, "docs/common.js THUMB_HOSTS diverged from registry.ALLOWED_THUMB_HOSTS")
         self.assertEqual(index_csp_hosts, core_hosts, "docs/index.html CSP img-src diverged from registry.ALLOWED_THUMB_HOSTS")
         self.assertEqual(lot_csp_hosts, core_hosts, "docs/lot.html CSP img-src diverged from registry.ALLOWED_THUMB_HOSTS")
@@ -167,14 +210,11 @@ class TestBoardCoreContract(unittest.TestCase):
         js_local_re = m_local.group(1).replace(r"\/", "/")
         self.assertEqual(js_local_re, reg.LOCAL_THUMB_RE.pattern)
 
-    def test_searches_metadata_and_frontend_line_names_contract(self) -> None:
+    def test_searches_have_metadata_for_display_names(self) -> None:
         searches = reg.load_searches(REPO_ROOT)
         self.assertGreater(len(searches), 0)
 
-        all_lines: set[str] = set()
         for sid, scfg in searches.items():
-            line = str(scfg.get("line") or sid)
-            all_lines.add(line)
             site = scfg.get("site") or {}
             self.assertTrue(isinstance(site.get("make"), str) and site["make"].strip(), f"{sid}: missing site.make")
             self.assertTrue(isinstance(site.get("model"), str) and site["model"].strip(), f"{sid}: missing site.model")
@@ -184,23 +224,12 @@ class TestBoardCoreContract(unittest.TestCase):
                 f"{sid}: site.year must be [from_year, to_year], got {yr!r}",
             )
 
-        # While docs/common.js still carries a hardcoded LINES map, verify every search line has a display title.
-        # Once board derives display names dynamically from data.searches[].site, this optional check is skipped cleanly.
-        common_js = (DOCS_DIR / "common.js").read_text(encoding="utf-8")
-        m_lines = re.search(r"const\s+LINES\s*=\s*\{([^}]+)\}", common_js)
-        if m_lines:
-            js_lines = set(re.findall(r"['\"]([a-z0-9-]+)['\"]\s*:", m_lines.group(1)))
-            missing = sorted(all_lines - js_lines)
-            self.assertEqual(
-                missing,
-                [],
-                f"Search line(s) missing display title in docs/common.js LINES: {missing}",
-            )
-
     def test_decisions_json_contract_between_frontend_workflow_and_core(self) -> None:
         wf_text = (REPO_ROOT / ".github" / "workflows" / "apply_decision.yml").read_text(encoding="utf-8")
         self.assertIn("decisions_json:", wf_text)
         self.assertIn("python3 tools/registry.py apply-batch --env-var DECISIONS_JSON", wf_text)
+        # docs/decision.js узнаёт по задаче `apply`, сохранилось ли решение, если публикация упала
+        self.assertRegex(wf_text, r"(?m)^  apply:$")
 
         # Keys emitted by docs/decision.js MUST be accepted by tools/registry.py apply-batch
         decision_js = (DOCS_DIR / "decision.js").read_text(encoding="utf-8")
@@ -270,11 +299,6 @@ class TestBoardCoreContract(unittest.TestCase):
             self.assertTrue(str(lot["card_path"]).startswith("registry/lots/"))
             for ek in req_eff_keys:
                 self.assertIn(ek, lot["effective"])
-            media = lot["media"]
-            if media is not None:
-                t_url = media.get("thumb_url")
-                if t_url:
-                    self.assertIsNone(reg.validate_thumb_ref(t_url), f"Invalid thumb_url on {lot['lot_id']}: {t_url}")
 
 
 if __name__ == "__main__":
