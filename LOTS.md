@@ -100,12 +100,14 @@ history:
 
 Меняется **только по прямому указанию владельца**. Агенты `MONITOR`, `HISTORY`, `DESIRE`, `REPAIR`, `VALUE` никогда не меняют `decision` самовольно.
 
-| Значение | Смысл | Корзина `board_bucket` на доске ([BOARD.md](BOARD.md)) |
-|---|---|---|
-| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал | `new` (только если поиск `active` и лот проходит текущие критерии; иначе `hidden_out_of_criteria`; при финальном `auction_state` — `sold` / `delisted`) |
-| **`watching`** | Отобран владельцем в наблюдение; готовим `HISTORY` / `REPAIR` / `VALUE` | `watching` (даже если поиск приостановлен или сузил критерии) |
-| **`bidding`** | Владелец участвует в торгах (или уже выиграл лот с `auction_state: won`) | `bidding` (пока не финальный) / `won` (при `auction_state: won`) |
-| **`rejected`** | Лот отклонён владельцем; исключён из плановых проверок по умолчанию | `rejected` (архив) |
+| Значение | Смысл |
+|---|---|
+| **`new`** | Автоматически найден мониторингом; владелец ещё не разбирал |
+| **`watching`** | Отобран владельцем в наблюдение; готовим `HISTORY` / `REPAIR` / `VALUE` |
+| **`bidding`** | Владелец участвует в торгах (или уже выиграл лот с `auction_state: won`) |
+| **`rejected`** | Лот отклонён владельцем; исключён из плановых проверок по умолчанию |
+
+*(Канонические правила распределения по корзинам `board_bucket` на доске описаны в [BOARD.md](BOARD.md).)*
 
 #### Карта допустимых переходов `decision` (`ALLOWED_DECISION_TRANSITIONS`)
 
@@ -199,6 +201,32 @@ python3 tools/registry.py vehicle-set \
 ```
 
 Команда валидирует значения по `rules/<line>.yaml` и `rules/scoring.yaml`, обновляет корневой блок `provenance` карточки `VIN`, перерендеривает все связанные карточки лотов этого VIN и возвращает `modified_files` / `commit_subject` / `commit_body` для `tools/git_sync.py publish --zone core --from-report` ([GIT.md](GIT.md)).
+
+### Формат пачки `decisions_json` (`apply-batch` и `apply_decision.yml`)
+
+Команда `python3 tools/registry.py apply-batch (--file <path> | --env-var <VAR> | --stdin) [--out <report.json>]` принимает JSON-объект либо JSON-массив до 100 объектов. Этот же формат используется входом `decisions_json` workflow [`.github/workflows/apply_decision.yml`](.github/workflows/apply_decision.yml) (контракт UI — в [`docs/CONTRACT.md`](docs/CONTRACT.md) §3).
+
+Каждый объект поддерживает строго следующий набор ключей (`BATCH_ALLOWED_KEYS`, неизвестные ключи отклоняются):
+
+| Ключ | Тип | Обязателен | Правила |
+|---|---|---|---|
+| `lot_id` | `string` | **Да** | Номер лота `0-*` / `1-*` (существующий в `registry/lots/`) |
+| `decision` | `string` | Нет* | `"new" \| "watching" \| "bidding" \| "rejected"` |
+| `auction_state` | `string` | Нет* | Одно из 9 значений `PUBLIC_AUCTION_STATES ∪ PARTICIPANT_AUCTION_STATES` |
+| `reason` | `string \| null` | Нет* | Комментарий; `""` или `null` очищает `decision_reason` |
+| `v_limit_usd` *(или `v_limit`)* | `number \| null` | Нет* | Целое ≥ 0; `0` или `null` очищает `v_limit_usd` |
+| `counteroffer_usd` *(или `counteroffer`)* | `number \| null` | Нет* | Целое ≥ 0; `0` или `null` очищает `counteroffer_usd` |
+| `force` | `boolean` | Нет | По умолчанию `false`; отключает только проверку `ALLOWED_DECISION_TRANSITIONS` (НЕ отключает инвариант участнических статусов) |
+
+*\*В каждом объекте должно быть указано хотя бы одно изменяемое поле помимо `lot_id`. Валидация всей пачки атомарна: при ошибке в любом элементе ни один файл в репозитории не изменяется.*
+
+### Синхронизация обратных таблиц `## Лоты` (`sync-vehicles`)
+
+Для пересборки автогенерируемых таблиц `## Лоты` во всех `registry/vehicles/` по фактическому состоянию `registry/lots/`:
+
+```bash
+python3 tools/registry.py sync-vehicles [--out /tmp/sync_vehicles.json]
+```
 
 ---
 

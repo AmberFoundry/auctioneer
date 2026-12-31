@@ -1,24 +1,18 @@
 # Auctioneer Board — Backend ↔ Frontend Contract (`docs/`)
 
-Технический контракт между SSOT-бэкендом репозитория (`tools/registry.py` + GitHub Actions) и статическим веб-интерфейсом в `docs/` (GitHub Pages).
+Технический контракт между SSOT-бэкендом репозитория (`tools/registry.py` + `tools/board.py` + GitHub Actions) и статическим веб-интерфейсом в `docs/` (GitHub Pages).
 
-- Регламент статусов и карточек лотов: [LOTS.md](../LOTS.md)
-- Правила репозитория и коммитов: [AGENTS.md](../AGENTS.md)
+- Регламент компонента `BOARD`, корзины и команды сборки: [BOARD.md](../BOARD.md)
+- Регламент статусов, карточек лотов и формат `decisions_json`: [LOTS.md](../LOTS.md)
+- Правила репозитория, зон владения и публикаций: [AGENTS.md](../AGENTS.md)
 
 ---
 
 ## 1. Деплой и структура `docs/`
 
-- GitHub Pages настраивается в режиме **Settings → Pages → Source: `GitHub Actions`** (workflow [`.github/workflows/pages.yml`](../.github/workflows/pages.yml)).
-- **Zero-build:** всё содержимое `docs/` должно быть чистой статикой (`index.html`, CSS, JS — без `npm build`, `package.json` и `node_modules`). При деплое `pages.yml` копирует `docs/` в `_site/` (кроме `CONTRACT.md`), добавляет `.nojekyll` и генерирует свежий `_site/data.json` командой:
-  ```bash
-  python3 tools/registry.py export-json --out _site/data.json
-  ```
-- Файл `docs/data.json` **НЕ коммитится** в `git` (он всегда генерируется свежим при каждом пуше в `main` и после каждого `apply_decision.yml`). Для локальной отладки можно сгенерировать временный файл:
-  ```bash
-  python3 tools/registry.py export-json --out docs/data.json
-  ```
-  *(добавлен в `.gitignore`, чтобы случайно не попасть в коммит).*
+- GitHub Pages настраивается в режиме **Settings → Pages → Source: `GitHub Actions`** (workflow [`.github/workflows/pages.yml`](../.github/workflows/pages.yml)). Перед сборкой `pages.yml` запускает блокирующий контрактный тест `python3 -m unittest tests/test_board_contract.py -v`.
+- **Zero-build:** всё содержимое `docs/` должно быть чистой статикой (`index.html`, CSS, JS — без `npm build`, `package.json` и `node_modules`). При деплое `pages.yml` копирует `docs/` в `_site/` (кроме `CONTRACT.md`), добавляет `.nojekyll` и генерирует свежий `_site/data.json` через `tools/board.py export-json` (см. [BOARD.md](../BOARD.md)).
+- Файл `docs/data.json` **НЕ коммитится** в `git` (добавлен в `.gitignore`, всегда генерируется свежим при пуше в `main` и после `apply_decision.yml`).
 
 ---
 
@@ -74,7 +68,7 @@ const data = await res.json();
 
 ## 3. Запись `decision`: вызов `apply_decision.yml` (`workflow_dispatch`)
 
-Фронтенд **никогда не правит `.md`-файлы напрямую** — он вызывает GitHub Actions workflow [`.github/workflows/apply_decision.yml`](../.github/workflows/apply_decision.yml), который атомарно валидирует и применяет изменения через `tools/registry.py apply-batch`, прогоняет `tools/registry.py audit`, коммитит `registry/` + `BOARD.md` в `main` и сразу пересобирает GitHub Pages.
+Фронтенд **никогда не правит `.md`-файлы напрямую** — он вызывает GitHub Actions workflow [`.github/workflows/apply_decision.yml`](../.github/workflows/apply_decision.yml), который атомарно валидирует и применяет изменения через `tools/registry.py apply-batch`, прогоняет `tools/registry.py audit`, коммитит изменения `registry/` в `main` и сразу пересобирает GitHub Pages.
 
 ### 3.1. Запрос к GitHub REST API
 
@@ -95,21 +89,9 @@ Content-Type: application/json
 
 Успешный запуск возвращает **`HTTP 204 No Content`**.
 
-### 3.2. Формат `decisions_json` (строка с JSON-объектом или массивом до 100 элементов)
+### 3.2. Формат `decisions_json`
 
-Каждый объект поддерживает строго этот набор ключей (неизвестные ключи отклоняются):
-
-| Ключ | Тип | Обязателен | Правила |
-|---|---|---|---|
-| `lot_id` | `string` | **Да** | Номер лота `0-*` / `1-*` (существующий в `registry/lots/`) |
-| `decision` | `string` | Нет* | `"new" \| "watching" \| "bidding" \| "rejected"` |
-| `auction_state` | `string` | Нет* | Одно из 9 значений `rules.public_auction_states ∪ rules.participant_auction_states` |
-| `reason` | `string \| null` | Нет* | Комментарий; `""` или `null` очищает `decision_reason` |
-| `v_limit_usd` *(или `v_limit`)* | `number \| null` | Нет* | Целое ≥ 0; `0` или `null` очищает `v_limit_usd` |
-| `counteroffer_usd` *(или `counteroffer`)* | `number \| null` | Нет* | Целое ≥ 0; `0` или `null` очищает `counteroffer_usd` |
-| `force` | `boolean` | Нет | По умолчанию `false`; отключает только проверку `allowed_decision_transitions` (НЕ отключает инвариант участнических статусов) |
-
-*\*В каждом объекте должно быть указано хотя бы одно изменяемое поле помимо `lot_id`. Валидация всей пачки атомарна: при ошибке в любом элементе ни один файл в репозитории не изменяется.*
+Каноническая спецификация ключей и правил атомарной валидации `decisions_json` (`tools/registry.py apply-batch`, зона `core`) ведётся в [LOTS.md](../LOTS.md) (§4 «Формат пачки `decisions_json`»). Соответствие ключей UI ↔ `apply-batch` проверяется в [`tests/test_board_contract.py`](../tests/test_board_contract.py).
 
 ### 3.3. Обязательные инварианты валидации в UI (зеркало [LOTS.md](../LOTS.md) §3)
 
@@ -140,8 +122,8 @@ Content-Type: application/json
 
 ---
 
-## 5. Правила коммитов при переносе UI в `docs/`
+## 5. Правила публикаций для `docs/` и `CONTRACT.md`
 
-- Все изменения фронтенда коммитятся прямо в `main` (без веток и PR — см. [AGENTS.md](../AGENTS.md)).
-- Не изменять `rules/`, `searches/`, `registry/`, `tools/` без отдельного согласования.
-- При первом коммите UI в `docs/` добавить краткую запись в [CHANGELOG.md](../CHANGELOG.md).
+- Файлы `docs/` принадлежат зоне `board` ([`.github/ownership.json`](../.github/ownership.json)); публикации выполняются через `tools/git_sync.py publish --zone board` (см. [AGENTS.md](../AGENTS.md), [GIT.md](../GIT.md)).
+- `docs/CONTRACT.md` имеет флаг `"contract": true` и меняется только через PR из ветки `board/*` с согласия второй стороны или владельца репозитория ([ADR-001](../decisions/001-ownership-and-pr-workflow.md)).
+- Для запросов изменений в зоне `core` (новые поля, схемы, правила) создаётся карточка в `handoffs/to-core/`.

@@ -8,8 +8,11 @@ on:
       - "registry/**"
       - "searches/**"
       - "rules/**"
+      - "tools/board.py"
       - "tools/registry.py"
+      - "tools/domain_rules.py"
       - "tools/mini_yaml.py"
+      - "tests/test_board_contract.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
   workflow_call:
@@ -46,6 +49,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run Core ↔ Board contract gate
+        run: python3 -m unittest tests/test_board_contract.py -v
+
       - name: Build static site and export SSOT data.json
         run: |
           set -euo pipefail
@@ -57,7 +63,7 @@ jobs:
           rm -f _site/CONTRACT.md
           touch _site/.nojekyll
           SHA="$(git rev-parse HEAD)"
-          python3 tools/registry.py export-json --compact --out _site/data.json --commit-sha "$SHA" --repo "${{ github.repository }}"
+          python3 tools/board.py export-json --compact --out _site/data.json --commit-sha "$SHA" --repo "${{ github.repository }}"
           python3 -c 'import json; d=json.load(open("_site/data.json", encoding="utf-8")); assert d["schema_version"]==1 and isinstance(d["lots"], list); print("Verified data.json:", d["summary"])'
 
       - name: Configure GitHub Pages
