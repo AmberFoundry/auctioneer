@@ -1428,17 +1428,86 @@ def trim_display(veh: dict[str, Any]) -> str:
 _trim_display = trim_display
 
 
+def _same_auction_date(a: Any, b: Any) -> bool:
+    """Return True iff two auction event timestamps refer to the same round (UTC datetime/date)."""
+    pa = parse_gmt_datetime(a)
+    pb = parse_gmt_datetime(b)
+    if pa is None and pb is None:
+        return True
+    if pa is None or pb is None:
+        return False
+    dt_a, has_t_a = pa
+    dt_b, has_t_b = pb
+    if has_t_a and has_t_b:
+        return dt_a == dt_b
+    return dt_a.date() == dt_b.date()
+
+
 def lot_effective_prices(lot: dict[str, Any]) -> dict[str, Any]:
-    """Merge effective bid/reserve/Buy Now/dates with `history.current_resolved` taking precedence over `listing`."""
+    """Merge effective bid/reserve/Buy Now/dates choosing the fresher source (`listing` vs `history`).
+
+    Rules:
+      - If lot is not in `FINAL_AUCTION_STATES` and `last_seen_at > history.last_checked_at`,
+        `listing` is primary for `live_at_gmt`, `current_bid_usd`, and `buy_now_usd`.
+        Empty `current_bid_usd` / `buy_now_usd` falls back to `history` only on the same round date;
+        `timed_at_gmt` from `history` is cleared when `listing` carries a different round date.
+      - Otherwise (`history` is newer/equal, timestamps missing, or lot is final), `history` wins.
+      - `seller_reserve_usd` and `sale_type` always come from `history`.
+    """
     lst = lot.get("listing") or {}
     hist = lot.get("history") or {}
     cur_h = hist.get("current_resolved") or {}
-    cb = cur_h.get("current_bid_usd") if cur_h.get("current_bid_usd") is not None else lst.get("current_bid_usd")
+
     res = cur_h.get("seller_reserve_usd") if cur_h.get("seller_reserve_usd") is not None else hist.get("seller_reserve_usd")
-    bn = cur_h.get("buy_now_usd") if cur_h.get("buy_now_usd") is not None else lst.get("buy_now_usd")
-    live = cur_h.get("live_at_gmt") or lst.get("auction_start_gmt")
-    timed = cur_h.get("timed_at_gmt")
     sale_type = cur_h.get("sale_type") or hist.get("sale_type")
+
+    astate = str(lot.get("auction_state") or "upcoming").strip().lower()
+    lst_seen_p = parse_gmt_datetime(lot.get("last_seen_at"))
+    hist_chk_p = parse_gmt_datetime(hist.get("last_checked_at"))
+    listing_is_newer = bool(
+        astate not in FINAL_AUCTION_STATES
+        and lst_seen_p is not None
+        and hist_chk_p is not None
+        and lst_seen_p[0] > hist_chk_p[0]
+    )
+
+    lst_live = lst.get("auction_start_gmt")
+    hist_live = cur_h.get("live_at_gmt")
+
+    if listing_is_newer:
+        if lst_live:
+            same_round = _same_auction_date(lst_live, hist_live)
+            live = lst_live
+            timed = cur_h.get("timed_at_gmt") if same_round else None
+        else:
+            hist_live_p = parse_gmt_datetime(hist_live)
+            hist_is_past = bool(
+                hist_live_p is not None
+                and (
+                    hist_live_p[0] < lst_seen_p[0]
+                    if hist_live_p[1]
+                    else hist_live_p[0].date() < lst_seen_p[0].date()
+                )
+            )
+            if hist_live and not hist_is_past:
+                same_round = True
+                live = hist_live
+                timed = cur_h.get("timed_at_gmt")
+            else:
+                same_round = hist_live is None
+                live = None
+                timed = cur_h.get("timed_at_gmt") if same_round else None
+
+        lst_cb = lst.get("current_bid_usd")
+        lst_bn = lst.get("buy_now_usd")
+        cb = lst_cb if lst_cb is not None else (cur_h.get("current_bid_usd") if same_round else None)
+        bn = lst_bn if lst_bn is not None else (cur_h.get("buy_now_usd") if same_round else None)
+    else:
+        cb = cur_h.get("current_bid_usd") if cur_h.get("current_bid_usd") is not None else lst.get("current_bid_usd")
+        bn = cur_h.get("buy_now_usd") if cur_h.get("buy_now_usd") is not None else lst.get("buy_now_usd")
+        live = hist_live or lst_live
+        timed = cur_h.get("timed_at_gmt")
+
     return {
         "current_bid_usd": cb,
         "seller_reserve_usd": res,

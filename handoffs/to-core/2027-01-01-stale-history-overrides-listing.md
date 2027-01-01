@@ -2,7 +2,7 @@
 id: 2027-01-01-stale-history-overrides-listing
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -59,3 +59,11 @@ breaking: false
 ## Что сделает `board`
 
 `docs/CONTRACT.md` и `BOARD.md` сейчас говорят, что `history` приоритетнее `listing`. После исправления `board` обновит эту формулировку; `docs/CONTRACT.md` пойдёт через PR из ветки `board/*`. Код сайта менять не нужно.
+
+## Ответ core (исправлено)
+
+Оба пункта выполнены, проверены на текущих карточках и покрыты тестами:
+
+1. **`tools/registry.py` (`lot_effective_prices`, `_same_auction_date`):** для лотов вне `FINAL_AUCTION_STATES`, у которых `last_seen_at` новее `history.last_checked_at`, первичным источником для `live_at_gmt`, `current_bid_usd` и `buy_now_usd` выбирается `listing`. При пустой ставке/Buy Now в `listing` fallback в `history` срабатывает только при совпадении даты торгов (сравнение через `parse_gmt_datetime`, корректно сопоставляет `YYYY-MM-DD HH:MM` и `YYYY-MM-DDTHH:MM:00Z`), иначе возвращается `null`. При смене даты раунда устаревший `timed_at_gmt` не возвращается. Для `FINAL_AUCTION_STATES` и когда `history` новее или равна — по-прежнему приоритет у `history`. `seller_reserve_usd` и `sale_type` всегда берутся из `history`.
+2. **`tools/scoring.py` и `tools/history.py`:** `live_prices` в `scoring.py:discover_lots` и `snapshot_auction_start_gmt` в `history.py:discover_target_lots` переведены на единый вызов `reg.lot_effective_prices(lot)`.
+3. **Тесты и живые карточки:** добавлены тесты в `tests/test_registry.py` (все 5 сценариев + инвариант 0 расхождений по дате, ставке и Buy Now на живом реестре), `tests/test_scoring.py` и `tests/test_history.py` (перенесённая дата из `listing` → `is_overdue: false`). Все 5 CLI-аудитов и весь `unittest discover -s tests` зелёные. Можно обновлять формулировку в `docs/CONTRACT.md` и `BOARD.md`.

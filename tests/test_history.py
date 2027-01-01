@@ -568,6 +568,28 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             self.assertTrue(by_id_z["0-50000002"]["is_stale_listing"])
             self.assertTrue(by_id_z["0-50000002"]["needs_lifecycle_check"])
             self.assertTrue(by_id_z["0-50000002"]["needs_escalation"])
+
+            # Stale history live_at_gmt (Dec 24) MUST NOT override fresher listing auction_start_gmt (Dec 30):
+            # rescheduled lot gets listing date and is_overdue=False
+            lots_map2 = reg.load_all_lots(td)
+            l_resched = lots_map2["0-41966163"]
+            l_resched["last_seen_at"] = "2026-12-25T11:30:00Z"
+            l_resched["listing"]["auction_start_gmt"] = "2026-12-30 15:30"
+            l_resched["history"] = {
+                "iaai_item_id": None, "last_checked_at": "2026-12-24T10:00:00Z", "sold_confirmed": False,
+                "latest_status": "Upcoming", "sale_type": None, "seller_reserve_usd": None,
+                "current_resolved": {"live_at_gmt": "2026-12-24T14:30:00Z", "current_bid_usd": 100},
+                "rounds": [], "unresolved_conflicts": [], "coverage": {},
+            }
+            reg.save_lot_card(td, l_resched, reg.load_all_vehicles(td)[l_resched["vin"]])
+            plan_resched = td / "plan_resched.json"
+            self.assertEqual(
+                history.main(["--repo-root", str(td), "plan", "--now", "2026-12-25T12:00:00Z", "--out", str(plan_resched)]),
+                0,
+            )
+            by_id_r = {x["lot_id"]: x for x in json.loads(plan_resched.read_text(encoding="utf-8"))["selected_lots"]}
+            self.assertEqual(by_id_r["0-41966163"]["snapshot_auction_start_gmt"], "2026-12-30 15:30")
+            self.assertFalse(by_id_r["0-41966163"]["is_overdue"])
         finally:
             shutil.rmtree(td, ignore_errors=True)
 

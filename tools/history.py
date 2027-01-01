@@ -574,6 +574,7 @@ def discover_target_lots(
         lst = lot.get("listing") or {}
         hist = lot.get("history") or {}
 
+        eff_prices = reg.lot_effective_prices(lot)
         trim_s = reg._trim_display(veh) if veh else None
         out.append({
             "lot_id": lid,
@@ -594,7 +595,7 @@ def discover_target_lots(
             "url": lot.get("url"),
             "last_seen_at": lot.get("last_seen_at"),
             "line_latest_seen_at": line_latest_seen[line][1] if line in line_latest_seen else None,
-            "snapshot_auction_start_gmt": (hist.get("current_resolved") or {}).get("live_at_gmt") or lst.get("auction_start_gmt"),
+            "snapshot_auction_start_gmt": eff_prices["live_at_gmt"],
             "snapshot_current_bid_usd": lst.get("current_bid_usd"),
             "snapshot_buy_now_usd": lst.get("buy_now_usd"),
             "history": hist if isinstance(hist, dict) and hist else None,
