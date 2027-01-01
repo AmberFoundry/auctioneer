@@ -2,7 +2,7 @@
 id: 2027-01-02-thumbs-url-contract
 from: core
 to: board
-status: open
+status: in_progress
 breaking: false
 ---
 

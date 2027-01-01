@@ -84,7 +84,7 @@ function vinscanWidth(u, w) {
 }
 
 export function thumbCandidates(lot, size = 'sm') {
-  const M = lot?.media || lot?.listing || {};
+  const M = lot?.media || {};
   const out = [];
   const push = (u) => { if (isSafeThumb(u) && !out.includes(u)) out.push(u); };
   const primary = M.thumb_url;
