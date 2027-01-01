@@ -1,6 +1,6 @@
-import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20261231-1';
-import {decisionCard} from './decision.js?v=20261231-1';
-import {token} from './token.js?v=20261231-1';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20270102-1';
+import {decisionCard} from './decision.js?v=20270102-1';
+import {token} from './token.js?v=20270102-1';
 
 const id = new URLSearchParams(location.search).get('id') || '';
 const restoreScroll = keepScroll('lot-' + id);
@@ -40,7 +40,7 @@ const SITE = {iaai: 'IAAI', copart: 'Copart', bidcars: 'bid.cars', vinscan: 'Vin
 const NODE = {structure: 'Силовая структура кузова', srs: 'Подушки и ремни', powertrain: 'Двигатель и трансмиссия', suspension_steering: 'Подвеска и рулевое', electronics_adas: 'Электроника и ассистенты'};
 const BODY = {front_bumper: 'передний бампер', grille_radar: 'решётка и радар', radiator_core_support: 'передняя панель и радиаторы', hood: 'капот', headlight_left: 'левая фара', headlight_right: 'правая фара', fender_front_left: 'левое переднее крыло', fender_front_right: 'правое переднее крыло', door_front_left: 'левая передняя дверь', door_rear_left: 'левая задняя дверь', door_front_right: 'правая передняя дверь', door_rear_right: 'правая задняя дверь', quarter_rear_left: 'левая задняя четверть', quarter_rear_right: 'правая задняя четверть', rocker_sills: 'пороги', pillars_abc: 'стойки', rear_bumper: 'задний бампер', tailgate: 'крышка багажника', taillight_left: 'левый задний фонарь', taillight_right: 'правый задний фонарь', windshield: 'лобовое стекло', panoramic_roof: 'панорамная крыша', wheels_suspension_alignment: 'положение колёс'};
 const DAMAGE = {cosmetic: 'косметика', deformed: 'деформация', missing_or_destroyed: 'разрушен или отсутствует', not_visible: 'не видно на фото'};
-const SELLER = {insurer: 'страховая', likely_insurance: 'вероятно страховая'};
+const SELLER = {insurer: 'страховая', likely_insurance: 'вероятно страховая', non_insurer: 'не страховая', unverified: 'не проверен'};
 const PROV_LABEL = {trim: 'комплектация', manufacture_year: 'год выпуска', confirmed_packages: 'пакеты', body: 'кузов', drive: 'привод'};
 
 function provenanceSummary(car) {

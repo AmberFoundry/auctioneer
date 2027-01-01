@@ -19,6 +19,10 @@
 
 ---
 
+## 2027-01-02 (UTC)
+
+- **Сайт ([`docs/`](docs/)):** в графике «Торги» остались только предстоящие торги, прошедшие лоты по-прежнему видны в таблице «Новые лоты»; статусы продавца `non_insurer` и `unverified` в карточке лота показаны как «не страховая» и «не проверен».
+
 ## 2027-01-01 (UTC)
 
 - **Контракт `listing.seller_status` (`M-P2-3`, `contract: true` PR — [`schemas/lot.schema.json`](schemas/lot.schema.json), [`tools/registry.py`](tools/registry.py), [`tests/test_registry.py`](tests/test_registry.py)):**

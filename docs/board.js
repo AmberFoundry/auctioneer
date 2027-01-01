@@ -1,4 +1,4 @@
-import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20261231-1';
+import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20270102-1';
 /* global d3 */
 
 const restoreScroll = keepScroll('board');
@@ -65,9 +65,11 @@ function tooltip(box) {
 function drawCharts() {
   const up = lots.filter((l) => isNew(l) && l.auction_state === 'upcoming');
   // Календарь
-  const box = $('days'), dated = up.filter(auctionAt), days = [...new Set(dated.map((l) => auctionAt(l).slice(0, 10)))].sort();
+  const now = new Date().toISOString(), ahead = (l) => { const t = auctionAt(l); return t && t >= now.slice(0, t.length); };
+  const box = $('days'), dated = up.filter(ahead), days = [...new Set(dated.map((l) => auctionAt(l).slice(0, 10)))].sort();
   const count = (q, line) => dated.filter((l) => auctionAt(l).startsWith(q) && (!line || l.line === line)).length;
-  box.replaceChildren(h('div', {class: 'legend muted'}, lines.filter((l) => dated.some((x) => x.line === l)).map((l) => h('span', {class: series(l)}, h('i'), lineName(l)))));
+  if (!days.length) box.replaceChildren(h('p', {class: 'muted'}, 'Предстоящих торгов нет'));
+  else box.replaceChildren(h('div', {class: 'legend muted'}, lines.filter((l) => dated.some((x) => x.line === l)).map((l) => h('span', {class: series(l)}, h('i'), lineName(l)))));
   const tip = tooltip(box), L = 78, x = d3.scaleLinear([0, d3.max(days, (q) => count(q)) || 1], [0, Math.max(10, box.clientWidth - L - 30)]);
   const svg = d3.select(box).append('svg').attr('height', days.length * 34).attr('role', 'img').attr('aria-label', 'Лотов по дням: ' + days.map((q) => `${day(q)} ${count(q)}`).join('; '));
   days.forEach((q, i) => {
