@@ -15,7 +15,7 @@
 `MONITOR` является **чистым компонентом Discovery**:
 
 - **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV**.
-- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, общие чистые правила в [`tools/domain_rules.py`](tools/domain_rules.py)) детерминированно выполняет весь цикл Discovery:
+- **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python; парсеры/валидаторы сырых входов выделены в [`tools/monitor_io.py`](tools/monitor_io.py), общие чистые правила — в [`tools/domain_rules.py`](tools/domain_rules.py)) детерминированно выполняет весь цикл Discovery:
   - в строго **read-only** фазах `plan` и `build` проверяет полноту `All (N)`, нормализует даты/пробеги/суммы/статусы торгов, декодирует VIN (с учётом подтверждённых паспортов в `registry/vehicles/` и fallback-валидацией NHTSA vPIC), сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, сверяется с `registry/` и `state/excluded_lots.json`, формирует `LF`-CSV, считает diff и дельты кэшей;
   - в единственной локальной точке записи `publish` (двухфазно, атомарно) записывает **строго слой `MONITOR`**: снапшот `snapshots/<search_id>/`, кэши `state/excluded_lots.json`, `state/vpic_cache.json` и маркер свежести обходов `state/monitor_runs.json` (для `HISTORY` даже при 0 прошедших лотах), VIN-факты в `registry/vehicles/` через монотонный гейткипер `registry.apply_vehicle_facts`, а в `registry/lots/` — видимые (`passing`) лоты (`listing.*`, `last_seen_at`, публичный `sale_status` витрины через `registry.apply_public_auction_state`), перерендер сиблингов при ре-листе `VIN` и точечную синхронизацию подтверждённых на Шаге 3 фактов исключения (`non_insurer` / исключённые вторичные повреждения) в уже существующих карточках (без изменения `decision`/`auction_state`);
   - возвращает точный список `modified_files`, `commit_subject` и `commit_body` для публикации в `main` через самостоятельный компонент `GIT` ([`tools/git_sync.py`](tools/git_sync.py), см. [GIT.md](GIT.md)).
@@ -56,6 +56,7 @@
 | `state/monitor_runs.json` | Маркер последнего успешного обхода по `search_id` (`line`, `last_observed_at`, `total_raw`, `passed_count`; читается `HISTORY` для `is_stale_listing` даже при 0-лотовых прогонах) |
 | `tools/domain_rules.py` | Чистый модуль общих доменных правил без I/O (`decode_vin`, `classify_sale_doc`, `check_damage_exclusions`, `evaluate_vehicle_criteria`) |
 | `tools/git_sync.py` | Самостоятельный компонент `GIT` (`status`, `sync`, `publish` по точному списку файлов без `--autostash` и `force push`, см. [GIT.md](GIT.md)) |
+| `tools/monitor_io.py` | Парсеры TSV/JSON, нормализаторы полей и структурные валидаторы `--raw`/`--details`/отчётов `MONITOR` (зависит только от stdlib + `domain_rules`) |
 | `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `list-searches`, `decode`, `check-rules`) |
 | `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json`, `schemas/monitor_build_report.schema.json`, `schemas/monitor_publish_report.schema.json` | JSON-контракты сырых входов (`--raw`/`--details`) и транспортных отчётов `build`/`publish` |
 

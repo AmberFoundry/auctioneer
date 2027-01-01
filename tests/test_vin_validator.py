@@ -13,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
+import domain_rules  # noqa: E402
 import monitor  # noqa: E402
 import vin_validator  # noqa: E402
 
@@ -181,16 +182,16 @@ class TestVpicFallbackIntegration(unittest.TestCase):
 
     def test_high_confidence_and_possible_trims_never_call_vpic(self) -> None:
         # 1. Known high-confidence Tiguan MY2024 `2` and `M` MUST NOT trigger vPIC
-        d_tig2 = monitor.decode_vin("3VV2B7AX0RM000001", self.tig_rules, horsepower=184)
+        d_tig2 = domain_rules.decode_vin("3VV2B7AX0RM000001", self.tig_rules, horsepower=184)
         self.assertEqual(vin_validator.needs_vpic_fallback(d_tig2), (False, None))
 
         # 2. Known ambiguous Tiguan MY2021 `2` (has possible_trims) MUST NOT trigger vPIC
-        d_t21 = monitor.decode_vin("3VV2B7AX0MM000001", self.tig21_rules, horsepower=184)
+        d_t21 = domain_rules.decode_vin("3VV2B7AX0MM000001", self.tig21_rules, horsepower=184)
         self.assertTrue(d_t21["has_possible_trims"])
         self.assertEqual(vin_validator.needs_vpic_fallback(d_t21), (False, None))
 
         # 3. Audi Q5 MY2021 `EA` IS outside `EA.years: [2022, 2023, 2024]` -> DOES trigger vPIC!
-        d_ea21 = monitor.decode_vin("WA1EAAFY0M2000001", self.q5_rules, horsepower=261)
+        d_ea21 = domain_rules.decode_vin("WA1EAAFY0M2000001", self.q5_rules, horsepower=261)
         self.assertTrue(d_ea21["year_out_of_rule_years"])
         self.assertEqual(vin_validator.needs_vpic_fallback(d_ea21), (True, "year_out_of_rule_years"))
 

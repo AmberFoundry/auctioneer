@@ -16,9 +16,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
+import domain_rules  # noqa: E402
 import git_sync  # noqa: E402
 import mini_yaml  # noqa: E402
 import monitor  # noqa: E402
+import monitor_io  # noqa: E402
 import registry as reg  # noqa: E402
 
 
@@ -79,89 +81,89 @@ class TestDomainRules(unittest.TestCase):
             lids = [r["lot_id"] for r in rows]
             self.assertEqual(lids, sorted(lids), f"{csv_path.name} not sorted by lot_id")
             for row in rows:
-                self.assertRegex(row["lot_id"], monitor.LOT_ID_RE)
-                self.assertRegex(row["vin"].strip().upper(), monitor.VIN_RE)
+                self.assertRegex(row["lot_id"], domain_rules.LOT_ID_RE)
+                self.assertRegex(row["vin"].strip().upper(), domain_rules.VIN_RE)
                 self.assertGreaterEqual(int(row["mileage_k"]), 0)
                 self.assertTrue(0 <= int(row["mileage_conf"]) <= 100)
 
     def test_vin_decoding_q5_q3_tiguan_and_power_mismatch(self) -> None:
-        d = monitor.decode_vin("WA1EAAFY0R2054190", self.q5_rules, horsepower=261)
+        d = domain_rules.decode_vin("WA1EAAFY0R2054190", self.q5_rules, horsepower=261)
         self.assertTrue(d["valid"])
         self.assertEqual(d["formatted_trim"], "Premium Plus 45 TFSI")
         self.assertFalse(d["unknown_vin"])
         self.assertFalse(d["vin_power_mismatch"])
 
-        d_mis = monitor.decode_vin("WA1EAAFY0R2054190", self.q5_rules, horsepower=201)
+        d_mis = domain_rules.decode_vin("WA1EAAFY0R2054190", self.q5_rules, horsepower=201)
         self.assertTrue(d_mis["vin_power_mismatch"])
 
         # BB, E2, G2, 4A, 5A, 6A verified via NHTSA vPIC (2026-12-26)
-        d_bb = monitor.decode_vin("WA1BBAFY5R2035022", self.q5_rules, horsepower=201)
+        d_bb = domain_rules.decode_vin("WA1BBAFY5R2035022", self.q5_rules, horsepower=201)
         self.assertFalse(d_bb["unknown_vin"])
         self.assertEqual(d_bb["formatted_trim"], "Premium Plus 40 TFSI")
 
-        d_g2 = monitor.decode_vin("WA1G2AFY9R2108818", self.q5_rules, horsepower=362)
+        d_g2 = domain_rules.decode_vin("WA1G2AFY9R2108818", self.q5_rules, horsepower=362)
         self.assertFalse(d_g2["unknown_vin"])
         self.assertEqual(d_g2["formatted_trim"], "Premium 55 TFSI e")
 
         for sb_vin in ("WA14AAFY3N2047305", "WA15AAFY0R2000002", "WA16AAFY8P2190293"):
-            d_sb = monitor.decode_vin(sb_vin, self.q5_rules, horsepower=261)
-            self.assertEqual(monitor.check_search_vehicle_filters(d_sb, self.q5_search, 2023, 15), "body_excluded:Sportback")
+            d_sb = domain_rules.decode_vin(sb_vin, self.q5_rules, horsepower=261)
+            self.assertEqual(domain_rules.check_search_vehicle_filters(d_sb, self.q5_search, 2023, 15), "body_excluded:Sportback")
 
-        d_hyb = monitor.decode_vin("WA1F2AFY0R2000003", self.q5_rules, horsepower=362)
+        d_hyb = domain_rules.decode_vin("WA1F2AFY0R2000003", self.q5_rules, horsepower=362)
         self.assertEqual(d_hyb["formatted_trim"], "Prestige 55 TFSI e")
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_hyb, self.q5_search, 2024, 15))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_hyb, self.q5_search, 2024, 15))
 
-        d_q3 = monitor.decode_vin("WA1DECF32R1157505", self.q3_rules, horsepower=228)
+        d_q3 = domain_rules.decode_vin("WA1DECF32R1157505", self.q3_rules, horsepower=228)
         self.assertEqual(d_q3["formatted_trim"], "Premium 45 TFSI")
 
-        d_tig_ok = monitor.decode_vin("3VV8B7AX0RM227198", self.tig_rules, horsepower=184)
+        d_tig_ok = domain_rules.decode_vin("3VV8B7AX0RM227198", self.tig_rules, horsepower=184)
         self.assertEqual(d_tig_ok["formatted_trim"], "SE R-Line Black")
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_tig_ok, self.tig_search, 2024, 14))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_tig_ok, self.tig_search, 2024, 14))
 
-        d_tig_w5 = monitor.decode_vin("3VV5B7AX0RM000001", self.tig_rules, horsepower=184)
+        d_tig_w5 = domain_rules.decode_vin("3VV5B7AX0RM000001", self.tig_rules, horsepower=184)
         self.assertFalse(d_tig_w5["unknown_vin"])
         self.assertEqual(d_tig_w5["formatted_trim"], "Wolfsburg Edition")
         self.assertEqual(d_tig_w5["drive"], "AWD")
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_tig_w5, self.tig_search, 2024, 14))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_tig_w5, self.tig_search, 2024, 14))
 
-        d_tig_s1 = monitor.decode_vin("3VV1B7AX0NM000001", self.tig_rules, horsepower=184)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_tig_s1, self.tig_search, 2022, 20), "drive_excluded:FWD")
+        d_tig_s1 = domain_rules.decode_vin("3VV1B7AX0NM000001", self.tig_rules, horsepower=184)
+        self.assertEqual(domain_rules.check_search_vehicle_filters(d_tig_s1, self.tig_search, 2022, 20), "drive_excluded:FWD")
 
-        d_tig_fwd = monitor.decode_vin("3VV3B7AX0PM000001", self.tig_rules, horsepower=184)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_tig_fwd, self.tig_search, 2023, 20), "drive_excluded:FWD")
+        d_tig_fwd = domain_rules.decode_vin("3VV3B7AX0PM000001", self.tig_rules, horsepower=184)
+        self.assertEqual(domain_rules.check_search_vehicle_filters(d_tig_fwd, self.tig_search, 2023, 20), "drive_excluded:FWD")
 
         # VW Tiguan MY2021 (official NHTSA vPIC): pos4=4 -> SEL Premium R-Line AWD (keep),
         # pos4=2 -> ambiguous SE / SE R-Line Black / SEL AWD (keep as unknown with visual/sticker hint!),
         # pos4=3 -> FWD (exclude), pos4=0 -> S AWD (exclude)
-        d_t21_selp = monitor.decode_vin("3VV4B7AX0MM000001", self.tig21_rules, horsepower=184)
+        d_t21_selp = domain_rules.decode_vin("3VV4B7AX0MM000001", self.tig21_rules, horsepower=184)
         self.assertEqual(d_t21_selp["formatted_trim"], "SEL Premium R-Line")
         self.assertEqual(d_t21_selp["drive"], "AWD")
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_t21_selp, self.tig21_search, 2021, 30))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_t21_selp, self.tig21_search, 2021, 30))
 
-        d_t21_ambig = monitor.decode_vin("3VV2B7AX0MM000001", self.tig21_rules, horsepower=184)
+        d_t21_ambig = domain_rules.decode_vin("3VV2B7AX0MM000001", self.tig21_rules, horsepower=184)
         self.assertTrue(d_t21_ambig["unknown_vin"])
         self.assertEqual(d_t21_ambig["formatted_trim"], "unknown")
         self.assertEqual(d_t21_ambig["drive"], "AWD")
         self.assertTrue(any("255/40 R20" in w for w in d_t21_ambig["warnings"]))
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_t21_ambig, self.tig21_search, 2021, 30))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_t21_ambig, self.tig21_search, 2021, 30))
 
-        d_t21_fwd = monitor.decode_vin("3VV3B7AX0MM000001", self.tig21_rules, horsepower=184)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_t21_fwd, self.tig21_search, 2021, 30), "drive_excluded:FWD")
+        d_t21_fwd = domain_rules.decode_vin("3VV3B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertEqual(domain_rules.check_search_vehicle_filters(d_t21_fwd, self.tig21_search, 2021, 30), "drive_excluded:FWD")
 
-        d_t21_s = monitor.decode_vin("3VV0B7AX0MM000001", self.tig21_rules, horsepower=184)
-        self.assertEqual(monitor.check_search_vehicle_filters(d_t21_s, self.tig21_search, 2021, 30), "trim_excluded:S")
+        d_t21_s = domain_rules.decode_vin("3VV0B7AX0MM000001", self.tig21_rules, horsepower=184)
+        self.assertEqual(domain_rules.check_search_vehicle_filters(d_t21_s, self.tig21_search, 2021, 30), "trim_excluded:S")
 
-        d_unk = monitor.decode_vin("WA1ZZCF32R1157505", self.q3_rules, horsepower=228)
+        d_unk = domain_rules.decode_vin("WA1ZZCF32R1157505", self.q3_rules, horsepower=228)
         self.assertTrue(d_unk["unknown_vin"])
         self.assertEqual(d_unk["formatted_trim"], "unknown")
-        self.assertIsNone(monitor.check_search_vehicle_filters(d_unk, self.q3_search, 2024, 15))
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(d_unk, self.q3_search, 2024, 15))
 
     def test_sale_doc_and_seller_matrix(self) -> None:
-        self.assertEqual(monitor.classify_sale_doc("Salvage (OH)", self.common), "salvage")
-        self.assertEqual(monitor.classify_sale_doc("MV-907A (NY)", self.common), "salvage")
-        self.assertEqual(monitor.classify_sale_doc("Clear claim paid (WI)", self.common), "clean")
-        self.assertEqual(monitor.classify_sale_doc("Junk bill of sale (CA)", self.common), "parts_only")
-        self.assertEqual(monitor.classify_sale_doc("SM (NY)", self.common), "unverified")
+        self.assertEqual(domain_rules.classify_sale_doc("Salvage (OH)", self.common), "salvage")
+        self.assertEqual(domain_rules.classify_sale_doc("MV-907A (NY)", self.common), "salvage")
+        self.assertEqual(domain_rules.classify_sale_doc("Clear claim paid (WI)", self.common), "clean")
+        self.assertEqual(domain_rules.classify_sale_doc("Junk bill of sale (CA)", self.common), "parts_only")
+        self.assertEqual(domain_rules.classify_sale_doc("SM (NY)", self.common), "unverified")
 
         ev = monitor.evaluate_seller("Progressive Casualty Insurance", True, "clean", self.common)
         self.assertEqual(ev["decision"], "keep")
@@ -190,7 +192,7 @@ class TestDomainRules(unittest.TestCase):
             "SC (Newfoundland and Labrador)",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "salvage")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "salvage")
 
         for sd in (
             "CT (Arizona)",
@@ -200,7 +202,7 @@ class TestDomainRules(unittest.TestCase):
             "CT (OK)",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "clean")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "clean")
 
         for sd in (
             "SM (New York)",
@@ -208,7 +210,7 @@ class TestDomainRules(unittest.TestCase):
             "BS (Washington)",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "unverified")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "unverified")
 
         # Real composite strings with non-trailing parentheses
         for sd in (
@@ -216,7 +218,7 @@ class TestDomainRules(unittest.TestCase):
             "Salvage (Massachusetts) - repairable-collision",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "salvage")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "salvage")
 
         # Guard against naive paren stripping: never strip non-jurisdiction notes or parts_only markers
         for sd in (
@@ -226,7 +228,7 @@ class TestDomainRules(unittest.TestCase):
             "Clear (Parts Only) (CA)",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "parts_only")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "parts_only")
 
         for sd in (
             "CT (Unknown Status)",
@@ -234,10 +236,10 @@ class TestDomainRules(unittest.TestCase):
             "CT (ZZ)",
         ):
             with self.subTest(sale_doc=sd):
-                self.assertEqual(monitor.classify_sale_doc(sd, self.common), "unverified")
+                self.assertEqual(domain_rules.classify_sale_doc(sd, self.common), "unverified")
 
         # Seller evaluation combined with full-state sale_doc classification
-        ct_az_cls = monitor.classify_sale_doc("CT (Arizona)", self.common)
+        ct_az_cls = domain_rules.classify_sale_doc("CT (Arizona)", self.common)
         ev_no_info_ct = monitor.evaluate_seller("No information", True, ct_az_cls, self.common)
         self.assertEqual(ev_no_info_ct["decision"], "exclude")
         self.assertEqual(ev_no_info_ct["exclude_reason"], "seller_no_info_clean_title")
@@ -247,15 +249,15 @@ class TestDomainRules(unittest.TestCase):
         self.assertIn("check_doc", ev_ins_ct["flags"])
         self.assertNotIn("doc_unverified", ev_ins_ct["flags"])
 
-        sc_ca_cls = monitor.classify_sale_doc("SC (California)", self.common)
+        sc_ca_cls = domain_rules.classify_sale_doc("SC (California)", self.common)
         ev_geico_sc = monitor.evaluate_seller("Geico", True, sc_ca_cls, self.common)
         self.assertEqual(ev_geico_sc["decision"], "keep")
         self.assertEqual(ev_geico_sc["flags"], [])
 
     def test_damage_exclusions_primary_and_secondary(self) -> None:
-        self.assertTrue(monitor.check_damage_exclusions("Collision", "Front end", "Water/Flood", self.common, self.q5_search)[0])
-        self.assertTrue(monitor.check_damage_exclusions("Rollover", "Front end", None, self.common, self.q5_search)[0])
-        self.assertFalse(monitor.check_damage_exclusions("Collision", "Front end", "Rear", self.common, self.q5_search)[0])
+        self.assertTrue(domain_rules.check_damage_exclusions("Collision", "Front end", "Water/Flood", self.common, self.q5_search)[0])
+        self.assertTrue(domain_rules.check_damage_exclusions("Rollover", "Front end", None, self.common, self.q5_search)[0])
+        self.assertFalse(domain_rules.check_damage_exclusions("Collision", "Front end", "Rear", self.common, self.q5_search)[0])
 
 
 class TestMileageParser(unittest.TestCase):
@@ -303,7 +305,7 @@ class TestMileageParser(unittest.TestCase):
         ]
         for raw_text, expected_tuple, expected_k in cases:
             with self.subTest(raw=raw_text):
-                parsed = monitor._parse_mileage_str(raw_text)
+                parsed = monitor_io._parse_mileage_str(raw_text)
                 self.assertEqual(parsed, expected_tuple)
                 odo_mi, mk, _status = parsed
                 # Contract: at most one numeric slot is populated
@@ -313,12 +315,12 @@ class TestMileageParser(unittest.TestCase):
     def test_parse_mileage_empty_na_and_numeric_inputs(self) -> None:
         for empty in (None, "", "-", "—", "---", "N/A", "n/a", True):
             with self.subTest(val=empty):
-                self.assertEqual(monitor._parse_mileage_str(empty), (None, None, None))
-        self.assertEqual(monitor._parse_mileage_str(45779), (45779, None, None))
-        self.assertEqual(monitor._parse_mileage_str(1000), (1000, None, None))
-        self.assertEqual(monitor._parse_mileage_str(46), (None, 46.0, None))
-        self.assertEqual(monitor._parse_mileage_str(47.4), (None, 47.4, None))
-        self.assertEqual(monitor._parse_mileage_str(0), (None, 0.0, None))
+                self.assertEqual(monitor_io._parse_mileage_str(empty), (None, None, None))
+        self.assertEqual(monitor_io._parse_mileage_str(45779), (45779, None, None))
+        self.assertEqual(monitor_io._parse_mileage_str(1000), (1000, None, None))
+        self.assertEqual(monitor_io._parse_mileage_str(46), (None, 46.0, None))
+        self.assertEqual(monitor_io._parse_mileage_str(47.4), (None, 47.4, None))
+        self.assertEqual(monitor_io._parse_mileage_str(0), (None, 0.0, None))
 
     def test_load_raw_details_input_preserves_odometer_mi_and_mileage_k(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="auctioneer-odo-"))
@@ -331,7 +333,7 @@ class TestMileageParser(unittest.TestCase):
             "1-80000002\tWA1CAAFY7R2000902\t44.4k mi Not Actual\tNone\n",
             encoding="utf-8",
         )
-        loaded_tsv = monitor.load_raw_details_input(det_tsv)
+        loaded_tsv = monitor_io.load_raw_details_input(det_tsv)
         l1, l2 = loaded_tsv["lots"]
         self.assertEqual(l1.get("odometer_mi"), 44600)
         self.assertIsNone(l1.get("mileage_k"))
@@ -352,7 +354,7 @@ class TestMileageParser(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        loaded_json = monitor.load_raw_details_input(det_json)
+        loaded_json = monitor_io.load_raw_details_input(det_json)
         j1, j2 = loaded_json["lots"]
         self.assertEqual(j1.get("odometer_mi"), 44600)
         self.assertIsNone(j1.get("mileage_k"))
@@ -582,18 +584,18 @@ class TestEndToEndPipeline(unittest.TestCase):
         from datetime import datetime, timezone
 
         ref_dec = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
-        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Fri 02 Jan, 18:30 GMT+4", ref_dt=ref_dec), "2027-01-02 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 GMT+1", ref_dt=ref_dec), "2026-12-23 15:00")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Fri 02 Jan, 18:30 GMT+4", ref_dt=ref_dec), "2027-01-02 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Dec 28, 18:30 GMT+4", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 GMT+1", ref_dt=ref_dec), "2026-12-23 15:00")
 
-        self.assertEqual(monitor.normalize_sale_status("Opened auction"), "upcoming")
-        self.assertEqual(monitor.normalize_sale_status("Pre-bid"), "upcoming")
-        self.assertEqual(monitor.normalize_sale_status("On approval"), "on_approval")
-        self.assertEqual(monitor.normalize_sale_status("Not sold"), "ended")
-        self.assertEqual(monitor.normalize_sale_status("Live now"), "live")
-        self.assertEqual(monitor.normalize_sale_status("Sold"), "sold")
-        self.assertEqual(monitor.normalize_sale_status("Archived"), "archived")
+        self.assertEqual(monitor_io.normalize_sale_status("Opened auction"), "upcoming")
+        self.assertEqual(monitor_io.normalize_sale_status("Pre-bid"), "upcoming")
+        self.assertEqual(monitor_io.normalize_sale_status("On approval"), "on_approval")
+        self.assertEqual(monitor_io.normalize_sale_status("Not sold"), "ended")
+        self.assertEqual(monitor_io.normalize_sale_status("Live now"), "live")
+        self.assertEqual(monitor_io.normalize_sale_status("Sold"), "sold")
+        self.assertEqual(monitor_io.normalize_sale_status("Archived"), "archived")
 
         # Raw TSV with bid.cars UI date (no year) + "Opened auction" status
         raw_ui = self.tmp / "raw_ui.tsv"
@@ -603,7 +605,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             "0-46616776\tWA1EAAFY0R2054190\t261HP\t15k\tArbella Insurance Company\tyes\tSalvage (MA)\tyes\tBoston South (MA)\tCollision | Left front\tRun and Drive\t$12,740 – $19,430\tMon 28 Dec, 18:30 GMT+4\t$0\t\tOpened auction\n",
             encoding="utf-8",
         )
-        loaded_ui = monitor.load_raw_search_input(raw_ui)
+        loaded_ui = monitor_io.load_raw_search_input(raw_ui)
         self.assertEqual(loaded_ui["lots"][0]["auction_start_gmt"], "2026-12-28 14:30")
         self.assertEqual(loaded_ui["lots"][0]["sale_status"], "upcoming")
 
@@ -614,15 +616,15 @@ class TestEndToEndPipeline(unittest.TestCase):
             "lot_id\tvin\thp\tmileage\tseller\tseller_approved\tsale_doc\texport_ok\tlocation\tdamage\tstatus\test\tauction_start\tbid\tbuy_now\tsale_status\turl\n",
             encoding="utf-8",
         )
-        loaded_empty = monitor.load_raw_search_input(empty_tsv)
-        code, err = monitor.validate_raw_search(loaded_empty)
+        loaded_empty = monitor_io.load_raw_search_input(empty_tsv)
+        code, err = monitor_io.validate_raw_search(loaded_empty)
         self.assertEqual(code, monitor.EXIT_OK, err)
         self.assertEqual(loaded_empty["lots"], [])
 
         # Bare JSON list for details is wrapped safely without AttributeError
         bare_det = self.tmp / "bare_details.json"
         bare_det.write_text(json.dumps([{"lot_id": "1-81111111", "status": "ok", "seller": "Geico", "seller_approved": True}]), encoding="utf-8")
-        loaded_det = monitor.load_raw_details_input(bare_det)
+        loaded_det = monitor_io.load_raw_details_input(bare_det)
         self.assertEqual(len(loaded_det["lots"]), 1)
         self.assertEqual(loaded_det["lots"][0]["lot_id"], "1-81111111")
 
@@ -1136,13 +1138,13 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         # 2) Extended timezone & AM/PM parsing
         ref_dec = datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 20:00 UTC+5:30", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 10:30 EST", ref_dt=ref_dec), "2026-12-28 15:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 2026 2:30 PM CDT", ref_dt=ref_dec), "2026-12-28 19:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 CET", ref_dt=ref_dec), "2026-12-23 15:00")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Dec 28, 12:30 PM EST", ref_dt=ref_dec), "2026-12-28 17:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 20:00 UTC+5:30", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 10:30 EST", ref_dt=ref_dec), "2026-12-28 15:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Dec 28, 2026 2:30 PM CDT", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Wed 23 Dec 2026, 16:00 CET", ref_dt=ref_dec), "2026-12-23 15:00")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+04:00", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Dec 28, 12:30 PM EST", ref_dt=ref_dec), "2026-12-28 17:30")
 
     def test_build_detail_layout_error_and_not_found_and_publish_summaries(self) -> None:
         import contextlib
@@ -1883,7 +1885,7 @@ class TestEndToEndPipeline(unittest.TestCase):
             "1-92000001\tWA1CAAFY5R2002001\t\t\t\t\tNOT_FOUND\n",
             encoding="utf-8",
         )
-        loaded_nf_upper = monitor.load_raw_details_input(det_nf_upper)
+        loaded_nf_upper = monitor_io.load_raw_details_input(det_nf_upper)
         self.assertEqual(len(loaded_nf_upper["lots"]), 1)
         self.assertEqual(loaded_nf_upper["lots"][0]["status"], "not_found")
         self.assertNotIn("vehicle_status", loaded_nf_upper["lots"][0])
@@ -3280,10 +3282,10 @@ class TestEndToEndPipeline(unittest.TestCase):
 
     def test_c3_unknown_sale_status_preserves_existing_auction_state_and_defaults_new_to_upcoming(self) -> None:
         # Unit checks for normalize_sale_status and _map_sale_status_to_auction_state
-        self.assertEqual(monitor.normalize_sale_status("Timed auction"), "upcoming")
-        self.assertEqual(monitor.normalize_sale_status("Future"), "upcoming")
-        self.assertEqual(monitor.normalize_sale_status("Buy Now"), "upcoming")
-        self.assertEqual(monitor.normalize_sale_status("Weird unrecognized badge"), "unknown")
+        self.assertEqual(monitor_io.normalize_sale_status("Timed auction"), "upcoming")
+        self.assertEqual(monitor_io.normalize_sale_status("Future"), "upcoming")
+        self.assertEqual(monitor_io.normalize_sale_status("Buy Now"), "upcoming")
+        self.assertEqual(monitor_io.normalize_sale_status("Weird unrecognized badge"), "unknown")
         self.assertIsNone(monitor._map_sale_status_to_auction_state(None))
         self.assertIsNone(monitor._map_sale_status_to_auction_state(""))
         self.assertIsNone(monitor._map_sale_status_to_auction_state("unknown"))
@@ -3395,7 +3397,7 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         # Also verify line mismatch guard in _apply_vehicle_passport_override
         common_rules, q5_search, q5_rules = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
-        d_high = monitor.decode_vin(vin_override, q5_rules, horsepower=261)
+        d_high = domain_rules.decode_vin(vin_override, q5_rules, horsepower=261)
         self.assertEqual(d_high["trim"], "Premium")
         d_wrong_line = monitor._apply_vehicle_passport_override(
             d_high,
@@ -3616,21 +3618,21 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         # 1) normalize_auction_start_gmt: ISO numeric offsets, 4-digit GMT/UTC offsets, garbage -> None
         ref_dec = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28T14:30:00+04:00", ref_dt=ref_dec), "2026-12-28 10:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 -05:00", ref_dt=ref_dec), "2026-12-28 19:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 10:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("2026-12-28 14:30 UTC-0500", ref_dt=ref_dec), "2026-12-28 19:30")
-        self.assertEqual(monitor.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 14:30")
-        self.assertIsNone(monitor.normalize_auction_start_gmt("Tomorrow 10am", ref_dt=ref_dec))
-        self.assertIsNone(monitor.normalize_auction_start_gmt("2026-02-30 14:30 GMT", ref_dt=ref_dec))
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28T14:30:00+04:00", ref_dt=ref_dec), "2026-12-28 10:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 14:30 -05:00", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 14:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 10:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("2026-12-28 14:30 UTC-0500", ref_dt=ref_dec), "2026-12-28 19:30")
+        self.assertEqual(monitor_io.normalize_auction_start_gmt("Mon 28 Dec, 18:30 GMT+0400", ref_dt=ref_dec), "2026-12-28 14:30")
+        self.assertIsNone(monitor_io.normalize_auction_start_gmt("Tomorrow 10am", ref_dt=ref_dec))
+        self.assertIsNone(monitor_io.normalize_auction_start_gmt("2026-02-30 14:30 GMT", ref_dt=ref_dec))
 
         # 2) check_search_vehicle_filters: min odometer bound + engine="unknown" guard
         common_rules, q5_search, q5_rules = monitor.load_configs(self.tmp, "audi-q5-2021-2024")
         scfg_min = json.loads(json.dumps(q5_search))
         scfg_min["site"]["odometer_mi"] = [10000, 75000]
         dec_unk_eng = {"trim": "Premium", "engine": "unknown", "body": "SUV", "drive": "AWD"}
-        self.assertEqual(monitor.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 5), "mileage_under_min:5k")
-        self.assertIsNone(monitor.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 10))
+        self.assertEqual(domain_rules.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 5), "mileage_under_min:5k")
+        self.assertIsNone(domain_rules.check_search_vehicle_filters(dec_unk_eng, scfg_min, 2024, 10))
 
         # 3) evaluate_lots: seller="any" skips insurer exclusion + year conflict warns and uses VIN year
         scfg_any = json.loads(json.dumps(q5_search))
@@ -4044,6 +4046,8 @@ class TestEndToEndPipeline(unittest.TestCase):
         tree = ast.parse(source, filename=str(src_path))
 
         imported_modules: set[str] = set()
+        from_imported_tool_modules: set[str] = set()
+        defined_funcs: set[str] = set()
         called_names: set[str] = set()
         disappeared_gatekeeper_calls: list[int] = []
 
@@ -4053,7 +4057,12 @@ class TestEndToEndPipeline(unittest.TestCase):
                     imported_modules.add(alias.name.split(".")[0])
             elif isinstance(node, ast.ImportFrom):
                 if node.module:
-                    imported_modules.add(node.module.split(".")[0])
+                    mod_root = node.module.split(".")[0]
+                    imported_modules.add(mod_root)
+                    if mod_root in {"monitor_io", "domain_rules", "mini_yaml"}:
+                        from_imported_tool_modules.add(mod_root)
+            elif isinstance(node, ast.FunctionDef):
+                defined_funcs.add(node.name)
             elif isinstance(node, ast.Call):
                 fn = node.func
                 fname: str | None = None
@@ -4071,6 +4080,40 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         self.assertNotIn("thumbs", imported_modules)
         self.assertNotIn("subprocess", imported_modules)
+        self.assertIn("monitor_io", imported_modules)
+        self.assertEqual(
+            from_imported_tool_modules,
+            set(),
+            f"monitor.py must use qualified imports without proxy re-exports: {from_imported_tool_modules}",
+        )
+        self.assertNotIn("_format_vehicle_trim", defined_funcs, "monitor.py must use registry.trim_display instead of duplicating _format_vehicle_trim")
+
+        # No proxy re-exports of extracted monitor_io parsers/validators or domain_rules functions/constants
+        forbidden_reexports = {
+            "load_raw_search_input",
+            "load_raw_details_input",
+            "validate_raw_search",
+            "validate_raw_details",
+            "normalize_auction_start_gmt",
+            "normalize_sale_status",
+            "_parse_mileage_str",
+            "_parse_usd_int",
+            "decode_vin",
+            "classify_sale_doc",
+            "check_damage_exclusions",
+            "check_search_vehicle_filters",
+            "evaluate_vehicle_criteria",
+            "find_damage_exclusions",
+            "LOT_ID_RE",
+            "VIN_RE",
+            "ISO3779_VIN_YEAR_CODES",
+            "load_yaml_file",
+        }
+        leaked = sorted(sym for sym in forbidden_reexports if hasattr(monitor, sym))
+        self.assertEqual(leaked, [], f"monitor.py must not proxy-re-export symbols: {leaked}")
+
+        for code_name in ("EXIT_OK", "EXIT_ERROR", "EXIT_INCOMPLETE", "EXIT_BLOCKED", "EXIT_LAYOUT", "EXIT_AUDIT_FAIL"):
+            self.assertEqual(getattr(monitor, code_name), getattr(monitor_io, code_name))
 
         forbidden_calls = {
             "load_scoring_config",
@@ -4093,7 +4136,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         import board
         import git_sync
 
-        common = monitor.load_yaml_file(REPO_ROOT / "rules" / "common.yaml")
+        common = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "common.yaml")
 
         # 1) M-P0-1 + M-P1-6: Non-insurance Company, Updating, and expanded clean_patterns
         self.assertEqual(
@@ -4114,16 +4157,16 @@ class TestEndToEndPipeline(unittest.TestCase):
             "Dis/dlr/exp only clean title (CA)",
             "Regular (South Dakota)",
         ):
-            self.assertEqual(monitor.classify_sale_doc(clean_doc, common), "clean", clean_doc)
-        self.assertEqual(monitor.classify_sale_doc("Cert of title-salvage (OH)", common), "salvage")
+            self.assertEqual(domain_rules.classify_sale_doc(clean_doc, common), "clean", clean_doc)
+        self.assertEqual(domain_rules.classify_sale_doc("Cert of title-salvage (OH)", common), "salvage")
 
         # 2) M-P1-4: _parse_usd_int with space/NBSP thousands and negative guard
-        self.assertEqual(monitor._parse_usd_int("7 100 USD"), 7100)
-        self.assertEqual(monitor._parse_usd_int("7\u00a0100"), 7100)
-        self.assertEqual(monitor._parse_usd_int("$7,100.00"), 7100)
-        self.assertEqual(monitor._parse_usd_int("$0"), 0)
-        self.assertIsNone(monitor._parse_usd_int("-$100"))
-        self.assertIsNone(monitor._parse_usd_int(-50))
+        self.assertEqual(monitor_io._parse_usd_int("7 100 USD"), 7100)
+        self.assertEqual(monitor_io._parse_usd_int("7\u00a0100"), 7100)
+        self.assertEqual(monitor_io._parse_usd_int("$7,100.00"), 7100)
+        self.assertEqual(monitor_io._parse_usd_int("$0"), 0)
+        self.assertIsNone(monitor_io._parse_usd_int("-$100"))
+        self.assertIsNone(monitor_io._parse_usd_int(-50))
 
         # 3) M-P1-5 + M-P1-4 diagnostics: raw fields (auction_start_raw, primary_damage, vehicle_status, airbags, keys)
         #    + invalid_vin_rows, missing_mileage_rows, unparsed_date_rows

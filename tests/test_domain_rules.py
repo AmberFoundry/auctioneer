@@ -54,6 +54,32 @@ class TestImportDagInvariants(unittest.TestCase):
                 f"{py_path.name} must not import monitor (use domain_rules / registry instead)",
             )
 
+    def test_monitor_io_only_imports_stdlib_and_domain_rules(self) -> None:
+        tool_modules = {p.stem for p in TOOLS_DIR.glob("*.py") if p.stem not in {"monitor_io", "domain_rules"}}
+        imported = _extract_imported_modules(TOOLS_DIR / "monitor_io.py")
+        self.assertEqual(
+            imported & tool_modules,
+            set(),
+            f"monitor_io.py must only import stdlib + domain_rules (found tools/*: {imported & tool_modules})",
+        )
+        forbidden_modules = {"subprocess", "urllib", "http", "socket", "shutil", "tempfile"}
+        self.assertEqual(
+            imported & forbidden_modules,
+            set(),
+            f"monitor_io.py must not import network/process modules: {imported & forbidden_modules}",
+        )
+
+    def test_only_monitor_imports_monitor_io(self) -> None:
+        for py_path in sorted(TOOLS_DIR.glob("*.py")):
+            if py_path.stem in {"monitor", "monitor_io"}:
+                continue
+            imported = _extract_imported_modules(py_path)
+            self.assertNotIn(
+                "monitor_io",
+                imported,
+                f"{py_path.name} must not import monitor_io (internal to MONITOR)",
+            )
+
 
 class TestPureDomainRules(unittest.TestCase):
     @classmethod
