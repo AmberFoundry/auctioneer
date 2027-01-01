@@ -35,9 +35,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import domain_rules  # noqa: E402
+import media_sources as ms  # noqa: E402
 from mini_yaml import load_yaml_file  # noqa: E402
 import registry as reg  # noqa: E402
-import thumbs  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -473,16 +473,16 @@ def fetch_triage_photos(
     *,
     out_dir: Path,
     max_photos: int = 20,
-    timeout: float = thumbs.DEFAULT_TIMEOUT_SEC,
+    timeout: float = ms.DEFAULT_TIMEOUT_SEC,
     delay_sec: float = 0.2,
-    vinscan_fetcher: thumbs.HtmlFetcherFn | None = None,
-    bid_rider_fetcher: thumbs.HtmlFetcherFn | None = None,
-    bytes_fetcher: thumbs.BytesFetcherFn | None = None,
+    vinscan_fetcher: ms.HtmlFetcherFn | None = None,
+    bid_rider_fetcher: ms.HtmlFetcherFn | None = None,
+    bytes_fetcher: ms.BytesFetcherFn | None = None,
 ) -> dict[str, Any]:
     """Download high-res gallery photos for triage targets via VinScan.ge / Bid Rider SSR (no browser)."""
-    vs_fetch = vinscan_fetcher or (lambda v: thumbs.default_fetch_vinscan_html(v, timeout=timeout))
-    br_fetch = bid_rider_fetcher or (lambda v: thumbs.default_fetch_bid_rider_html(v, timeout=timeout))
-    img_fetch = bytes_fetcher or (lambda u: thumbs.default_fetch_bytes(u, timeout=timeout))
+    vs_fetch = vinscan_fetcher or (lambda v: ms.default_fetch_vinscan_html(v, timeout=timeout))
+    br_fetch = bid_rider_fetcher or (lambda v: ms.default_fetch_bid_rider_html(v, timeout=timeout))
+    img_fetch = bytes_fetcher or (lambda u: ms.default_fetch_bytes(u, timeout=timeout))
 
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -504,7 +504,7 @@ def fetch_triage_photos(
         try:
             http_code, html_text = vs_fetch(vin)
             if http_code == 200:
-                vs_parsed = thumbs.parse_vinscan_gallery_html(
+                vs_parsed = ms.parse_vinscan_gallery_html(
                     html_text,
                     expected_vin=vin,
                     expected_lot_id=lid,
@@ -528,7 +528,7 @@ def fetch_triage_photos(
             try:
                 br_code, br_html = br_fetch(vin)
                 if br_code == 200:
-                    br_parsed = thumbs.parse_bid_rider_gallery_html(
+                    br_parsed = ms.parse_bid_rider_gallery_html(
                         br_html,
                         expected_vin=vin,
                         expected_lot_id=lid,
@@ -582,7 +582,7 @@ def fetch_triage_photos(
                     raw_bytes = img_fetch(cand_url)
                 except Exception:
                     continue
-                ext = thumbs.detect_image_ext(raw_bytes)
+                ext = ms.detect_image_ext(raw_bytes)
                 if not ext:
                     continue
                 fpath = lot_dir / f"{len(saved_files) + 1:02d}{ext}"
@@ -735,7 +735,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sp_fetch.add_argument("--allow-suspended", action="store_true", help="Include new lots from suspended searches")
     sp_fetch.add_argument("--out-dir", required=True, help="Output directory for downloaded photos (use scratch/TEMP, never repo)")
     sp_fetch.add_argument("--max-photos", type=int, default=20, help="Maximum photos to download per lot (default: 20)")
-    sp_fetch.add_argument("--timeout", type=float, default=thumbs.DEFAULT_TIMEOUT_SEC, help="HTTP timeout in seconds")
+    sp_fetch.add_argument("--timeout", type=float, default=ms.DEFAULT_TIMEOUT_SEC, help="HTTP timeout in seconds")
     sp_fetch.add_argument("--delay", type=float, default=0.2, help="Polite delay between lots in seconds (default: 0.2)")
     sp_fetch.add_argument("--out", default=None, help="Optional output path for photo manifest JSON")
     sp_fetch.set_defaults(func=cmd_fetch_photos)

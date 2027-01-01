@@ -59,6 +59,8 @@ GMT_DATETIME_RE = re.compile(
 
 ALLOWED_THUMB_HOSTS = ("vis.iaai.com", "cs.copart.com", "vinscan.ge")
 LOCAL_THUMB_RE = re.compile(r"^thumbs/[01]-\d+\.webp$")
+LOCAL_THUMB_FILE_RE = re.compile(r"^[01]-\d+\.webp$")
+MAX_LOCAL_THUMB_BYTES = 100_000
 MEDIA_SOURCES = ("vinscan", "bid_rider", "local_webp")
 SELLER_STATUSES = ("insurer", "likely_insurance", "non_insurer", "unverified")
 
@@ -197,11 +199,18 @@ def load_scoring_config(repo_root: Path) -> dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
+def is_webp_bytes(data: bytes) -> bool:
+    """Return True iff `data` begins with a valid RIFF/WEBP container header."""
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
 def validate_thumb_ref(
     ref: Any,
     *,
     repo_root: Path | None = None,
     check_local_exists: bool = False,
+    expected_lot_id: str | None = None,
+    check_local_webp: bool = False,
 ) -> str | None:
     """Validate a `thumb_url` or `thumb_fallback_url` reference. Returns None if valid."""
     if ref is None:
@@ -209,8 +218,8 @@ def validate_thumb_ref(
     if not isinstance(ref, str) or not ref.strip():
         return f"invalid thumbnail reference `{ref!r}`"
     s = ref.strip()
-    if s != ref or any(ch.isspace() for ch in s):
-        return f"thumbnail reference contains whitespace: `{ref!r}`"
+    if s != ref or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return f"thumbnail reference contains whitespace or control chars: `{ref!r}`"
 
     if s.startswith("https://"):
         parsed = urllib.parse.urlparse(s)
@@ -219,19 +228,197 @@ def validate_thumb_ref(
             return f"disallowed thumbnail host `{host}` (allowed: {', '.join(ALLOWED_THUMB_HOSTS)})"
         if not parsed.path or parsed.path == "/":
             return f"thumbnail URL missing path: `{s}`"
+        if expected_lot_id:
+            if expected_lot_id.startswith("0-") and host == "cs.copart.com":
+                return f"thumbnail host `{host}` mismatches IAAI lot_id `{expected_lot_id}`"
+            if expected_lot_id.startswith("1-") and host == "vis.iaai.com":
+                return f"thumbnail host `{host}` mismatches Copart lot_id `{expected_lot_id}`"
         return None
 
     if LOCAL_THUMB_RE.fullmatch(s):
+        if expected_lot_id and s != f"thumbs/{expected_lot_id}.webp":
+            return f"local thumbnail `{s}` does not match lot_id `{expected_lot_id}`"
         if check_local_exists and repo_root is not None:
             local_file = repo_root / "docs" / s
             if not local_file.is_file():
                 return f"local thumbnail file missing: `docs/{s}`"
+            if check_local_webp:
+                raw = local_file.read_bytes()
+                if not raw:
+                    return f"local thumbnail file is empty: `docs/{s}`"
+                if len(raw) > MAX_LOCAL_THUMB_BYTES:
+                    return (
+                        f"local thumbnail exceeds {MAX_LOCAL_THUMB_BYTES} bytes "
+                        f"({len(raw)} bytes): `docs/{s}`"
+                    )
+                if not is_webp_bytes(raw):
+                    return f"local thumbnail is not valid WebP bytes: `docs/{s}`"
         return None
 
     return (
         f"invalid thumbnail reference `{s}` "
         f"(expected https:// on {', '.join(ALLOWED_THUMB_HOSTS)} or `thumbs/<lot_id>.webp`)"
     )
+
+
+def validate_lot_media(
+    media: Any,
+    *,
+    lot_id: str | None = None,
+    repo_root: Path | None = None,
+    check_local_exists: bool = False,
+    check_local_webp: bool = False,
+) -> list[str]:
+    """Validate a lot `media` block against schema, allowlist, source, and lot_id invariants."""
+    if media is None:
+        return []
+    if not isinstance(media, dict):
+        return ["`media` must be a mapping or null"]
+
+    errors: list[str] = []
+    extra = sorted(set(media.keys()) - MEDIA_KEYS_V3)
+    if extra:
+        errors.append(f"unexpected media key(s): {extra}")
+    missing = sorted(MEDIA_KEYS_V3 - set(media.keys()))
+    if missing:
+        errors.append(f"missing required media key(s): {missing}")
+
+    tu = media.get("thumb_url")
+    tf = media.get("thumb_fallback_url")
+    msrc = media.get("source")
+    resolved_at = media.get("resolved_at")
+
+    if msrc is not None and msrc not in MEDIA_SOURCES:
+        errors.append(f"media.source invalid: `{msrc}` (allowed: {MEDIA_SOURCES})")
+
+    for fld, val in (("thumb_url", tu), ("thumb_fallback_url", tf)):
+        err = validate_thumb_ref(
+            val,
+            repo_root=repo_root,
+            check_local_exists=check_local_exists,
+            expected_lot_id=lot_id,
+            check_local_webp=check_local_webp,
+        )
+        if err:
+            errors.append(f"media.{fld}: {err}")
+
+    if resolved_at is not None:
+        parsed_ra = parse_gmt_datetime(resolved_at) if isinstance(resolved_at, str) else None
+        if parsed_ra is None or not parsed_ra[1]:
+            errors.append(f"media.resolved_at must be a valid ISO-8601 UTC timestamp, got `{resolved_at!r}`")
+
+    if tu is None:
+        if any(x is not None for x in (tf, msrc, resolved_at)):
+            errors.append("media.thumb_url is null while thumb_fallback_url/source/resolved_at is set")
+    else:
+        if msrc is None:
+            errors.append("media.source is required when media.thumb_url is set")
+        if resolved_at is None:
+            errors.append("media.resolved_at is required when media.thumb_url is set")
+        if msrc == "local_webp":
+            if not (isinstance(tu, str) and tu.startswith("thumbs/")):
+                errors.append("media.source=`local_webp` requires local `thumbs/<lot_id>.webp` thumb_url")
+            if tf is not None:
+                errors.append("media.source=`local_webp` requires media.thumb_fallback_url to be null")
+        elif msrc in ("vinscan", "bid_rider"):
+            if not (isinstance(tu, str) and tu.startswith("https://")):
+                errors.append(f"media.source=`{msrc}` requires https:// media.thumb_url")
+
+    return errors
+
+
+def audit_local_thumbs_dir(
+    repo_root: Path,
+    referenced_local_thumbs: set[str],
+    *,
+    check_webp_bytes: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Audit `docs/thumbs/` for non-WebP/stray files, corrupt/oversized files, and orphans."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    thumbs_dir = repo_root / "docs" / "thumbs"
+    if not thumbs_dir.exists():
+        return errors, warnings
+
+    for p in sorted(thumbs_dir.iterdir()):
+        rel_doc = f"docs/thumbs/{p.name}"
+        if not p.is_file():
+            errors.append(f"Forbidden non-file entry in docs/thumbs/: `{rel_doc}`")
+            continue
+        if not LOCAL_THUMB_FILE_RE.fullmatch(p.name):
+            errors.append(
+                f"Forbidden non-thumbnail file in docs/thumbs/: `{rel_doc}` "
+                f"(expected `<lot_id>.webp` matching `^[01]-\\d+\\.webp$`)"
+            )
+            continue
+        if check_webp_bytes:
+            raw = p.read_bytes()
+            if not raw:
+                errors.append(f"Empty local thumbnail file: `{rel_doc}`")
+            elif len(raw) > MAX_LOCAL_THUMB_BYTES:
+                errors.append(
+                    f"Local thumbnail exceeds {MAX_LOCAL_THUMB_BYTES} bytes ({len(raw)} bytes): `{rel_doc}`"
+                )
+            elif not is_webp_bytes(raw):
+                errors.append(f"Local thumbnail is not valid WebP bytes: `{rel_doc}`")
+        rel_t = f"thumbs/{p.name}"
+        if rel_t not in referenced_local_thumbs:
+            warnings.append(f"Orphan local thumbnail not referenced by any lot: docs/{rel_t}")
+    return errors, warnings
+
+
+def apply_lot_media(
+    lot_data: dict[str, Any],
+    *,
+    thumb_url: str | None,
+    thumb_fallback_url: str | None = None,
+    source: str | None = None,
+    resolved_at: str | None = None,
+    repo_root: Path | None = None,
+    check_local_exists: bool = False,
+    check_local_webp: bool = False,
+) -> bool:
+    """Fail-closed Single Writer gatekeeper for `lot.media`.
+
+    Validates all schema/allowlist/lot_id invariants before mutating `lot_data`.
+    Preserves `resolved_at` and returns False when `(thumb_url, thumb_fallback_url, source)`
+    is unchanged (idempotent updates without noisy timestamp churn).
+    """
+    lot_id = str(lot_data.get("lot_id") or "") or None
+    if thumb_url is None and thumb_fallback_url is None and source is None and resolved_at is None:
+        if lot_data.get("media") is None:
+            return False
+        lot_data["media"] = None
+        return True
+
+    candidate = {
+        "thumb_url": thumb_url,
+        "thumb_fallback_url": thumb_fallback_url,
+        "source": source,
+        "resolved_at": resolved_at or utc_now_iso(),
+    }
+    errs = validate_lot_media(
+        candidate,
+        lot_id=lot_id,
+        repo_root=repo_root,
+        check_local_exists=check_local_exists,
+        check_local_webp=check_local_webp,
+    )
+    if errs:
+        raise ValueError(f"Invalid media for lot `{lot_id}`: {'; '.join(errs)}")
+
+    existing = lot_data.get("media")
+    if isinstance(existing, dict) and not validate_lot_media(existing, lot_id=lot_id):
+        same_payload = (
+            existing.get("thumb_url") == candidate["thumb_url"]
+            and existing.get("thumb_fallback_url") == candidate["thumb_fallback_url"]
+            and existing.get("source") == candidate["source"]
+        )
+        if same_payload:
+            return False
+
+    lot_data["media"] = candidate
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -2973,23 +3160,19 @@ def cmd_audit(args: argparse.Namespace) -> int:
                                 )
 
             media_blk = data.get("media")
-            if media_blk is not None:
-                if not isinstance(media_blk, dict):
-                    errors.append(f"{rel}: `media` must be a mapping or null")
-                else:
-                    extra_m = sorted(set(media_blk.keys()) - MEDIA_KEYS_V3)
-                    if extra_m:
-                        errors.append(f"{rel}: unexpected media key(s): {extra_m}")
-                    msrc = media_blk.get("source")
-                    if msrc is not None and msrc not in MEDIA_SOURCES:
-                        errors.append(f"{rel}: media.source invalid: `{msrc}` (allowed: {MEDIA_SOURCES})")
-                    for tfld in ("thumb_url", "thumb_fallback_url"):
-                        tval = media_blk.get(tfld)
-                        terr = validate_thumb_ref(tval, repo_root=repo_root, check_local_exists=True)
-                        if terr:
-                            errors.append(f"{rel}: media.{tfld}: {terr}")
-                        elif isinstance(tval, str) and tval.startswith("thumbs/"):
-                            referenced_local_thumbs.add(tval)
+            for merr in validate_lot_media(
+                media_blk,
+                lot_id=lid,
+                repo_root=repo_root,
+                check_local_exists=True,
+                check_local_webp=True,
+            ):
+                errors.append(f"{rel}: {merr}")
+            if isinstance(media_blk, dict):
+                for tfld in ("thumb_url", "thumb_fallback_url"):
+                    tval = media_blk.get(tfld)
+                    if isinstance(tval, str) and tval.startswith("thumbs/"):
+                        referenced_local_thumbs.add(tval)
 
             hist_blk = data.get("history")
             if isinstance(hist_blk, dict):
@@ -3020,13 +3203,13 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 errors.append(f"Duplicate lot_id `{lid}`")
             lots[lid] = data
 
-    thumbs_dir = repo_root / "docs" / "thumbs"
-    if thumbs_dir.exists():
-        for p in sorted(thumbs_dir.iterdir()):
-            if p.is_file():
-                rel_t = f"thumbs/{p.name}"
-                if rel_t not in referenced_local_thumbs:
-                    warnings.append(f"Orphan local thumbnail not referenced by any lot: docs/{rel_t}")
+    thumb_dir_errors, thumb_dir_warnings = audit_local_thumbs_dir(
+        repo_root,
+        referenced_local_thumbs,
+        check_webp_bytes=True,
+    )
+    errors.extend(thumb_dir_errors)
+    warnings.extend(thumb_dir_warnings)
 
     out = {
         "status": "ok" if not errors else "failed",

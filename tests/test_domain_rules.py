@@ -80,6 +80,49 @@ class TestImportDagInvariants(unittest.TestCase):
                 f"{py_path.name} must not import monitor_io (internal to MONITOR)",
             )
 
+    def test_no_tool_module_imports_thumbs(self) -> None:
+        for py_path in sorted(TOOLS_DIR.glob("*.py")):
+            if py_path.stem == "thumbs":
+                continue
+            imported = _extract_imported_modules(py_path)
+            self.assertNotIn(
+                "thumbs",
+                imported,
+                f"{py_path.name} must not import thumbs (use media_sources / registry instead)",
+            )
+
+    def test_media_sources_only_imports_stdlib_and_registry_without_subprocess(self) -> None:
+        tool_modules = {p.stem for p in TOOLS_DIR.glob("*.py") if p.stem not in {"media_sources", "registry"}}
+        imported = _extract_imported_modules(TOOLS_DIR / "media_sources.py")
+        self.assertEqual(
+            imported & tool_modules,
+            set(),
+            f"media_sources.py must only import stdlib + registry (found tools/*: {imported & tool_modules})",
+        )
+        self.assertNotIn("subprocess", imported, "media_sources.py must not import subprocess")
+
+    def test_thumbs_imports_only_public_registry_and_media_sources(self) -> None:
+        thumbs_path = TOOLS_DIR / "thumbs.py"
+        tree = ast.parse(thumbs_path.read_text(encoding="utf-8"), filename=str(thumbs_path))
+        tool_modules = {p.stem for p in TOOLS_DIR.glob("*.py") if p.stem not in {"thumbs", "registry", "media_sources"}}
+        imported = _extract_imported_modules(thumbs_path)
+        self.assertEqual(
+            imported & tool_modules,
+            set(),
+            f"thumbs.py must only import stdlib + registry + media_sources (found tools/*: {imported & tool_modules})",
+        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "reg":
+                self.assertFalse(
+                    node.attr.startswith("_"),
+                    f"tools/thumbs.py must not call private registry attribute `reg.{node.attr}`",
+                )
+                self.assertNotIn(
+                    node.attr,
+                    ("load_searches", "evaluate_lot_against_search", "load_scoring_config"),
+                    f"tools/thumbs.py must not depend on search/scoring config `{node.attr}`",
+                )
+
 
 class TestPureDomainRules(unittest.TestCase):
     @classmethod
