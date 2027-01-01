@@ -3,6 +3,7 @@
   "title": "Monitor Build Report (v2)",
   "description": "Read-only output of `tools/monitor.py build --out <path>`, consumed by `tools/monitor.py publish --report <path>`.",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "schema_version",
     "status",
@@ -71,6 +72,7 @@
     "relisted_lots": { "type": "array", "items": { "type": "object" } },
     "diff": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["new_in_snapshot", "disappeared_lots", "changed_lots"],
       "properties": {
         "new_in_snapshot": { "type": "array", "items": { "type": "string" } },

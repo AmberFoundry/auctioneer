@@ -3,6 +3,7 @@
   "title": "Monitor Publish Report",
   "description": "Output of `tools/monitor.py publish --out <path>`, consumed by `tools/git_sync.py publish --zone core --from-report <path>`.",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "search",
     "line",
@@ -42,6 +43,7 @@
       "type": "array",
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["lot_id", "absent_from_raw", "detail_not_found"],
         "properties": {
           "lot_id": { "type": "string" },

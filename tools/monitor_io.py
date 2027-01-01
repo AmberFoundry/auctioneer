@@ -200,9 +200,17 @@ def _parse_hp_int(val: Any) -> int | None:
 def _parse_est_range(val: Any) -> tuple[int | None, int | None]:
     if not val:
         return None, None
-    nums = re.findall(r"(\d[\d,]*)", str(val))
+    s = str(val).strip()
+    parts = re.split(r"\s*[-–—]\s*|\s+to\s+", s, maxsplit=1, flags=re.I)
+    if len(parts) == 2:
+        lo = _parse_usd_int(parts[0])
+        hi = _parse_usd_int(parts[1])
+        if lo is not None and hi is not None:
+            return lo, hi
+    cleaned = re.sub(r"\.\d+\b", "", s)
+    nums = re.findall(r"(\d{1,3}(?:[,\s\u00a0]\d{3})+|\d+)", cleaned)
     if len(nums) >= 2:
-        return int(nums[0].replace(",", "")), int(nums[1].replace(",", ""))
+        return int(re.sub(r"[,\s\u00a0]+", "", nums[0])), int(re.sub(r"[,\s\u00a0]+", "", nums[1]))
     return None, None
 
 

@@ -4992,6 +4992,119 @@ class TestMonitorReviewFixesHandoff(unittest.TestCase):
         self.assertIsNone(lots_ne["1-95000501"]["listing"]["current_bid_usd"])
         self.assertEqual(lots_ne["1-95000502"]["listing"]["current_bid_usd"], 0)
 
+    def test_parse_est_range_spaces_nbsp_and_cents(self) -> None:
+        self.assertEqual(monitor_io._parse_est_range("$10,160 - $13,910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10 160 - $13 910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10\u00a0160 - $13\u00a0910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$800 - $1 200"), (800, 1200))
+        self.assertEqual(monitor_io._parse_est_range("$10,160.50 - $13,910.00"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10,160–$13,910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range(""), (None, None))
+        self.assertEqual(monitor_io._parse_est_range("---"), (None, None))
+
+    def test_monitor_json_schemas_match_live_reports_and_allowed_columns(self) -> None:
+        def _assert_matches_schema(obj: object, schema: dict, path: str = "$") -> None:
+            expected_type = schema.get("type")
+            if expected_type is not None:
+                allowed = [expected_type] if isinstance(expected_type, str) else list(expected_type)
+                type_ok = False
+                for t in allowed:
+                    if t == "null" and obj is None:
+                        type_ok = True
+                    elif t == "boolean" and isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "integer" and isinstance(obj, int) and not isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "number" and isinstance(obj, (int, float)) and not isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "string" and isinstance(obj, str):
+                        type_ok = True
+                    elif t == "array" and isinstance(obj, list):
+                        type_ok = True
+                    elif t == "object" and isinstance(obj, dict):
+                        type_ok = True
+                self.assertTrue(type_ok, f"{path}: expected type {allowed}, got {type(obj).__name__} ({obj!r})")
+
+            if "const" in schema:
+                self.assertEqual(obj, schema["const"], f"{path}: expected const {schema['const']!r}")
+            if "enum" in schema:
+                self.assertIn(obj, schema["enum"], f"{path}: value {obj!r} not in enum {schema['enum']!r}")
+            if isinstance(obj, str):
+                if "minLength" in schema:
+                    self.assertGreaterEqual(len(obj), schema["minLength"], f"{path}: string too short")
+                if "pattern" in schema:
+                    self.assertRegex(obj, schema["pattern"], f"{path}: string does not match pattern")
+            if isinstance(obj, (int, float)) and not isinstance(obj, bool) and "minimum" in schema:
+                self.assertGreaterEqual(obj, schema["minimum"], f"{path}: below minimum")
+            if isinstance(obj, dict) and "properties" in schema:
+                props = schema["properties"]
+                req = set(schema.get("required") or [])
+                missing = sorted(req - set(obj.keys()))
+                self.assertEqual(missing, [], f"{path}: missing required keys {missing}")
+                if schema.get("additionalProperties") is False:
+                    extra = sorted(set(obj.keys()) - set(props.keys()))
+                    self.assertEqual(extra, [], f"{path}: unexpected extra keys {extra}")
+                for k, v in obj.items():
+                    if k in props:
+                        _assert_matches_schema(v, props[k], f"{path}.{k}")
+            if isinstance(obj, list) and isinstance(schema.get("items"), dict):
+                for idx, item in enumerate(obj):
+                    _assert_matches_schema(item, schema["items"], f"{path}[{idx}]")
+
+        # 1) raw_search.schema.json & raw_lot_details.schema.json <-> monitor_io allowed columns
+        raw_search_schema = json.loads((REPO_ROOT / "schemas" / "raw_search.schema.json").read_text(encoding="utf-8"))
+        raw_det_schema = json.loads((REPO_ROOT / "schemas" / "raw_lot_details.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(raw_search_schema["properties"]["lots"]["items"]["properties"].keys()),
+            monitor_io.RAW_SEARCH_ALLOWED_COLUMNS,
+        )
+        self.assertEqual(
+            set(raw_det_schema["properties"]["lots"]["items"]["properties"].keys()) - {"status"},
+            monitor_io.DETAIL_ALLOWED_COLUMNS,
+        )
+
+        # 2) Real build & publish outputs validated against monitor_build_report / monitor_publish_report schemas
+        build_schema = json.loads((REPO_ROOT / "schemas" / "monitor_build_report.schema.json").read_text(encoding="utf-8"))
+        pub_schema = json.loads((REPO_ROOT / "schemas" / "monitor_publish_report.schema.json").read_text(encoding="utf-8"))
+
+        raw_p = self._write_raw_tsv(
+            "raw_schema_check.tsv",
+            [
+                self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", bid="$15,800"),
+                self._raw_tsv_row("1-95000601", "WA1EAAFY5R2095601", seller="Geico Insurance", bid="$1,200"),
+            ],
+            observed_at="2027-01-02T12:00:00Z",
+        )
+        det_p = self.tmp / "det_schema_check.tsv"
+        det_p.write_text(
+            "lot_id\tvin\trow_status\tsecondary_damage\n"
+            "1-95000601\tWA1EAAFY5R2095601\tok\tNone\n",
+            encoding="utf-8",
+        )
+        build_p = self.tmp / "build_schema_check.json"
+        pub_p = self.tmp / "pub_schema_check.json"
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_p),
+                "--write-snapshot", "--update-cache", "--vpic-mode", "off", "--out", str(build_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+        build_obj = json.loads(build_p.read_text(encoding="utf-8"))
+        _assert_matches_schema(build_obj, build_schema, "$build")
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "publish",
+                "--report", str(build_p), "--out", str(pub_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+        pub_obj = json.loads(pub_p.read_text(encoding="utf-8"))
+        _assert_matches_schema(pub_obj, pub_schema, "$publish")
+
 
 if __name__ == "__main__":
     unittest.main()

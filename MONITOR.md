@@ -112,11 +112,7 @@ python3 tools/monitor.py plan \
 
 **Встроенный fallback-валидатор NHTSA vPIC (`tools/vin_validator.py`):** локальная таблица `rules/<line>.yaml` всегда первична — для известных `high`/`medium` кодов и кодов с `possible_trims` vPIC не вызывается. Для неизвестных/низкоуверенных VIN, годов вне `years` или конфликта `VIN` с `HP` режим `--vpic-mode auto|cache-only|off` (по умолчанию `auto`) проверяет VDS-кэш `state/vpic_cache.json` и при промахе выполняет один batch-запрос в NHTSA vPIC с graceful degradation при сетевой ошибке. **Команда `plan` строго read-only** — `state/vpic_cache.json` на диск в `plan` не записывается. Предложения по пополнению правил выводятся в `vpic_rule_suggestions`.
 
-Проверить код выхода:
-- `0` — перейти к Шагу 3;
-- `2` (`incomplete`) — неполный сбор `All (N)`; пропустить текущий поиск и перейти к следующему;
-- `3` (`blocked`) — блокировка/капча сайта; **немедленно остановить весь запуск**;
-- `4` (`layout_error`) — сломалась вёрстка `bid.cars`; остановить запуск и приложить `layout_warnings`.
+Проверить код выхода по таблице раздела 5 (при коде `0` — перейти к Шагу 3).
 
 ### Шаг 3. Фаза 2 — дообогащение страниц лотов (только `plan.detail_urls`)
 
@@ -159,17 +155,9 @@ python3 tools/monitor.py build \
 
 *(Если `plan.detail_urls` пуст — опустить `--details`. Флаг `--plan` переиспользует `vpic_cache_delta` из Шага 2 без повторного HTTP-запроса в NHTSA vPIC, сохраняя `plan` и `build` строго read-only. При непустом `plan.detail_urls` команда работает fail-closed и без `--details` вернёт код `2`, если не передан отладочный флаг `--allow-incomplete-details`. Опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV.)*
 
-Проверить код выхода `build` перед Шагом 5:
-- `0` — перейти к Шагу 5 (`publish`);
-- `2` (`incomplete`) — неполный сбор (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `incomplete_seller_detail_ids` / `All (N)`); не запускать `publish`, отметить поиск как неполный и перейти к следующему;
-- `3` (`blocked`) или `4` (`layout_error`) — немедленно остановить весь запуск и сообщить в отчёте;
-- `1` — диагностировать ошибку и не запускать `publish`.
-
-`build` **строго read-only** для всех файлов репозитория: все подготовленные данные (`snapshot_csv_text`, `snapshot_path`, `excluded_cache_delta`, `vpic_cache_delta`, `passing`, `diff`, `relisted_lots`, `details_not_found`) сохраняются только в `/tmp/build_<id>.json`, оставляя рабочее дерево чистым до Шага 5.
+Проверить код выхода по таблице раздела 5 перед Шагом 5: при коде `0` — перейти к Шагу 5 (`publish`); при любом ненулевом коде `publish` не запускать. `build` **строго read-only** для всех файлов репозитория — все подготовленные данные сохраняются только в `/tmp/build_<id>.json`, оставляя рабочее дерево чистым до Шага 5.
 
 ### Шаг 5. Синхронизация, локальная публикация слоя `MONITOR` и коммит в `main` *(конец цикла по `<id>`)*
-
-Шаг 5 разделён на три явных этапа — синхронизация чистого дерева (`GIT`), единственная локальная точка записи (`MONITOR`) и точечный коммит/пуш (`GIT`, подробнее в [GIT.md](GIT.md)):
 
 ```bash
 python3 tools/git_sync.py sync
@@ -179,17 +167,9 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 
 *(Для предварительного просмотра без записи на диск используйте `--dry-run` в `monitor.py publish`; для локального коммита без отправки на remote передайте `--no-push` в `git_sync.py publish`.)*
 
-Что происходит на Шаге 5:
-1. **`tools/git_sync.py sync` (на 100% чистом рабочем дереве, до локальной записи):** проверяет чистоту дерева без `--autostash`, делает `git fetch origin` и при `behind > 0` выполняет `git rebase origin/main` (при конфликте — гарантированный `git rebase --abort` и код `3`), подхватывая конкурентные решения владельца с веб-доски до локальной записи.
-2. **`tools/monitor.py publish` (единственная локальная точка записи слоя `MONITOR`, без `git`):**
-   - **снапшот:** если в `build_<id>.json` включён `write_snapshot`, сверяет `snapshot_csv_text` с актуальным последним CSV в `snapshots/<id>/` (при `skip_unchanged` и совпадении дубль не создаёт), иначе записывает `snapshots/<id>/<YYYY-MM-DDTHHMM>Z.csv` (`LF`);
-   - **кэши и маркеры `state/`:** атомарно мержит `excluded_cache_delta` в `state/excluded_lots.json` (с монотонностью `checked_at`), `vpic_cache_delta` в `state/vpic_cache.json` (с очисткой просроченных записей) и обновляет `state/monitor_runs.json` (даже при 0 прошедших лотах);
-   - **карточки `registry/` (двухфазная атомарная запись):**
-     - `registry/vehicles/<line>/<VIN>.md`: создаёт/обновляет VIN-факты через монотонный гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга; дозаполняет отсутствующие `engine`/`body`/`drive` даже при частичном паспорте) и синхронизирует таблицу `## Лоты` затронутых VIN;
-     - `registry/lots/<line>/<lot_id>.md`: для видимых (`passing`) лотов обновляет только слой `listing` (с защитой полной `location`, именного страховщика и `est_*` от деградации), монотонный `last_seen_at`, `url` и публичный `sale_status` витрины через `registry.apply_public_auction_state()` (ядро само читает предыдущую дату раунда и защищает `won`/`sold`/`counteroffer`/`refused`, автоматически сбрасывая `counteroffer_usd` при новом будущем раунде; при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты); для уже существующих карточек, отсеянных на Шаге 3 по подтверждённым фактам (`non_insurer` / исключённое вторичное повреждение), синхронизирует эти поля `listing` без изменения `decision`/`auction_state`;
-     - **отсутствующие в выдаче и `404`-лоты не мутируются:** их карточки `registry/lots/` остаются нетронутыми и попадают в чисто информационную read-only сводку `not_seen_in_listing` (с указанием `excluded_reason` для отфильтрованных);
-   - записывает в `/tmp/publish_<id>.json` (и stdout) точный список реально созданных/изменённых файлов `modified_files`, чистую Discovery-сводку `new_lots_summary`, read-only `not_seen_in_listing`, а также `commit_subject` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) и `commit_body`.
-3. **`tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, права зоны `core` по `.github/ownership.json`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>`, коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`).
+- Если `git_sync.py sync` завершился с ненулевым кодом (`1`/`2`/`3`, грязное дерево или конфликт `rebase`) — остановиться до `publish` и сообщить владельцу.
+- Если `monitor.py publish` завершился с ошибкой (код `1`) — все частичные записи автоматически откатываются; `git_sync.py publish` не запускать, сообщить об ошибке владельцу.
+- Если `git_sync.py publish` завершился с ошибкой — не делать `force push` и сообщить владельцу (подробности устройства Шага 5 вынесены в Приложение, раздел D).
 
 ---
 
@@ -197,11 +177,11 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 
 | Код | Смысл | Действие агента |
 |---:|---|---|
-| `0` | Успех | Продолжить пайплайн |
-| `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
-| `2` | Неполный сбор (`All (N)` / `counter_after` отсутствует или не совпал, `--details` не передан или не покрывает все лоты из `plan.detail_urls` без `--allow-incomplete-details`, либо в `row_status=ok` не заполнена `secondary_damage` / не подтверждён `seller_approved`) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `incomplete_seller_detail_ids`) в отчёте и перейти к следующему поиску |
+| `0` | Успех | Продолжить пайплайн (`plan` → Шаг 3, `build` → Шаг 5) |
+| `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу; `publish` не запускать |
+| `2` | Неполный сбор (`All (N)` / `counter_after` отсутствует или не совпал, `--details` не передан или не покрывает все лоты из `plan.detail_urls` без `--allow-incomplete-details`, либо в `row_status=ok` не заполнена `secondary_damage` / не подтверждён `seller_approved`) | Не сохранять снапшот и не запускать `publish` по этому поиску, отметить «неполный сбор» (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `incomplete_seller_detail_ids`) в отчёте и перейти к следующему поиску |
 | `3` | Блокировка сайта / Cloudflare / CAPTCHA | Не обходить защиту; в фоновом запуске — **немедленно остановить весь запуск**, в интерактивном — пауза для ручного прохождения владельцем либо стоп |
-| `4` | Сломана вёрстка `bid.cars` или структура TSV/JSON (`--raw` / `--details`, `layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
+| `4` | Сломана вёрстка `bid.cars` или структура TSV/JSON (`--raw` / `--details`, `layout_error`) | **Немедленно остановить весь запуск**, сообщить владельцу с `layout_warnings` |
 | `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |
 
 ---
@@ -254,3 +234,18 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 - Не используйте `&&` и bash-переносы `\`: разделяйте команды переносом строки или `;` с проверкой `$LASTEXITCODE`; многострочные вызовы CLI пишите в одну строку либо с переносом `` ` ``.
 - Используйте установленный `python` вместо заглушки `python3` из Microsoft Store.
 - Временные файлы (`raw_*`, `plan_*`, `details_*`, `build_*`, `publish_*`) сохраняйте строго в `scratch/` внутри Artifact Directory Path текущей беседы — никогда не кладите их в корень репозитория.
+
+## D. Справка: внутреннее устройство Шага 5 (`sync` / `publish` / `git_sync`)
+
+Этот раздел справочный — для планового обхода достаточно команд из Шага 5.
+
+1. **`tools/git_sync.py sync` (на чистом рабочем дереве, до локальной записи):** проверяет чистоту дерева без `--autostash`, делает `git fetch origin` и при `behind > 0` выполняет `git rebase origin/main` (при конфликте — гарантированный `git rebase --abort` и код `3`), подхватывая конкурентные решения владельца с веб-доски до локальной записи.
+2. **`tools/monitor.py publish` (единственная локальная точка записи слоя `MONITOR`, без `git`):**
+   - **снапшот:** если в `build_<id>.json` включён `write_snapshot`, сверяет `snapshot_csv_text` с актуальным последним CSV в `snapshots/<id>/` (при `skip_unchanged` и совпадении дубль не создаёт), иначе записывает `snapshots/<id>/<YYYY-MM-DDTHHMM>Z.csv` (`LF`);
+   - **кэши и маркеры `state/`:** мержит `excluded_cache_delta` в `state/excluded_lots.json` (с монотонностью `checked_at`), `vpic_cache_delta` в `state/vpic_cache.json` (с очисткой просроченных записей) и обновляет `state/monitor_runs.json` (даже при 0 прошедших лотах);
+   - **карточки `registry/` (двухфазная атомарная запись с полным rollback при сбое записи):**
+     - `registry/vehicles/<line>/<VIN>.md`: создаёт/обновляет VIN-факты через монотонный гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга; дозаполняет отсутствующие `engine`/`body`/`drive` даже при частичном паспорте) и синхронизирует таблицу `## Лоты` затронутых VIN;
+     - `registry/lots/<line>/<lot_id>.md`: для видимых (`passing`) лотов обновляет только слой `listing` (с защитой полной `location`, именного страховщика, `est_*` и текущей ставки в рамках того же раунда от деградации, без отката более свежих карточек старым отчётом), монотонный `last_seen_at`, `url` и публичный `sale_status` витрины через `registry.apply_public_auction_state()` (при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты); для уже существующих карточек, отсеянных по подтверждённым на Шаге 3 или в `state/excluded_lots.json` фактам (`non_insurer` / исключённое вторичное повреждение), синхронизирует эти поля `listing` без изменения `decision`/`auction_state`;
+     - **отсутствующие в выдаче и `404`-лоты не мутируются:** их карточки остаются нетронутыми и попадают в read-only сводку `not_seen_in_listing` (с `excluded_reason` для отфильтрованных);
+   - записывает в `/tmp/publish_<id>.json` (и stdout) точный список реально созданных/изменённых файлов `modified_files`, `new_lots_summary`, `not_seen_in_listing`, `commit_subject` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) и `commit_body`.
+3. **`tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, права зоны `core` по `.github/ownership.json`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>`, коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`).
