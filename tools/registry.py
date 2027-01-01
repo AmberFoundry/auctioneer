@@ -60,6 +60,7 @@ GMT_DATETIME_RE = re.compile(
 ALLOWED_THUMB_HOSTS = ("vis.iaai.com", "cs.copart.com", "vinscan.ge")
 LOCAL_THUMB_RE = re.compile(r"^thumbs/[01]-\d+\.webp$")
 MEDIA_SOURCES = ("vinscan", "bid_rider", "local_webp")
+SELLER_STATUSES = ("insurer", "likely_insurance", "non_insurer", "unverified")
 
 # Public runtime metadata keys attached to loaded vehicle/lot dicts by `load_all_vehicles` / `load_all_lots`
 # (part of the Core -> Board public API contract; tested in `tests/test_board_contract.py`).
@@ -2927,6 +2928,11 @@ def cmd_audit(args: argparse.Namespace) -> int:
                 extra_lst = sorted(set(lst_blk.keys()) - LISTING_KEYS_V3 - {"thumb_url", "thumb_fallback_url"})
                 if extra_lst:
                     errors.append(f"{rel}: unexpected listing key(s): {extra_lst}")
+                s_status = lst_blk.get("seller_status")
+                if s_status is not None and s_status not in SELLER_STATUSES:
+                    errors.append(
+                        f"{rel}: listing.seller_status invalid: `{s_status}` (allowed: {SELLER_STATUSES})"
+                    )
                 loqs = lst_blk.get("open_questions")
                 if not isinstance(loqs, list):
                     errors.append(f"{rel}: listing.open_questions must be a list")

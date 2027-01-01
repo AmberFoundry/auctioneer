@@ -92,7 +92,10 @@
         "odometer_status": { "type": ["string", "null"] },
         "seller": { "type": ["string", "null"] },
         "seller_approved": { "type": ["boolean", "null"] },
-        "seller_status": { "type": ["string", "null"] },
+        "seller_status": {
+          "type": ["string", "null"],
+          "enum": ["insurer", "likely_insurance", "non_insurer", "unverified", null]
+        },
         "sale_doc": { "type": ["string", "null"] },
         "export_ok": { "type": ["boolean", "null"] },
         "location": { "type": ["string", "null"] },

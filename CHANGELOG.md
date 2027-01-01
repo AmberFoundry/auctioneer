@@ -21,6 +21,10 @@
 
 ## 2027-01-01 (UTC)
 
+- **Контракт `listing.seller_status` (`M-P2-3`, `contract: true` PR — [`schemas/lot.schema.json`](schemas/lot.schema.json), [`tools/registry.py`](tools/registry.py), [`tests/test_registry.py`](tests/test_registry.py)):**
+  - в [`schemas/lot.schema.json`](schemas/lot.schema.json) ограничен enum поля `listing.seller_status` значениями `["insurer", "likely_insurance", "non_insurer", "unverified", null]`;
+  - в [`tools/registry.py`](tools/registry.py) добавлена константа `SELLER_STATUSES` и проверка `listing.seller_status` в `registry.py audit`, добавлен регрессионный тест паритета схемы и аудита в [`tests/test_registry.py`](tests/test_registry.py).
+
 - **Формулировка приоритета источников в [`BOARD.md`](BOARD.md):** поле `effective` описано по новому правилу `lot_effective_prices`: у активных лотов дата торгов, ставка и Buy Now берутся из более свежего источника. Правка той же строки в [`docs/CONTRACT.md`](docs/CONTRACT.md) идёт отдельным PR.
 
 - **Рефакторинг `_evaluate_prepared_lot` в [`tools/monitor.py`](tools/monitor.py) ([`handoffs/to-core/2027-01-01-monitor-review-minor.md`](handoffs/to-core/2027-01-01-monitor-review-minor.md), п. 3):**
