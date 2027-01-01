@@ -174,6 +174,14 @@ def evaluate_seller(
     low = raw.lower()
 
     if low in missing_vals:
+        if seller_approved is False:
+            return {
+                "decision": "exclude",
+                "seller_status": "non_insurer",
+                "seller_normalized": raw or "---",
+                "flags": [],
+                "exclude_reason": "seller_not_approved",
+            }
         return {
             "decision": "needs_detail",
             "seller_status": "unverified",
@@ -317,6 +325,35 @@ def _pick_newer_iso(old_iso: str | None, new_iso: str | None) -> str | None:
     if new_p is None:
         return old_iso
     return new_iso if new_p[0] >= old_p[0] else old_iso
+
+
+def _is_older_iso(candidate_iso: str | None, reference_iso: str | None) -> bool:
+    """Return True iff `candidate_iso` is strictly chronologically earlier than `reference_iso`."""
+    if not candidate_iso or not reference_iso:
+        return False
+    cand_p = reg.parse_gmt_datetime(candidate_iso)
+    ref_p = reg.parse_gmt_datetime(reference_iso)
+    if cand_p is None or ref_p is None:
+        return False
+    return cand_p[0] < ref_p[0]
+
+
+def _is_new_auction_round(
+    old_state: str | None,
+    prev_events: list[Any],
+    incoming_event_gmt: str | None,
+    observed_at: str | None,
+) -> bool:
+    """Return True iff `incoming_event_gmt` starts a genuinely new auction round."""
+    if not incoming_event_gmt or not observed_at:
+        return False
+    if not reg.is_new_future_round(prev_events, incoming_event_gmt, observed_at):
+        return False
+    has_prev_event = any(reg.parse_gmt_datetime(ev) is not None for ev in prev_events)
+    if has_prev_event:
+        return True
+    old_st = (old_state or "").strip().lower()
+    return old_st in ("not_sold", "pending_result", "counteroffer", "refused")
 
 
 def format_damage_combined(loss_type: str | None, primary_damage: str | None) -> str:
@@ -499,6 +536,8 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
             "est_min_usd": lst.get("est_min_usd"),
             "est_max_usd": lst.get("est_max_usd"),
             "auction_start_gmt": lst.get("auction_start_gmt"),
+            "current_bid_usd": lst.get("current_bid_usd"),
+            "auction_state": lot.get("auction_state"),
             "secondary_damage": lst.get("secondary_damage"),
             "secondary_checked": bool(lst.get("secondary_checked", False)),
             "airbags": lst.get("airbags"),
@@ -664,8 +703,10 @@ def _resolve_effective_seller(
         or raw_seller_low in seller_likely_names
         or raw_seller_low in seller_generic_names
     )
-    if detail and detail.get("seller") is not None:
-        return detail.get("seller"), detail.get("seller_approved"), False
+    if detail and (detail.get("seller") is not None or detail.get("seller_approved") is not None):
+        eff_s = detail.get("seller") if detail.get("seller") is not None else raw_seller
+        eff_a = detail.get("seller_approved") if detail.get("seller_approved") is not None else raw_approved
+        return eff_s, eff_a, False
     if cached_is_named_insurer and raw_is_missing_or_generic:
         return cached.get("seller"), cached.get("seller_approved"), True
     if raw_seller and raw_seller_low not in seller_missing_vals and raw_approved is not None:
@@ -689,49 +730,12 @@ def _resolve_lot_mileage_k(item: dict[str, Any], detail: dict[str, Any] | None, 
     return normalize_mileage_k(None, item_mk, rounding=rounding)
 
 
-def _evaluate_prepared_lot(
-    entry: dict[str, Any],
-    decoded: dict[str, Any],
-    *,
+def _resolve_lot_damage_and_docs(
+    item: dict[str, Any],
+    detail: dict[str, Any] | None,
+    cached: dict[str, Any] | None,
     common_rules: dict[str, Any],
-    search_cfg: dict[str, Any],
-    known_lots: dict[str, dict[str, Any]],
-    known_vins: dict[str, list[dict[str, Any]]],
-    rounding: str,
-    suspicious_odo: set[str],
-    seller_missing_vals: set[str],
-    seller_likely_names: set[str],
-    seller_generic_names: set[str],
-    seller_policy: str,
 ) -> dict[str, Any]:
-    lot_id = entry["lot_id"]
-    item = entry["item"]
-    detail = entry["detail"]
-    cached = entry["cached"]
-    vin = entry["vin"]
-    auction = entry["auction"]
-    url = entry["url"]
-    hp = entry["hp"]
-    year = entry["year"]
-    vin_year_mismatch = bool(entry.get("vin_year_mismatch"))
-    decoded_raw = entry["decoded_raw"]
-
-    mileage_k = _resolve_lot_mileage_k(item, detail, rounding)
-    if mileage_k is None:
-        return {
-            "outcome": "exclude",
-            "reason": "missing_mileage",
-            "missing_mileage_row": {
-                "lot_id": lot_id,
-                "vin": vin,
-                "raw_mileage": (detail or {}).get("odometer") or (detail or {}).get("mileage") or item.get("mileage"),
-            },
-        }
-
-    veh_excl = domain_rules.check_search_vehicle_filters(decoded, search_cfg, year, mileage_k)
-    if veh_excl:
-        return {"outcome": "exclude", "reason": veh_excl}
-
     loss_type = (detail or {}).get("loss_type") or item.get("loss_type") or (cached or {}).get("loss_type")
     raw_damage = str(item.get("damage") or "").strip()
     if not loss_type and detail and detail.get("primary_damage") and "|" in raw_damage:
@@ -753,7 +757,6 @@ def _evaluate_prepared_lot(
         or (item.get("secondary_damage") is not None)
         or (cached and cached.get("secondary_checked"))
     )
-
     sale_doc = (detail or {}).get("sale_doc") or item.get("sale_doc") or (cached or {}).get("sale_doc") or ""
     export_ok_bool = (
         detail.get("export_ok")
@@ -765,58 +768,66 @@ def _evaluate_prepared_lot(
         )
     )
     doc_class = domain_rules.classify_sale_doc(sale_doc, common_rules)
-    eff_seller, eff_approved, used_cache_for_seller = _resolve_effective_seller(
-        item, detail, cached, seller_missing_vals, seller_likely_names, seller_generic_names
-    )
-    cached_hit = bool(used_cache_for_seller or (cached and cached.get("secondary_checked") and not detail))
+    damage_from_detail = bool(detail is not None and (detail.get("secondary_damage") is not None or detail.get("loss_type") is not None))
+    return {
+        "loss_type": loss_type,
+        "primary_damage": primary_damage,
+        "secondary_damage": secondary_damage,
+        "secondary_checked": secondary_checked,
+        "sale_doc": sale_doc,
+        "export_ok_bool": export_ok_bool,
+        "doc_class": doc_class,
+        "damage_from_detail": damage_from_detail,
+    }
 
-    dmg_excl, dmg_reason = domain_rules.check_damage_exclusions(
-        loss_type, primary_damage, secondary_damage, common_rules, search_cfg
-    )
-    seller_eval = evaluate_seller(eff_seller, eff_approved, doc_class, common_rules)
-    if dmg_excl and dmg_reason:
-        return {
-            "outcome": "exclude",
-            "reason": dmg_reason,
-            "cached_hit": cached_hit,
-            "excluded_detail_eval": {
-                "vin": vin,
-                "reason": dmg_reason,
-                "seller": seller_eval["seller_normalized"] if eff_seller else None,
-                "seller_approved": eff_approved,
-                "seller_status": seller_eval["seller_status"] if eff_seller else (cached or {}).get("seller_status"),
-                "sale_doc": sale_doc or None,
-                "export_ok": export_ok_bool,
-                "loss_type": loss_type,
-                "damage": format_damage_combined(loss_type, primary_damage),
-                "secondary_damage": secondary_damage,
-                "secondary_checked": secondary_checked,
-                "from_detail": detail is not None,
-            },
-        }
 
-    if seller_policy == "insurance_only" and seller_eval["decision"] == "exclude":
-        s_reason = seller_eval["exclude_reason"] or "seller_excluded"
-        return {
-            "outcome": "exclude",
-            "reason": s_reason,
-            "cached_hit": cached_hit,
-            "excluded_detail_eval": {
-                "vin": vin,
-                "reason": s_reason,
-                "seller": seller_eval["seller_normalized"],
-                "seller_approved": eff_approved,
-                "seller_status": seller_eval["seller_status"],
-                "sale_doc": sale_doc or None,
-                "export_ok": export_ok_bool,
-                "loss_type": loss_type,
-                "damage": format_damage_combined(loss_type, primary_damage),
-                "secondary_damage": secondary_damage,
-                "secondary_checked": secondary_checked,
-                "from_detail": detail is not None,
-            },
-        }
+def _make_excluded_lot_outcome(
+    *,
+    vin: str,
+    reason: str,
+    cached_hit: bool,
+    seller_val: Any,
+    seller_approved: Any,
+    seller_status: Any,
+    dmg_docs: dict[str, Any],
+    from_detail: bool,
+    seller_from_detail: bool,
+) -> dict[str, Any]:
+    return {
+        "outcome": "exclude",
+        "reason": reason,
+        "cached_hit": cached_hit,
+        "excluded_detail_eval": {
+            "vin": vin,
+            "reason": reason,
+            "seller": seller_val,
+            "seller_approved": seller_approved,
+            "seller_status": seller_status,
+            "sale_doc": dmg_docs["sale_doc"] or None,
+            "export_ok": dmg_docs["export_ok_bool"],
+            "loss_type": dmg_docs["loss_type"],
+            "damage": format_damage_combined(dmg_docs["loss_type"], dmg_docs["primary_damage"]),
+            "secondary_damage": dmg_docs["secondary_damage"],
+            "secondary_checked": dmg_docs["secondary_checked"],
+            "from_detail": from_detail,
+            "seller_from_detail": seller_from_detail,
+            "damage_from_detail": dmg_docs["damage_from_detail"],
+        },
+    }
 
+
+def _resolve_lot_novelty_and_detail_needs(
+    *,
+    lot_id: str,
+    vin: str,
+    url: str,
+    known_lots: dict[str, dict[str, Any]],
+    known_vins: dict[str, list[dict[str, Any]]],
+    seller_policy: str,
+    seller_eval: dict[str, Any],
+    detail: dict[str, Any] | None,
+    secondary_checked: bool,
+) -> dict[str, Any]:
     lot_known = known_lots.get(lot_id)
     vin_siblings = [h for h in known_vins.get(vin, []) if h.get("lot_id") != lot_id]
     is_new_lot = lot_known is None
@@ -840,9 +851,10 @@ def _evaluate_prepared_lot(
             ],
         }
 
+    detail_seller_verified = bool(detail is not None and detail.get("seller_approved") is not None)
     needs_reasons: list[str] = []
     if not is_rejected_lot and not is_final_lot:
-        if seller_policy == "insurance_only" and seller_eval["decision"] == "needs_detail":
+        if seller_policy == "insurance_only" and seller_eval["decision"] == "needs_detail" and not detail_seller_verified:
             needs_reasons.append("seller_missing_or_unverified")
         if not secondary_checked:
             needs_reasons.append("new_lot_secondary_damage" if is_new_lot else "secondary_damage_unchecked")
@@ -852,8 +864,24 @@ def _evaluate_prepared_lot(
         if needs_reasons
         else None
     )
+    return {
+        "is_new_lot": is_new_lot,
+        "is_rejected_lot": is_rejected_lot,
+        "is_relist": is_relist,
+        "relist_info": relist_info,
+        "detail_url_entry": detail_url_entry,
+    }
 
-    mileage_conf = compute_mileage_conf(mileage_k, search_cfg["mileage_confidence"])
+
+def _resolve_lot_market_fields(
+    *,
+    lot_id: str,
+    vin: str,
+    item: dict[str, Any],
+    detail: dict[str, Any] | None,
+    cached: dict[str, Any] | None,
+    observed_at: str | None,
+) -> dict[str, Any]:
     odometer_status = (detail or {}).get("odometer_status") or item.get("odometer_status") or (cached or {}).get("odometer_status")
     vehicle_status = (
         (detail or {}).get("vehicle_status")
@@ -867,7 +895,7 @@ def _evaluate_prepared_lot(
         if detail_sale_status and detail_sale_status != "unknown"
         else (item.get("sale_status") or "unknown")
     )
-    current_bid = (
+    raw_current_bid = (
         detail.get("current_bid_usd")
         if detail and detail.get("current_bid_usd") is not None
         else item.get("current_bid_usd")
@@ -881,18 +909,63 @@ def _evaluate_prepared_lot(
     parsed_start = (detail or {}).get("auction_start_gmt") or item.get("auction_start_gmt")
     unparsed_date_row = None
     if not parsed_start and unparsed_start:
-        unparsed_date_row = {
-            "lot_id": lot_id,
-            "vin": vin,
-            "raw_auction_start": unparsed_start,
-        }
+        unparsed_date_row = {"lot_id": lot_id, "vin": vin, "raw_auction_start": unparsed_start}
         auction_start = (cached or {}).get("auction_start_gmt") or ""
     else:
         auction_start = parsed_start or ""
 
+    current_bid_explicit = raw_current_bid is not None
+    if current_bid_explicit:
+        current_bid: int | None = int(raw_current_bid)
+    elif (
+        cached
+        and cached.get("current_bid_usd") is not None
+        and not _is_new_auction_round(
+            cached.get("auction_state"),
+            [cached.get("auction_start_gmt")],
+            auction_start or None,
+            observed_at,
+        )
+    ):
+        current_bid = int(cached["current_bid_usd"])
+    else:
+        current_bid = None
+
     est_min_val = item.get("est_min_usd") if item.get("est_min_usd") is not None else (cached or {}).get("est_min_usd")
     est_max_val = item.get("est_max_usd") if item.get("est_max_usd") is not None else (cached or {}).get("est_max_usd")
+    eff_location = _choose_best_location(
+        (detail or {}).get("location"),
+        item.get("location"),
+        (cached or {}).get("location"),
+    )
+    return {
+        "odometer_status": odometer_status,
+        "vehicle_status": vehicle_status,
+        "sale_status": sale_status,
+        "current_bid": current_bid,
+        "current_bid_explicit": current_bid_explicit,
+        "buy_now": buy_now,
+        "auction_start": auction_start,
+        "unparsed_date_row": unparsed_date_row,
+        "est_min_val": est_min_val,
+        "est_max_val": est_max_val,
+        "eff_location": eff_location,
+    }
 
+
+def _collect_lot_flags(
+    *,
+    seller_eval: dict[str, Any],
+    decoded: dict[str, Any],
+    vin_year_mismatch: bool,
+    mileage_k: int,
+    odometer_status: str | None,
+    suspicious_odo: set[str],
+    secondary_checked: bool,
+    combined_damage: str,
+    secondary_damage: Any,
+    common_rules: dict[str, Any],
+) -> list[str]:
     flags = list(seller_eval["flags"])
     if decoded["unknown_vin"]:
         flags.append("unknown_vin")
@@ -906,51 +979,67 @@ def _evaluate_prepared_lot(
         flags.append(f"odometer:{odometer_status}")
     if not secondary_checked:
         flags.append("secondary_unchecked")
-
-    combined_damage = format_damage_combined(loss_type, primary_damage)
     for wkw in common_rules.get("warn_damage_keywords", []):
         if wkw.lower() in combined_damage.lower() or (secondary_damage and wkw.lower() in secondary_damage.lower()):
             flags.append(f"warn_damage:{wkw}")
+    return flags
 
-    eff_location = _choose_best_location(
-        (detail or {}).get("location"),
-        item.get("location"),
-        (cached or {}).get("location"),
-    )
 
-    passing_row = {
-        "lot_id": lot_id,
-        "auction": auction,
+def _assemble_passing_lot_row(
+    *,
+    entry: dict[str, Any],
+    decoded: dict[str, Any],
+    mileage_k: int,
+    mileage_conf: int,
+    seller_eval: dict[str, Any],
+    eff_approved: Any,
+    dmg_docs: dict[str, Any],
+    combined_damage: str,
+    novelty: dict[str, Any],
+    market: dict[str, Any],
+    flags: list[str],
+) -> dict[str, Any]:
+    item = entry["item"]
+    detail = entry["detail"]
+    cached = entry["cached"]
+    decoded_raw = entry["decoded_raw"]
+    year = entry["year"]
+    export_ok_bool = dmg_docs["export_ok_bool"]
+    secondary_damage = dmg_docs["secondary_damage"]
+    return {
+        "lot_id": entry["lot_id"],
+        "auction": entry["auction"],
         "year": int(year) if year is not None else "",
         "trim": decoded["formatted_trim"],
-        "vin": vin,
+        "vin": entry["vin"],
         "mileage_k": mileage_k,
         "mileage_conf": mileage_conf,
         "seller": seller_eval["seller_normalized"],
         "seller_status": seller_eval["seller_status"],
-        "sale_doc": sale_doc,
+        "sale_doc": dmg_docs["sale_doc"],
         "export_ok": "yes" if export_ok_bool is True else ("no" if export_ok_bool is False else "unknown"),
-        "location": eff_location,
+        "location": market["eff_location"],
         "damage": combined_damage,
-        "status": vehicle_status,
-        "est_min_usd": "" if est_min_val is None else int(est_min_val),
-        "est_max_usd": "" if est_max_val is None else int(est_max_val),
-        "auction_start_gmt": auction_start,
-        "current_bid_usd": 0 if current_bid is None else int(current_bid),
-        "buy_now_usd": "" if buy_now is None else int(buy_now),
-        "url": url,
+        "status": market["vehicle_status"],
+        "est_min_usd": "" if market["est_min_val"] is None else int(market["est_min_val"]),
+        "est_max_usd": "" if market["est_max_val"] is None else int(market["est_max_val"]),
+        "auction_start_gmt": market["auction_start"],
+        "current_bid_usd": "" if market["current_bid"] is None else int(market["current_bid"]),
+        "buy_now_usd": "" if market["buy_now"] is None else int(market["buy_now"]),
+        "url": entry["url"],
         "secondary_damage": "" if secondary_damage is None else str(secondary_damage).strip(),
-        "sale_status": sale_status,
+        "sale_status": market["sale_status"],
         "_meta": {
-            "is_new_lot": is_new_lot,
-            "is_relist": is_relist,
-            "secondary_checked": secondary_checked,
+            "is_new_lot": novelty["is_new_lot"],
+            "is_relist": novelty["is_relist"],
+            "secondary_checked": dmg_docs["secondary_checked"],
+            "current_bid_explicit": market["current_bid_explicit"],
             "airbags": (detail or {}).get("airbags") or item.get("airbags") or (cached or {}).get("airbags"),
             "keys": (detail or {}).get("keys") or item.get("keys") or (cached or {}).get("keys"),
-            "odometer_status": odometer_status,
+            "odometer_status": market["odometer_status"],
             "flags": flags,
             "vin_warnings": decoded["warnings"],
-            "doc_class": doc_class,
+            "doc_class": dmg_docs["doc_class"],
             "seller_approved": eff_approved,
             "canonical_trim": decoded["trim"],
             "canonical_engine": decoded["engine"],
@@ -966,24 +1055,99 @@ def _evaluate_prepared_lot(
         },
     }
 
+
+def _evaluate_prepared_lot(
+    entry: dict[str, Any],
+    decoded: dict[str, Any],
+    *,
+    common_rules: dict[str, Any],
+    search_cfg: dict[str, Any],
+    known_lots: dict[str, dict[str, Any]],
+    known_vins: dict[str, list[dict[str, Any]]],
+    rounding: str,
+    suspicious_odo: set[str],
+    seller_missing_vals: set[str],
+    seller_likely_names: set[str],
+    seller_generic_names: set[str],
+    seller_policy: str,
+    observed_at: str | None = None,
+) -> dict[str, Any]:
+    lot_id, item, detail, cached, vin = entry["lot_id"], entry["item"], entry["detail"], entry["cached"], entry["vin"]
+
+    mileage_k = _resolve_lot_mileage_k(item, detail, rounding)
+    if mileage_k is None:
+        return {
+            "outcome": "exclude",
+            "reason": "missing_mileage",
+            "missing_mileage_row": {
+                "lot_id": lot_id,
+                "vin": vin,
+                "raw_mileage": (detail or {}).get("odometer") or (detail or {}).get("mileage") or item.get("mileage"),
+            },
+        }
+
+    veh_excl = domain_rules.check_search_vehicle_filters(decoded, search_cfg, entry["year"], mileage_k)
+    if veh_excl:
+        return {"outcome": "exclude", "reason": veh_excl}
+
+    dmg_docs = _resolve_lot_damage_and_docs(item, detail, cached, common_rules)
+    eff_seller, eff_approved, used_cache_for_seller = _resolve_effective_seller(
+        item, detail, cached, seller_missing_vals, seller_likely_names, seller_generic_names
+    )
+    cached_hit = bool(used_cache_for_seller or (cached and cached.get("secondary_checked") and not detail))
+    seller_from_detail = bool(detail is not None and (detail.get("seller") is not None or detail.get("seller_approved") is not None))
+
+    dmg_excl, dmg_reason = domain_rules.check_damage_exclusions(
+        dmg_docs["loss_type"], dmg_docs["primary_damage"], dmg_docs["secondary_damage"], common_rules, search_cfg
+    )
+    seller_eval = evaluate_seller(eff_seller, eff_approved, dmg_docs["doc_class"], common_rules)
+    if dmg_excl and dmg_reason:
+        return _make_excluded_lot_outcome(
+            vin=vin, reason=dmg_reason, cached_hit=cached_hit,
+            seller_val=seller_eval["seller_normalized"] if eff_seller else None,
+            seller_approved=eff_approved,
+            seller_status=seller_eval["seller_status"] if eff_seller else (cached or {}).get("seller_status"),
+            dmg_docs=dmg_docs, from_detail=detail is not None, seller_from_detail=seller_from_detail,
+        )
+    if seller_policy == "insurance_only" and seller_eval["decision"] == "exclude":
+        return _make_excluded_lot_outcome(
+            vin=vin, reason=seller_eval["exclude_reason"] or "seller_excluded", cached_hit=cached_hit,
+            seller_val=seller_eval["seller_normalized"], seller_approved=eff_approved,
+            seller_status=seller_eval["seller_status"],
+            dmg_docs=dmg_docs, from_detail=detail is not None, seller_from_detail=seller_from_detail,
+        )
+
+    novelty = _resolve_lot_novelty_and_detail_needs(
+        lot_id=lot_id, vin=vin, url=entry["url"], known_lots=known_lots, known_vins=known_vins,
+        seller_policy=seller_policy, seller_eval=seller_eval, detail=detail,
+        secondary_checked=dmg_docs["secondary_checked"],
+    )
+    market = _resolve_lot_market_fields(
+        lot_id=lot_id, vin=vin, item=item, detail=detail, cached=cached, observed_at=observed_at
+    )
+    combined_damage = format_damage_combined(dmg_docs["loss_type"], dmg_docs["primary_damage"])
+    flags = _collect_lot_flags(
+        seller_eval=seller_eval, decoded=decoded, vin_year_mismatch=bool(entry.get("vin_year_mismatch")),
+        mileage_k=mileage_k, odometer_status=market["odometer_status"], suspicious_odo=suspicious_odo,
+        secondary_checked=dmg_docs["secondary_checked"], combined_damage=combined_damage,
+        secondary_damage=dmg_docs["secondary_damage"], common_rules=common_rules,
+    )
+    passing_row = _assemble_passing_lot_row(
+        entry=entry, decoded=decoded, mileage_k=mileage_k,
+        mileage_conf=compute_mileage_conf(mileage_k, search_cfg["mileage_confidence"]),
+        seller_eval=seller_eval, eff_approved=eff_approved, dmg_docs=dmg_docs,
+        combined_damage=combined_damage, novelty=novelty, market=market, flags=flags,
+    )
     return {
         "outcome": "pass",
         "cached_hit": cached_hit,
         "passing_row": passing_row,
-        "relist_info": relist_info,
-        "detail_url_entry": detail_url_entry,
-        "unverified_seller": (seller_eval["seller_status"] == "unverified" and not is_rejected_lot),
-        "unknown_vin_entry": (
-            {"lot_id": lot_id, "vin": vin, "code": decoded["code"], "title": item.get("title")}
-            if decoded["unknown_vin"]
-            else None
-        ),
-        "vin_power_mismatch_entry": (
-            {"lot_id": lot_id, "vin": vin, "vin_engine": decoded["engine"], "horsepower": hp}
-            if decoded["vin_power_mismatch"]
-            else None
-        ),
-        "unparsed_date_row": unparsed_date_row,
+        "relist_info": novelty["relist_info"],
+        "detail_url_entry": novelty["detail_url_entry"],
+        "unverified_seller": (seller_eval["seller_status"] == "unverified" and not novelty["is_rejected_lot"]),
+        "unknown_vin_entry": {"lot_id": lot_id, "vin": vin, "code": decoded["code"], "title": item.get("title")} if decoded["unknown_vin"] else None,
+        "vin_power_mismatch_entry": {"lot_id": lot_id, "vin": vin, "vin_engine": decoded["engine"], "horsepower": entry["hp"]} if decoded["vin_power_mismatch"] else None,
+        "unparsed_date_row": market["unparsed_date_row"],
     }
 
 
@@ -1067,6 +1231,7 @@ def evaluate_lots(
             seller_likely_names=seller_likely_names,
             seller_generic_names=seller_generic_names,
             seller_policy=seller_policy,
+            observed_at=raw.get("observed_at"),
         )
         if res.get("cached_hit"):
             cached_hits += 1
@@ -1346,7 +1511,12 @@ def _compute_excluded_cache_delta(
     for lid, det in sorted(details_map.items()):
         if det.get("status") != "ok" or lid in passing_ids:
             continue
-        if det.get("seller") is None and det.get("secondary_damage") is None and det.get("loss_type") is None:
+        if (
+            det.get("seller") is None
+            and det.get("seller_approved") is None
+            and det.get("secondary_damage") is None
+            and det.get("loss_type") is None
+        ):
             continue
         existing = excl_lots.get(lid, {})
         ev_ex = excl_eval_map.get(lid)
@@ -1395,17 +1565,27 @@ def _compute_excluded_existing_updates(
     updates: dict[str, dict[str, Any]] = {}
     known_lots_idx = reg_idx.get("lots") or {}
     facts_idx = reg_idx.get("facts") or {}
+    excl_cache_lots = (reg_idx.get("excluded_cache") or {}).get("lots") or {}
     for lid, ev_ex in sorted(excl_eval_map.items()):
         if lid in passing_ids or lid not in known_lots_idx:
             continue
         reg_f = facts_idx.get(lid) or {}
+        excl_entry = excl_cache_lots.get(lid) or {}
+        seller_confirmed = bool(
+            ev_ex.get("seller_from_detail") or excl_entry.get("seller_status") == "non_insurer"
+        )
+        damage_confirmed = bool(
+            ev_ex.get("damage_from_detail") or excl_entry.get("secondary_checked")
+        )
         needs_seller_sync = (
-            ev_ex.get("seller_status") == "non_insurer"
+            seller_confirmed
+            and ev_ex.get("seller_status") == "non_insurer"
             and reg_f.get("_reg_seller_status") != "non_insurer"
         )
         ex_reason = str(ev_ex.get("reason") or "")
         needs_damage_sync = bool(
-            ev_ex.get("secondary_checked")
+            damage_confirmed
+            and ev_ex.get("secondary_checked")
             and ex_reason.startswith(("damage_secondary:", "damage_loss:"))
             and (
                 not reg_f.get("_reg_secondary_checked")
@@ -1413,18 +1593,21 @@ def _compute_excluded_existing_updates(
             )
         )
         if needs_seller_sync or needs_damage_sync:
-            updates[lid] = {
+            upd: dict[str, Any] = {
                 "vin": ev_ex.get("vin"),
                 "reason": ex_reason,
-                "seller": ev_ex.get("seller"),
-                "seller_approved": ev_ex.get("seller_approved"),
-                "seller_status": ev_ex.get("seller_status"),
-                "sale_doc": ev_ex.get("sale_doc"),
-                "export_ok": ev_ex.get("export_ok"),
-                "damage": ev_ex.get("damage"),
-                "secondary_damage": ev_ex.get("secondary_damage"),
-                "secondary_checked": bool(ev_ex.get("secondary_checked", False)),
+                "sale_doc": ev_ex.get("sale_doc") if (ev_ex.get("from_detail") or excl_entry.get("sale_doc")) else None,
+                "export_ok": ev_ex.get("export_ok") if (ev_ex.get("from_detail") or excl_entry.get("export_ok") is not None) else None,
             }
+            if needs_seller_sync:
+                upd["seller"] = ev_ex.get("seller")
+                upd["seller_approved"] = ev_ex.get("seller_approved")
+                upd["seller_status"] = ev_ex.get("seller_status")
+            if needs_damage_sync:
+                upd["damage"] = ev_ex.get("damage")
+                upd["secondary_damage"] = ev_ex.get("secondary_damage")
+                upd["secondary_checked"] = True
+            updates[lid] = upd
     return updates
 
 
@@ -1911,7 +2094,8 @@ def _upsert_passing_lots(
         est_min = int(item["est_min_usd"]) if item.get("est_min_usd") not in ("", None) else None
         est_max = int(item["est_max_usd"]) if item.get("est_max_usd") not in ("", None) else None
         buy_now = int(item["buy_now_usd"]) if item.get("buy_now_usd") not in ("", None) else None
-        cur_bid = int(item["current_bid_usd"]) if item.get("current_bid_usd") not in ("", None) else 0
+        cur_bid = int(item["current_bid_usd"]) if item.get("current_bid_usd") not in ("", None) else None
+        bid_explicit = bool(meta.get("current_bid_explicit", item.get("current_bid_usd") not in ("", None)))
         new_listing = {
             "mileage_k": int(item["mileage_k"]) if item.get("mileage_k") not in ("", None) else None,
             "mileage_conf": int(item["mileage_conf"]) if item.get("mileage_conf") not in ("", None) else None,
@@ -1966,16 +2150,27 @@ def _upsert_passing_lots(
             lots_created.append(lid)
         else:
             ldata = existing_lot
+            if _is_older_iso(observed_at, ldata.get("last_seen_at")):
+                continue
             ldata["last_seen_at"] = _pick_newer_iso(ldata.get("last_seen_at"), observed_at)
             if item.get("url"):
                 ldata["url"] = item["url"]
             old_lst = ldata.get("listing") or {}
-            reg.apply_public_auction_state(
+            old_state = ldata.get("auction_state")
+            state_res = reg.apply_public_auction_state(
                 ldata,
                 incoming_state,
                 observed_at=observed_at,
                 incoming_event_gmt=new_listing.get("auction_start_gmt"),
             )
+            has_prev_listing_event = reg.parse_gmt_datetime(old_lst.get("auction_start_gmt")) is not None
+            old_st_norm = str(old_state or "").strip().lower()
+            is_new_round = bool(
+                state_res["has_new_future_round"]
+                and (has_prev_listing_event or old_st_norm in ("not_sold", "pending_result", "counteroffer", "refused"))
+            )
+            if not bid_explicit:
+                new_listing["current_bid_usd"] = None if is_new_round else old_lst.get("current_bid_usd")
             for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage", "est_min_usd", "est_max_usd"):
                 if new_listing.get(keep_k) is None and old_lst.get(keep_k) is not None:
                     new_listing[keep_k] = old_lst[keep_k]
@@ -2006,6 +2201,8 @@ def _apply_excluded_existing_sync(
     excl_existing_map: Any,
     touched_passing: set[str],
     lots: dict[str, dict[str, Any]],
+    *,
+    observed_at: str | None = None,
 ) -> list[str]:
     lots_excluded_synced: list[str] = []
     if not isinstance(excl_existing_map, dict):
@@ -2014,6 +2211,8 @@ def _apply_excluded_existing_sync(
         if elid in touched_passing or elid not in lots or not isinstance(eupd, dict):
             continue
         elot = lots[elid]
+        if _is_older_iso(observed_at, elot.get("last_seen_at")):
+            continue
         elst = elot.setdefault("listing", {})
         changed_el = False
         if eupd.get("seller_status") == "non_insurer" and elst.get("seller_status") != "non_insurer":
@@ -2192,6 +2391,48 @@ def _build_new_lots_summary(
     return summary
 
 
+def _commit_planned_writes(planned_writes: dict[Path, str], repo_root: Path) -> set[str]:
+    """Atomically write all planned files, rolling back every modified/created file on any error."""
+    applied: list[tuple[Path, bool, bytes | None]] = []
+    created_dirs: list[Path] = []
+    modified_files: set[str] = set()
+    try:
+        for target_path, content in sorted(planned_writes.items(), key=lambda kv: kv[0].as_posix()):
+            missing_parents: list[Path] = []
+            cur = target_path.parent
+            while not cur.exists():
+                missing_parents.append(cur)
+                if cur == cur.parent:
+                    break
+                cur = cur.parent
+            if missing_parents:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                created_dirs.extend(reversed(missing_parents))
+
+            existed = target_path.exists()
+            old_bytes = target_path.read_bytes() if existed else None
+            applied.append((target_path, existed, old_bytes))
+            target_path.write_text(content, encoding="utf-8", newline="\n")
+            modified_files.add(target_path.relative_to(repo_root).as_posix())
+    except BaseException:
+        for r_path, existed, old_bytes in reversed(applied):
+            try:
+                if existed and old_bytes is not None:
+                    with open(r_path, "wb") as rf:
+                        rf.write(old_bytes)
+                elif not existed and r_path.exists():
+                    r_path.unlink()
+            except OSError:
+                pass
+        for d_path in reversed(created_dirs):
+            try:
+                d_path.rmdir()
+            except OSError:
+                pass
+        raise
+    return modified_files
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     report = json.loads(Path(args.report).read_text(encoding="utf-8"))
@@ -2249,7 +2490,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
         common_rules=common_rules, search_cfg=search_cfg, model_rules=model_rules,
     )
     lots_excluded_synced = _apply_excluded_existing_sync(
-        report.get("excluded_existing_updates"), set(lots_created) | set(lots_updated), lots
+        report.get("excluded_existing_updates"),
+        set(lots_created) | set(lots_updated),
+        lots,
+        observed_at=observed_at,
     )
     not_seen_in_listing = _build_not_seen_in_listing(report, lots, vehicles)
 
@@ -2260,13 +2504,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
             vehicles_created, vehicles_updated, lots_created, touched_lids, planned_writes,
         )
 
-    # Phase 2: Commit validated writes to disk
+    # Phase 2: Commit validated writes to disk (with full rollback on any error)
     modified_files: set[str] = set()
     if not args.dry_run:
-        for target_path, content in sorted(planned_writes.items(), key=lambda kv: kv[0].as_posix()):
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_text(content, encoding="utf-8", newline="\n")
-            modified_files.add(target_path.relative_to(repo_root).as_posix())
+        modified_files = _commit_planned_writes(planned_writes, repo_root)
 
     new_lots_summary = _build_new_lots_summary(lots_created, lots, vehicles, passing_list)
     funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"

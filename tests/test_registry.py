@@ -682,6 +682,97 @@ class TestRegistryLifecycle(unittest.TestCase):
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
         self.assertEqual(len(_git(self.tmp, "log", "--oneline").splitlines()), 4)
 
+    def test_lot_effective_prices_prefers_fresher_source_and_guards_round_fallback(self) -> None:
+        base_lot = {
+            "auction_state": "upcoming",
+            "last_seen_at": "2027-01-01T13:05:00Z",
+            "listing": {
+                "auction_start_gmt": "2027-01-04 15:30",
+                "current_bid_usd": 15500,
+                "buy_now_usd": 13750,
+            },
+            "history": {
+                "last_checked_at": "2026-12-25T12:00:00Z",
+                "sale_type": "On Minimum Bid",
+                "seller_reserve_usd": 14900,
+                "current_resolved": {
+                    "live_at_gmt": "2026-12-28T15:30:00Z",
+                    "timed_at_gmt": "2026-12-28T13:00:00Z",
+                    "current_bid_usd": 25,
+                    "buy_now_usd": 16975,
+                    "seller_reserve_usd": 14900,
+                    "sale_type": "On Minimum Bid",
+                },
+            },
+        }
+
+        # 1) listing is newer (active, rescheduled date): date, bid, Buy Now from listing; stale timed_at_gmt cleared
+        p1 = reg.lot_effective_prices(base_lot)
+        self.assertEqual(p1["live_at_gmt"], "2027-01-04 15:30")
+        self.assertIsNone(p1["timed_at_gmt"])
+        self.assertEqual(p1["current_bid_usd"], 15500)
+        self.assertEqual(p1["buy_now_usd"], 13750)
+        self.assertEqual(p1["seller_reserve_usd"], 14900)
+        self.assertEqual(p1["sale_type"], "On Minimum Bid")
+
+        # 2) history is newer: everything from history
+        lot_hist_newer = json.loads(json.dumps(base_lot))
+        lot_hist_newer["last_seen_at"] = "2026-12-24T10:00:00Z"
+        p2 = reg.lot_effective_prices(lot_hist_newer)
+        self.assertEqual(p2["live_at_gmt"], "2026-12-28T15:30:00Z")
+        self.assertEqual(p2["timed_at_gmt"], "2026-12-28T13:00:00Z")
+        self.assertEqual(p2["current_bid_usd"], 25)
+        self.assertEqual(p2["buy_now_usd"], 16975)
+
+        # 3) final auction_state (`sold`), even if listing is newer: everything from history
+        lot_sold = json.loads(json.dumps(base_lot))
+        lot_sold["auction_state"] = "sold"
+        p3 = reg.lot_effective_prices(lot_sold)
+        self.assertEqual(p3["live_at_gmt"], "2026-12-28T15:30:00Z")
+        self.assertEqual(p3["timed_at_gmt"], "2026-12-28T13:00:00Z")
+        self.assertEqual(p3["current_bid_usd"], 25)
+        self.assertEqual(p3["buy_now_usd"], 16975)
+
+        # 4) listing is newer, bid & Buy Now empty, round date changed: return None (do not carry over stale round)
+        lot_diff_empty = json.loads(json.dumps(base_lot))
+        lot_diff_empty["listing"]["current_bid_usd"] = None
+        lot_diff_empty["listing"]["buy_now_usd"] = None
+        p4 = reg.lot_effective_prices(lot_diff_empty)
+        self.assertEqual(p4["live_at_gmt"], "2027-01-04 15:30")
+        self.assertIsNone(p4["timed_at_gmt"])
+        self.assertIsNone(p4["current_bid_usd"])
+        self.assertIsNone(p4["buy_now_usd"])
+
+        # 5) listing is newer, bid & Buy Now empty, SAME round date (even with space vs T...Z format): fallback to history
+        lot_same_empty = json.loads(json.dumps(base_lot))
+        lot_same_empty["listing"]["auction_start_gmt"] = "2026-12-28 15:30"
+        lot_same_empty["listing"]["current_bid_usd"] = None
+        lot_same_empty["listing"]["buy_now_usd"] = None
+        p5 = reg.lot_effective_prices(lot_same_empty)
+        self.assertEqual(p5["live_at_gmt"], "2026-12-28 15:30")
+        self.assertEqual(p5["timed_at_gmt"], "2026-12-28T13:00:00Z")
+        self.assertEqual(p5["current_bid_usd"], 25)
+        self.assertEqual(p5["buy_now_usd"], 16975)
+
+        # Live repo invariant: zero stale-history overrides on active lots where last_seen_at > history.last_checked_at
+        live_lots = reg.load_all_lots(REPO_ROOT)
+        for lid, lobj in live_lots.items():
+            if lobj.get("auction_state") in reg.FINAL_AUCTION_STATES:
+                continue
+            hist = lobj.get("history") or {}
+            lst = lobj.get("listing") or {}
+            ls = reg.parse_gmt_datetime(lobj.get("last_seen_at"))
+            hc = reg.parse_gmt_datetime(hist.get("last_checked_at"))
+            if not (ls and hc and ls[0] > hc[0]):
+                continue
+            eff = reg.lot_effective_prices(lobj)
+            if lst.get("auction_start_gmt"):
+                self.assertEqual(eff["live_at_gmt"], lst["auction_start_gmt"], f"{lid}: stale date")
+            if lst.get("current_bid_usd") is not None:
+                self.assertEqual(eff["current_bid_usd"], lst["current_bid_usd"], f"{lid}: stale bid")
+            if lst.get("buy_now_usd") is not None:
+                self.assertEqual(eff["buy_now_usd"], lst["buy_now_usd"], f"{lid}: stale buy_now")
+
     def test_audit_validates_listing_seller_status_enum_and_schema_parity(self) -> None:
         import contextlib
         import io

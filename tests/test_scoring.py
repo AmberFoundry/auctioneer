@@ -745,6 +745,62 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
             self.assertEqual(_git(root, "status", "--porcelain"), "")
             self.assertEqual(len(_git(root, "log", "--oneline").splitlines()), 3)
 
+    def test_scoring_discover_uses_fresher_listing_prices_over_stale_history(self) -> None:
+        import registry as reg
+
+        root = Path(tempfile.mkdtemp(prefix="auctioneer-sc-fresh-"))
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        shutil.copytree(REPO_ROOT / "rules", root / "rules")
+        shutil.copytree(REPO_ROOT / "searches", root / "searches")
+        for sf in (root / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
+        v = {
+            "schema_version": 3, "entity": "vehicle", "vin": "WA1EAAFY0R2054999", "line": "audi-q5-2021-2024",
+            "vehicle": {"make": "Audi", "model": "Q5", "year": 2024, "manufacture_year": 2024, "manufacture_date_raw": "03/24", "trim": "Premium Plus", "engine": "45 TFSI", "body": "SUV", "drive": "AWD", "confirmed_packages": [], "window_sticker_source": None, "first_seen_at": "2026-12-22T07:06:00Z"},
+            "provenance": {"manufacture_year": {"source": "door_sticker", "actor": "triage", "lot_id": "0-46510460", "verified_at": "2026-12-22T07:06:00Z", "evidence": "03/24"}},
+            "external_history_rounds": [],
+        }
+        l = {
+            "schema_version": 3, "entity": "lot", "lot_id": "0-46510460", "vin": "WA1EAAFY0R2054999", "line": "audi-q5-2021-2024",
+            "platform": "IAAI", "url": "https://bid.cars/en/lot/0-46510460",
+            "first_seen_at": "2026-12-22T07:06:00Z", "last_seen_at": "2027-01-01T13:05:00Z", "first_snapshot": None,
+            "auction_state": "upcoming", "decision": "watching", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {
+                "mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico",
+                "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)", "export_ok": True,
+                "location": "Columbus (OH)", "damage": "Front end", "secondary_damage": None, "secondary_checked": True,
+                "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present",
+                "est_min_usd": 12000, "est_max_usd": 17000, "auction_start_gmt": "2027-01-04 15:30",
+                "current_bid_usd": 15500, "buy_now_usd": 13750, "open_questions": [],
+            },
+            "media": None,
+            "history": {
+                "iaai_item_id": None, "last_checked_at": "2026-12-25T12:00:00Z", "sold_confirmed": False,
+                "latest_status": "Upcoming", "sale_type": "On Minimum Bid", "seller_reserve_usd": 16000,
+                "current_resolved": {
+                    "live_at_gmt": "2026-12-28T15:30:00Z", "current_bid_usd": 25, "buy_now_usd": 16975,
+                    "seller_reserve_usd": 16000, "sale_type": "On Minimum Bid", "rounds_count": 1,
+                },
+                "rounds": [], "unresolved_conflicts": [], "coverage": {},
+            },
+            "repair": None, "value": None,
+        }
+        reg.save_vehicle_card(root, v, [l])
+        reg.save_lot_card(root, l, v, sibling_lots=[l])
+
+        cfg = sc.load_scoring_config(root)
+        lots_out = sc._enrich_discovered_lots(root, cfg, lots_filter={"0-46510460"})
+        self.assertEqual(len(lots_out), 1)
+        lp = lots_out[0]["live_prices"]
+        self.assertEqual(lp["current_bid_usd"], 15500.0)
+        self.assertEqual(lp["buy_now_usd"], 13750.0)
+        self.assertEqual(lp["seller_reserve_usd"], 16000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

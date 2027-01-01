@@ -1000,11 +1000,12 @@ def _enrich_discovered_lots(
         canon_engine = passport_engine or te["engine"]
 
         h_cur = hist_blk.get("current_resolved") or {}
+        eff_prices = reg.lot_effective_prices(lot)
         live_prices = {
-            "current_bid_usd": h_cur.get("current_bid_usd") if h_cur.get("current_bid_usd") is not None else _parse_float_or_none(lst.get("current_bid_usd")),
-            "seller_reserve_usd": h_cur.get("seller_reserve_usd") if h_cur.get("seller_reserve_usd") is not None else hist_blk.get("seller_reserve_usd"),
-            "buy_now_usd": h_cur.get("buy_now_usd") if h_cur.get("buy_now_usd") is not None else _parse_float_or_none(lst.get("buy_now_usd")),
-            "sale_type": h_cur.get("sale_type") or hist_blk.get("sale_type"),
+            "current_bid_usd": _parse_float_or_none(eff_prices.get("current_bid_usd")),
+            "seller_reserve_usd": _parse_float_or_none(eff_prices.get("seller_reserve_usd")),
+            "buy_now_usd": _parse_float_or_none(eff_prices.get("buy_now_usd")),
+            "sale_type": eff_prices.get("sale_type"),
             "rounds_count": h_cur.get("rounds_count") if h_cur.get("rounds_count") is not None else len(hist_blk.get("rounds") or []),
             "history_checked_at": hist_blk.get("last_checked_at"),
         }

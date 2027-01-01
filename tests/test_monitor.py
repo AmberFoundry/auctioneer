@@ -4529,5 +4529,582 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertFalse(json.loads(buf_gs.getvalue())["committed"])
 
 
+class TestMonitorReviewFixesHandoff(unittest.TestCase):
+    """Exact regression tests for handoffs/to-core/2027-01-01-monitor-review-fixes.md (items 1-5)."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-review-fixes-"))
+        shutil.copytree(REPO_ROOT / "rules", self.tmp / "rules")
+        shutil.copytree(REPO_ROOT / "searches", self.tmp / "searches")
+        (self.tmp / "snapshots" / "audi-q5-2021-2024").mkdir(parents=True)
+        (self.tmp / ".github").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / ".github" / "ownership.json", self.tmp / ".github" / "ownership.json")
+
+        # Seed 8 verified audi-q5-2021-2024 lots (including 0-45418708 with Geico Insurance & $15,500 bid)
+        self.seeded: list[tuple[str, str, str, int]] = [
+            ("0-45418708", "WA1EAAFY0R2054101", "Geico Insurance", 15500),
+            ("0-45418709", "WA1EAAFY2R2054102", "Progressive Casualty Insurance", 3200),
+            ("0-45418710", "WA1EAAFY4R2054103", "State Farm Group Insurance", 4100),
+            ("0-45418711", "WA1EAAFY6R2054104", "Allstate Insurance", 2500),
+            ("0-45418712", "WA1EAAFY8R2054105", "USAA", 5100),
+            ("0-45418713", "WA1EAAFYXR2054106", "Farmers Insurance", 1800),
+            ("0-45418714", "WA1EAAFY1R2054107", "Liberty Mutual", 2900),
+            ("0-45418715", "WA1EAAFY3R2054108", "Travelers Insurance", 6200),
+        ]
+        for lid, vin, seller, bid in self.seeded:
+            v = reg.create_vehicle(
+                vin=vin, line="audi-q5-2021-2024", make="Audi", model="Q5",
+                year=2024, trim="Premium Plus", engine="45 TFSI", body="SUV", drive="AWD",
+                observed_at="2027-01-01T10:00:00Z", source="vin_rules_high", actor="monitor", lot_id=lid,
+            )
+            l = {
+                "schema_version": 3, "entity": "lot", "lot_id": lid, "vin": vin, "line": "audi-q5-2021-2024",
+                "platform": "IAAI", "url": f"https://bid.cars/en/lot/{lid}/v0",
+                "first_seen_at": "2027-01-01T10:00:00Z", "last_seen_at": "2027-01-01T10:00:00Z",
+                "first_snapshot": None, "auction_state": "upcoming", "decision": "new",
+                "decision_reason": None, "decision_at": None, "v_limit_usd": None, "counteroffer_usd": None,
+                "listing": {
+                    "mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual",
+                    "seller": seller, "seller_approved": True, "seller_status": "insurer",
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                    "damage": "Front end", "secondary_damage": "None", "secondary_checked": True,
+                    "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present",
+                    "est_min_usd": 10000, "est_max_usd": 14000,
+                    "auction_start_gmt": "2027-01-05 14:30", "current_bid_usd": bid, "buy_now_usd": None,
+                    "open_questions": [],
+                },
+                "media": None, "history": None, "repair": None, "value": None,
+            }
+            reg.save_vehicle_card(self.tmp, v, [l])
+            reg.save_lot_card(self.tmp, l, v, sibling_lots=[l])
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _raw_tsv_row(
+        self,
+        lid: str,
+        vin: str,
+        *,
+        seller: str = "Geico Insurance",
+        seller_approved: str = "yes",
+        bid: str = "$1,000",
+        auction_start: str = "2027-01-05 14:30 GMT",
+        sale_status: str = "upcoming",
+        url: str | None = None,
+    ) -> str:
+        eff_url = url or f"https://bid.cars/en/lot/{lid}/v0"
+        return "\t".join([
+            lid, vin, "2024", "261HP", "20,000 mi Actual",
+            seller, seller_approved, "Salvage (OH)", "yes", "Columbus (OH)",
+            "Front end", "Run and Drive", "$10,000 - $14,000",
+            auction_start, bid, "", sale_status, eff_url,
+        ])
+
+    def _write_raw_tsv(self, name: str, rows: list[str], *, observed_at: str = "2027-01-02T10:00:00Z") -> Path:
+        hdr = "\t".join([
+            "lot_id", "vin", "year", "hp", "mileage",
+            "seller", "seller_approved", "sale_doc", "export_ok", "location",
+            "damage", "status", "est", "auction_start", "bid", "buy_now", "sale_status", "url",
+        ])
+        p = self.tmp / name
+        p.write_text(
+            f"# all={len(rows)} observed_at={observed_at}\n{hdr}\n" + "\n".join(rows) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        return p
+
+    def test_review_fix_1_missing_seller_name_with_explicit_seller_approved_in_details(self) -> None:
+        import contextlib
+        import io
+
+        new_lid = "1-95000001"
+        new_vin = "WA1EAAFY5R2095001"
+        raw_p = self._write_raw_tsv("raw_f1.tsv", [
+            self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", seller="Geico Insurance", seller_approved="yes"),
+            self._raw_tsv_row(new_lid, new_vin, seller="---", seller_approved="?"),
+        ])
+
+        # Case 1a: Updating / no -> exit 0, excluded as seller_not_approved
+        det_no = self.tmp / "det_f1_no.tsv"
+        det_no.write_text(
+            "lot_id\tvin\trow_status\tseller\tseller_approved\tsecondary_damage\n"
+            f"{new_lid}\t{new_vin}\tok\tUpdating\tno\tNone\n",
+            encoding="utf-8",
+        )
+        b_no = self.tmp / "b_f1_no.json"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_no),
+                "--update-cache", "--vpic-mode", "off", "--out", str(b_no),
+            ])
+        self.assertEqual(rc, monitor.EXIT_OK, buf.getvalue())
+        rep_no = json.loads(b_no.read_text(encoding="utf-8"))
+        self.assertEqual(rep_no["excluded_by_lot"].get(new_lid), "seller_not_approved")
+        self.assertIn(new_lid, rep_no["excluded_cache_delta"])
+        self.assertEqual(rep_no["excluded_cache_delta"][new_lid]["seller_status"], "non_insurer")
+
+        # Cases 1b, 1c, 1d: Updating/yes, ---/yes, empty/yes -> exit 0, lot passes as unverified
+        for tag, det_seller in (("updating_yes", "Updating"), ("dashes_yes", "---"), ("empty_yes", "")):
+            with self.subTest(case=tag):
+                det_p = self.tmp / f"det_f1_{tag}.tsv"
+                det_p.write_text(
+                    "lot_id\tvin\trow_status\tseller\tseller_approved\tsecondary_damage\n"
+                    f"{new_lid}\t{new_vin}\tok\t{det_seller}\tyes\tNone\n",
+                    encoding="utf-8",
+                )
+                b_p = self.tmp / f"b_f1_{tag}.json"
+                buf_y = io.StringIO()
+                with contextlib.redirect_stdout(buf_y):
+                    rc_y = monitor.main([
+                        "--repo-root", str(self.tmp), "build",
+                        "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_p),
+                        "--write-snapshot", "--vpic-mode", "off", "--out", str(b_p),
+                    ])
+                self.assertEqual(rc_y, monitor.EXIT_OK, f"{tag}: {buf_y.getvalue()}")
+                rep_y = json.loads(b_p.read_text(encoding="utf-8"))
+                by_id = {x["lot_id"]: x for x in rep_y["passing"]}
+                self.assertIn(new_lid, by_id)
+                self.assertEqual(by_id[new_lid]["seller_status"], "unverified")
+                self.assertIs(by_id[new_lid]["_meta"]["seller_approved"], True)
+
+        # Case 1f: empty seller / no -> exit 0, excluded as seller_not_approved & cached
+        det_empty_no = self.tmp / "det_f1_empty_no.tsv"
+        det_empty_no.write_text(
+            "lot_id\tvin\trow_status\tseller\tseller_approved\tsecondary_damage\n"
+            f"{new_lid}\t{new_vin}\tok\t\tno\tNone\n",
+            encoding="utf-8",
+        )
+        b_eno = self.tmp / "b_f1_empty_no.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_empty_no),
+                "--update-cache", "--vpic-mode", "off", "--out", str(b_eno),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep_eno = json.loads(b_eno.read_text(encoding="utf-8"))
+        self.assertEqual(rep_eno["excluded_by_lot"].get(new_lid), "seller_not_approved")
+        self.assertIn(new_lid, rep_eno["excluded_cache_delta"])
+
+        # Case 1e: empty/? seller_approved still fails closed with EXIT_INCOMPLETE (2)
+        det_q = self.tmp / "det_f1_q.tsv"
+        det_q.write_text(
+            "lot_id\tvin\trow_status\tseller\tseller_approved\tsecondary_damage\n"
+            f"{new_lid}\t{new_vin}\tok\tUpdating\t?\tNone\n",
+            encoding="utf-8",
+        )
+        buf_q = io.StringIO()
+        with contextlib.redirect_stdout(buf_q):
+            rc_q = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_q),
+                "--vpic-mode", "off",
+            ])
+        self.assertEqual(rc_q, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(json.loads(buf_q.getvalue())["incomplete_seller_detail_ids"], [new_lid])
+
+    def test_review_fix_2_raw_only_exclusion_never_mutates_existing_lot_card(self) -> None:
+        import contextlib
+        import io
+        import board
+
+        # Run 1: raw has seller_approved=no for existing Geico Insurance lot 0-45418708, NO --details
+        raw_r1 = self._write_raw_tsv(
+            "raw_f2_r1.tsv",
+            [self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", seller="Geico Insurance", seller_approved="no")],
+            observed_at="2027-01-02T10:00:00Z",
+        )
+        b_r1 = self.tmp / "b_f2_r1.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_r1),
+                "--write-snapshot", "--update-cache", "--vpic-mode", "off", "--out", str(b_r1),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep_r1 = json.loads(b_r1.read_text(encoding="utf-8"))
+        # Excluded from snapshot as seller_not_approved, but NOT queued for card mutation
+        self.assertEqual(rep_r1["excluded_by_lot"].get("0-45418708"), "seller_not_approved")
+        self.assertEqual(rep_r1["excluded_existing_updates"], {})
+
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_r1)]),
+            monitor.EXIT_OK,
+        )
+        card_after_r1 = reg.load_all_lots(self.tmp)["0-45418708"]
+        self.assertEqual(card_after_r1["listing"]["seller_status"], "insurer")
+        self.assertEqual(card_after_r1["listing"]["seller"], "Geico Insurance")
+        b_lots = {x["lot_id"]: x for x in board.build_board_json(self.tmp)["lots"]}
+        self.assertEqual(b_lots["0-45418708"]["board_bucket"], "new")
+
+        # Run 2: later observed_at with seller_approved=? recovers cleanly (passes without being stuck excluded)
+        raw_r2 = self._write_raw_tsv(
+            "raw_f2_r2.tsv",
+            [self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", seller="Geico Insurance", seller_approved="?")],
+            observed_at="2027-01-03T10:00:00Z",
+        )
+        buf_p2 = io.StringIO()
+        with contextlib.redirect_stdout(buf_p2):
+            rc_p2 = monitor.main([
+                "--repo-root", str(self.tmp), "plan",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_r2), "--vpic-mode", "off",
+            ])
+        self.assertEqual(rc_p2, monitor.EXIT_OK)
+        plan_r2 = json.loads(buf_p2.getvalue())
+        self.assertEqual(plan_r2["candidates_count"], 1)
+        self.assertEqual(plan_r2["detail_urls"], [])
+
+        # Same guard for raw-only secondary_damage (not from --details and not in excluded_lots.json)
+        l_sec = reg.load_all_lots(self.tmp)["0-45418709"]
+        l_sec["listing"]["secondary_checked"] = False
+        l_sec["listing"]["secondary_damage"] = None
+        reg.save_lot_card(self.tmp, l_sec, reg.load_all_vehicles(self.tmp)[l_sec["vin"]])
+
+        raw_sec = self.tmp / "raw_f2_sec.json"
+        raw_sec.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-02T11:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "0-45418709", "vin": "WA1EAAFY2R2054102", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "Progressive Casualty Insurance", "seller_approved": True,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "damage": "Front end",
+                "secondary_damage": "Water/Flood", "status": "Run and Drive", "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        b_sec = self.tmp / "b_f2_sec.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_sec),
+                "--vpic-mode", "off", "--out", str(b_sec),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(json.loads(b_sec.read_text(encoding="utf-8"))["excluded_existing_updates"], {})
+
+    def test_review_fix_3_publish_rolls_back_all_writes_on_oserror(self) -> None:
+        from unittest import mock
+
+        def _git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=str(self.tmp), text=True, capture_output=True, check=True
+            ).stdout.strip()
+
+        _git("init", "-b", "main")
+        _git("config", "user.name", "Test")
+        _git("config", "user.email", "test@example.com")
+        _git("add", ".")
+        _git("commit", "-m", "Seed 8 lots")
+        self.assertEqual(_git("status", "--short"), "")
+
+        # Prepare build report that updates all 8 existing lots + creates 1 brand-new lot + writes snapshot & monitor_runs.json
+        rows = [
+            self._raw_tsv_row(lid, vin, seller=seller, bid=f"${bid + 500}")
+            for lid, vin, seller, bid in self.seeded
+        ]
+        rows.append(self._raw_tsv_row("1-95000099", "WA1EAAFY7R2095099", seller="Geico Insurance", seller_approved="yes", bid="$900"))
+        raw_p = self._write_raw_tsv("raw_f3.tsv", rows, observed_at="2027-01-02T10:00:00Z")
+        det_p = self.tmp / "det_f3.tsv"
+        det_p.write_text(
+            "lot_id\tvin\trow_status\tsecondary_damage\n"
+            "1-95000099\tWA1EAAFY7R2095099\tok\tNone\n",
+            encoding="utf-8",
+        )
+        scratch = Path(tempfile.mkdtemp(prefix="auctioneer-f3-scratch-"))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+        b_p = scratch / "build_f3.json"
+        # Move temp inputs outside git repo so git status reflects only repo files
+        raw_ext = scratch / "raw_f3.tsv"
+        det_ext = scratch / "det_f3.tsv"
+        shutil.move(str(raw_p), str(raw_ext))
+        shutil.move(str(det_p), str(det_ext))
+        self.assertEqual(_git("status", "--short"), "")
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_ext), "--details", str(det_ext),
+                "--write-snapshot", "--vpic-mode", "off", "--out", str(b_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+
+        orig_write_text = Path.write_text
+        reg_write_count = 0
+
+        def flaky_write_text(path_self: Path, *wargs: object, **wkwargs: object) -> int:
+            nonlocal reg_write_count
+            if "registry" in path_self.parts:
+                reg_write_count += 1
+                if reg_write_count >= 6:
+                    raise OSError("Simulated failure on 6th registry write")
+            return orig_write_text(path_self, *wargs, **wkwargs)
+
+        with mock.patch.object(Path, "write_text", flaky_write_text):
+            rc = monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_p)])
+
+        self.assertEqual(rc, monitor.EXIT_ERROR)
+        self.assertEqual(reg_write_count, 6)
+        self.assertEqual(_git("status", "--short"), "", f"Dirty files left after OSError: {_git('status', '--short')}")
+        self.assertFalse((self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "1-95000099.md").exists())
+        self.assertFalse((self.tmp / "state" / "monitor_runs.json").exists())
+
+    def test_review_fix_4_stale_build_report_never_rolls_back_newer_lot_card(self) -> None:
+        raw_jan2 = self._write_raw_tsv(
+            "raw_f4_jan2.tsv",
+            [self._raw_tsv_row(
+                "0-45418708", "WA1EAAFY0R2054101",
+                bid="$100", sale_status="upcoming", url="https://bid.cars/en/lot/0-45418708/jan2",
+            )],
+            observed_at="2027-01-02T10:00:00Z",
+        )
+        b_jan2 = self.tmp / "b_f4_jan2.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_jan2),
+                "--write-snapshot", "--vpic-mode", "off", "--out", str(b_jan2),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_jan2)]), monitor.EXIT_OK)
+        self.assertEqual(reg.load_all_lots(self.tmp)["0-45418708"]["listing"]["current_bid_usd"], 100)
+
+        raw_jan3 = self._write_raw_tsv(
+            "raw_f4_jan3.tsv",
+            [self._raw_tsv_row(
+                "0-45418708", "WA1EAAFY0R2054101",
+                bid="$5,000", sale_status="live", url="https://bid.cars/en/lot/0-45418708/jan3",
+            )],
+            observed_at="2027-01-03T10:00:00Z",
+        )
+        b_jan3 = self.tmp / "b_f4_jan3.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_jan3),
+                "--write-snapshot", "--vpic-mode", "off", "--out", str(b_jan3),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_jan3)]), monitor.EXIT_OK)
+        after_jan3 = reg.load_all_lots(self.tmp)["0-45418708"]
+        self.assertEqual(after_jan3["listing"]["current_bid_usd"], 5000)
+        self.assertEqual(after_jan3["auction_state"], "live")
+        self.assertEqual(after_jan3["url"], "https://bid.cars/en/lot/0-45418708/jan3")
+
+        # Replay Jan 2 build report: must NOT roll back listing, url, auction_state, or last_seen_at
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_jan2)]), monitor.EXIT_OK)
+        after_replay = reg.load_all_lots(self.tmp)["0-45418708"]
+        self.assertEqual(after_replay["last_seen_at"], "2027-01-03T10:00:00Z")
+        self.assertEqual(after_replay["listing"]["current_bid_usd"], 5000)
+        self.assertEqual(after_replay["url"], "https://bid.cars/en/lot/0-45418708/jan3")
+        self.assertEqual(after_replay["auction_state"], "live")
+
+    def test_review_fix_5_empty_bid_preserves_existing_bid_unless_explicit_zero_or_new_round(self) -> None:
+        # 5a: Empty bid cell for same round preserves $15,500 on 0-45418708
+        raw_empty = self._write_raw_tsv(
+            "raw_f5_empty.tsv",
+            [self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", bid="", auction_start="2027-01-05 14:30 GMT")],
+            observed_at="2027-01-02T10:00:00Z",
+        )
+        b_empty = self.tmp / "b_f5_empty.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_empty),
+                "--vpic-mode", "off", "--out", str(b_empty),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_empty)]), monitor.EXIT_OK)
+        self.assertEqual(reg.load_all_lots(self.tmp)["0-45418708"]["listing"]["current_bid_usd"], 15500)
+
+        # 5b: Explicit $0 overwrites bid with 0
+        raw_zero = self._write_raw_tsv(
+            "raw_f5_zero.tsv",
+            [self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", bid="$0", auction_start="2027-01-05 14:30 GMT")],
+            observed_at="2027-01-02T11:00:00Z",
+        )
+        b_zero = self.tmp / "b_f5_zero.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_zero),
+                "--vpic-mode", "off", "--out", str(b_zero),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_zero)]), monitor.EXIT_OK)
+        self.assertEqual(reg.load_all_lots(self.tmp)["0-45418708"]["listing"]["current_bid_usd"], 0)
+
+        # 5c: New auction round with empty bid cell does NOT carry over previous round's bid ($3,200 on 0-45418709)
+        raw_new_round = self._write_raw_tsv(
+            "raw_f5_new_round.tsv",
+            [self._raw_tsv_row("0-45418709", "WA1EAAFY2R2054102", seller="Progressive Casualty Insurance", bid="", auction_start="2027-01-12 14:30 GMT")],
+            observed_at="2027-01-06T10:00:00Z",
+        )
+        b_nr = self.tmp / "b_f5_nr.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_new_round),
+                "--vpic-mode", "off", "--out", str(b_nr),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_nr)]), monitor.EXIT_OK)
+        self.assertIsNone(reg.load_all_lots(self.tmp)["0-45418709"]["listing"]["current_bid_usd"])
+
+        # 5d: Brand-new lot with empty bid cell gets null (not 0); explicit $0 gets 0
+        raw_new_empty = self._write_raw_tsv(
+            "raw_f5_new_empty.tsv",
+            [
+                self._raw_tsv_row("1-95000501", "WA1EAAFY1R2095501", seller="Geico Insurance", bid=""),
+                self._raw_tsv_row("1-95000502", "WA1EAAFY3R2095502", seller="Geico Insurance", bid="$0"),
+            ],
+            observed_at="2027-01-06T11:00:00Z",
+        )
+        det_new_empty = self.tmp / "det_f5_new_empty.tsv"
+        det_new_empty.write_text(
+            "lot_id\tvin\trow_status\tsecondary_damage\n"
+            "1-95000501\tWA1EAAFY1R2095501\tok\tNone\n"
+            "1-95000502\tWA1EAAFY3R2095502\tok\tNone\n",
+            encoding="utf-8",
+        )
+        b_ne = self.tmp / "b_f5_ne.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_new_empty), "--details", str(det_new_empty),
+                "--vpic-mode", "off", "--out", str(b_ne),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_ne)]), monitor.EXIT_OK)
+        lots_ne = reg.load_all_lots(self.tmp)
+        self.assertIsNone(lots_ne["1-95000501"]["listing"]["current_bid_usd"])
+        self.assertEqual(lots_ne["1-95000502"]["listing"]["current_bid_usd"], 0)
+
+    def test_parse_est_range_spaces_nbsp_and_cents(self) -> None:
+        self.assertEqual(monitor_io._parse_est_range("$10,160 - $13,910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10 160 - $13 910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10\u00a0160 - $13\u00a0910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$800 - $1 200"), (800, 1200))
+        self.assertEqual(monitor_io._parse_est_range("$10,160.50 - $13,910.00"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range("$10,160–$13,910"), (10160, 13910))
+        self.assertEqual(monitor_io._parse_est_range(""), (None, None))
+        self.assertEqual(monitor_io._parse_est_range("---"), (None, None))
+
+    def test_monitor_json_schemas_match_live_reports_and_allowed_columns(self) -> None:
+        def _assert_matches_schema(obj: object, schema: dict, path: str = "$") -> None:
+            expected_type = schema.get("type")
+            if expected_type is not None:
+                allowed = [expected_type] if isinstance(expected_type, str) else list(expected_type)
+                type_ok = False
+                for t in allowed:
+                    if t == "null" and obj is None:
+                        type_ok = True
+                    elif t == "boolean" and isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "integer" and isinstance(obj, int) and not isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "number" and isinstance(obj, (int, float)) and not isinstance(obj, bool):
+                        type_ok = True
+                    elif t == "string" and isinstance(obj, str):
+                        type_ok = True
+                    elif t == "array" and isinstance(obj, list):
+                        type_ok = True
+                    elif t == "object" and isinstance(obj, dict):
+                        type_ok = True
+                self.assertTrue(type_ok, f"{path}: expected type {allowed}, got {type(obj).__name__} ({obj!r})")
+
+            if "const" in schema:
+                self.assertEqual(obj, schema["const"], f"{path}: expected const {schema['const']!r}")
+            if "enum" in schema:
+                self.assertIn(obj, schema["enum"], f"{path}: value {obj!r} not in enum {schema['enum']!r}")
+            if isinstance(obj, str):
+                if "minLength" in schema:
+                    self.assertGreaterEqual(len(obj), schema["minLength"], f"{path}: string too short")
+                if "pattern" in schema:
+                    self.assertRegex(obj, schema["pattern"], f"{path}: string does not match pattern")
+            if isinstance(obj, (int, float)) and not isinstance(obj, bool) and "minimum" in schema:
+                self.assertGreaterEqual(obj, schema["minimum"], f"{path}: below minimum")
+            if isinstance(obj, dict) and "properties" in schema:
+                props = schema["properties"]
+                req = set(schema.get("required") or [])
+                missing = sorted(req - set(obj.keys()))
+                self.assertEqual(missing, [], f"{path}: missing required keys {missing}")
+                if schema.get("additionalProperties") is False:
+                    extra = sorted(set(obj.keys()) - set(props.keys()))
+                    self.assertEqual(extra, [], f"{path}: unexpected extra keys {extra}")
+                for k, v in obj.items():
+                    if k in props:
+                        _assert_matches_schema(v, props[k], f"{path}.{k}")
+            if isinstance(obj, list) and isinstance(schema.get("items"), dict):
+                for idx, item in enumerate(obj):
+                    _assert_matches_schema(item, schema["items"], f"{path}[{idx}]")
+
+        # 1) raw_search.schema.json & raw_lot_details.schema.json <-> monitor_io allowed columns
+        raw_search_schema = json.loads((REPO_ROOT / "schemas" / "raw_search.schema.json").read_text(encoding="utf-8"))
+        raw_det_schema = json.loads((REPO_ROOT / "schemas" / "raw_lot_details.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(raw_search_schema["properties"]["lots"]["items"]["properties"].keys()),
+            monitor_io.RAW_SEARCH_ALLOWED_COLUMNS,
+        )
+        self.assertEqual(
+            set(raw_det_schema["properties"]["lots"]["items"]["properties"].keys()) - {"status"},
+            monitor_io.DETAIL_ALLOWED_COLUMNS,
+        )
+
+        # 2) Real build & publish outputs validated against monitor_build_report / monitor_publish_report schemas
+        build_schema = json.loads((REPO_ROOT / "schemas" / "monitor_build_report.schema.json").read_text(encoding="utf-8"))
+        pub_schema = json.loads((REPO_ROOT / "schemas" / "monitor_publish_report.schema.json").read_text(encoding="utf-8"))
+
+        raw_p = self._write_raw_tsv(
+            "raw_schema_check.tsv",
+            [
+                self._raw_tsv_row("0-45418708", "WA1EAAFY0R2054101", bid="$15,800"),
+                self._raw_tsv_row("1-95000601", "WA1EAAFY5R2095601", seller="Geico Insurance", bid="$1,200"),
+            ],
+            observed_at="2027-01-02T12:00:00Z",
+        )
+        det_p = self.tmp / "det_schema_check.tsv"
+        det_p.write_text(
+            "lot_id\tvin\trow_status\tsecondary_damage\n"
+            "1-95000601\tWA1EAAFY5R2095601\tok\tNone\n",
+            encoding="utf-8",
+        )
+        build_p = self.tmp / "build_schema_check.json"
+        pub_p = self.tmp / "pub_schema_check.json"
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p), "--details", str(det_p),
+                "--write-snapshot", "--update-cache", "--vpic-mode", "off", "--out", str(build_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+        build_obj = json.loads(build_p.read_text(encoding="utf-8"))
+        _assert_matches_schema(build_obj, build_schema, "$build")
+
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "publish",
+                "--report", str(build_p), "--out", str(pub_p),
+            ]),
+            monitor.EXIT_OK,
+        )
+        pub_obj = json.loads(pub_p.read_text(encoding="utf-8"))
+        _assert_matches_schema(pub_obj, pub_schema, "$publish")
+
+
 if __name__ == "__main__":
     unittest.main()
