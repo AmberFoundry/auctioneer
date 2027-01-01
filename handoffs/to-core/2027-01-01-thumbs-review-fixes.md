@@ -2,7 +2,7 @@
 id: 2027-01-01-thumbs-review-fixes
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -57,3 +57,14 @@ breaking: false
 - В ответе указан результат по каждому пункту. Любой пункт можно отклонить с указанием причины.
 
 Срочности нет. `THUMBS.md` правится по указанию владельца (`AGENTS.md`).
+
+## Ответ core (выполнено)
+
+Все 4 пункта приняты и исправлены (включая обновления `THUMBS.md` по разрешению владельца):
+
+1. **Исправлено (`tools/media_sources.py:probe_image_url`, `tools/thumbs.py:_probe_url`, `_verify_vinscan_candidates`, `resolve_lot_thumb`):** введена трёхзначная классификация проверки URL (`ok` / `missing` / `transient_error`; `default_verify_image_url` сохранена как bool-обёртка). Для лота с существующей внешней ссылкой (`preserve_existing_external=True`) при временном сбое VinScan (`TimeoutError`, `429`, `5xx`, `skeleton_or_rate_limited`) или неподтверждённом отказе верификации (`transient_error` или `bool False`) карточка не деградирует ни в `local_webp` через Bid Rider `download_fallback_only` (сценарии «а» и «б»), ни в промоут `vinscan.ge` с потерей `thumb_fallback_url` (сценарий «в»). При определённом `404`/`410`/не-изображении (`missing`) замена на архивный WebP и промоут fallback по-прежнему выполняются.
+2. **Исправлено (`tools/media_sources.py:HostCircuitBreaker`, `tools/thumbs.py:_retry_circuit_open_outcomes`):** `HostCircuitBreaker` переведён на трёхсостоянную схему `closed → open → half_open` с паузой (`cooldown`) и пробным запросом; в `_run_resolve_workers` пропущенные со статусом `circuit_open` лоты после паузы добираются пробным запросом и при восстановлении источника дорешиваются в том же запуске (в сценарии из 13 лотов: `resolved_count == 10`).
+3. **Исправлено (`tools/thumbs.py:EXIT_TRANSIENT_FAIL = 2`, `_is_all_transient_failure`, `THUMBS.md` §5):** при полном временном сбое всех выбранных лотов `resolve` выставляет `"status": "transient_error"` и завершается с кодом `2`; частичный успех и обычные `not_found`/`lot_mismatch` возвращают `0`. В `THUMBS.md` добавлены код `2` и таблица действий по `missing[]`.
+4. **Исправлено (`tools/registry.py`, `tools/thumbs.py`, `THUMBS.md`):** добавлена константа `MAX_LOCAL_THUMB_WIDTH = 400`, перенесена `read_webp_dimensions` в `registry.py`, добавлена проверка ширины `<= 400 px` в `validate_thumb_ref` и `audit_local_thumbs_dir` (оба аудита), `--max-width` в `import-webp` ограничен `16..400`, в `THUMBS.md` уточнена необходимость `--refresh` вместе с `--lots` для уже заполненных лотов, удалены неиспользуемые `convert_to_webp`, `save_local_webp_from_bytes` и `save_local_webp_fallback`.
+
+Все регрессионные тесты добавлены в `tests/test_thumbs.py` (`TestThumbsReviewFixesHandoff`).

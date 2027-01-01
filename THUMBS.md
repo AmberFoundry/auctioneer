@@ -19,12 +19,12 @@
 Единственный вход — SSOT-реестр `registry/lots/` (и связанные `registry/vehicles/` для рендера карточек через `CardRenderer`). `THUMBS` не зависит от `searches/*.yaml` и `rules/*.yaml`.
 
 - **Выборка по умолчанию (`resolve`):** автоматически выбирает все лоты без превью (`media == null` или `media.thumb_url == null`), **пропуская `sold`, `delisted` и `rejected`, но сохраняя выигранные лоты (`won`)**.
-- **Явный `--lots <id1,id2>`:** обходит фильтр `sold`/`delisted`/`rejected` (удобно для точечного добора/исправления конкретного лота); неизвестные `lot_id` отклоняются с кодом `1`.
+- **Явный `--lots <id1,id2>`:** обходит фильтр `sold`/`delisted`/`rejected` (удобно для точечного добора недостающего фото). Лоты, у которых `media.thumb_url` уже заполнен, без `--refresh` пропускаются (`selected_count: 0`); для перепроверки или исправления существующего превью передавайте `--lots <id> --refresh`. Неизвестные `lot_id` отклоняются с кодом `1`.
 - **Дополнительные фильтры:**
   - `--include-final` — включить также `sold`, `delisted` и `rejected` (несовместимо с `--active-only`);
   - `--active-only` — строго активные нефинальные лоты (дополнительно пропускает `won`);
   - `--line <line>` — ограничить одной линейкой;
-  - `--refresh` — перепроверить лоты, у которых `media.thumb_url` уже заполнен (идемпотентно: неизменённые карточки не перезаписываются; при временном сбое источника существующий внешний URL не деградирует в локальный файл; при переходе `local_webp → external` сиротский `docs/thumbs/<lot_id>.webp` удаляется автоматически и попадает в `modified_files`).
+  - `--refresh` — перепроверить лоты, у которых `media.thumb_url` уже заполнен (идемпотентно: неизменённые карточки не перезаписываются; при временном сбое источника или верификации существующая внешняя ссылка сохраняется — замена на fallback/локальный WebP выполняется только при подтверждённом отсутствии фото `404`/`410`/не-изображение; при переходе `local_webp → external` сиротский `docs/thumbs/<lot_id>.webp` удаляется автоматически и попадает в `modified_files`).
 
 **Контракт `lot.media` ([`schemas/lot.schema.json`](schemas/lot.schema.json)):**
 - `thumb_url` — `https://` на доменах `vis.iaai.com`, `cs.copart.com`, `vinscan.ge` (с совпадением площадки `0-*` IAAI / `1-*` Copart) либо локальный путь `thumbs/<lot_id>.webp` (строго свой `lot_id`, валидный WebP `<= 400px` и `<= 100 KB`);
@@ -36,7 +36,7 @@
 
 ## 3. Каскад резолва (zero-browser HTTP → локальный WebP)
 
-В рамках пакетного прогона действуют общий межпоточный rate-limiter (`--delay`), per-run кэш HTML по `VIN` (дедупликация ре-листов) и per-host circuit breaker (отсекает лавинные запросы при серии `429`/`5xx`/`skeleton_or_rate_limited`). Для каждого выбранного лота проверяется совпадение `VIN` и `lot_id` (с границами слова, проверкой площадки и отсечением блоков «Similar vehicles»):
+В рамках пакетного прогона действуют общий межпоточный rate-limiter (`--delay`), per-run кэш HTML по `VIN` (дедупликация ре-листов) и трёхсостоянный per-host circuit breaker (`closed → open → half_open`: после паузы делает пробный запрос и при восстановлении добирает пропущенные `circuit_open`-лоты в том же прогоне). Для каждого выбранного лота проверяется совпадение `VIN` и `lot_id` (с границами слова, проверкой площадки и отсечением блоков «Similar vehicles»):
 
 1. **Основной источник (`vinscan.ge` SSR HTTP):**
    - `GET https://vinscan.ge/vin/<VIN>` → чистый URL первоисточника без водяных знаков (`vis.iaai.com/resizer` `400×300` для IAAI; `cs.copart.com/..._ful.jpg` для Copart, включая нормализацию `_vhrs.jpg`/`_hrs.jpg`) и Cloudflare-кэш `vinscan.ge/api/img/...&w=400` в `thumb_fallback_url`.
@@ -94,11 +94,11 @@ python tools/thumbs.py audit
 python tools/git_sync.py publish --zone core --from-report "<ArtifactDir>\scratch\thumbs_import.json"
 ```
 
-*(Дополнительные флаги: `--max-width 400`, `--quality 78`.)*
+*(Дополнительные флаги: `--max-width` `16..400`, по умолчанию `400`; `--quality` `1..100`, по умолчанию `78`.)*
 
 ### 3. Аудит медиа-слоя (`audit`) и очистка сирот (`prune-orphans`)
 
-- `audit` (offline по умолчанию, запускается в CI) через единый валидатор `registry.validate_lot_media` и `registry.audit_local_thumbs_dir` проверяет схему `lot.media`, allowlist, совпадение `lot_id`/площадки/`source`, запрет legacy `listing.thumb_*`, валидность байтов и лимит `<= 100 KB` файлов в `docs/thumbs/`, запрет посторонних файлов в `docs/thumbs/` (ошибка) и сиротские `.webp` (предупреждение). Флаг `--online` дополнительно проверяет доступность внешних `thumb_url` по HTTP (с опциональными `--line`, `--include-final`, `--timeout`).
+- `audit` (offline по умолчанию, запускается в CI) через единый валидатор `registry.validate_lot_media` и `registry.audit_local_thumbs_dir` проверяет схему `lot.media`, allowlist, совпадение `lot_id`/площадки/`source`, запрет legacy `listing.thumb_*`, валидность байтов, ширину `<= 400 px` и лимит `<= 100 KB` файлов в `docs/thumbs/`, запрет посторонних файлов в `docs/thumbs/` (ошибка) и сиротские `.webp` (предупреждение). Флаг `--online` дополнительно проверяет доступность внешних `thumb_url` по HTTP (с опциональными `--line`, `--include-final`, `--timeout`).
 - `prune-orphans` находит и (при `--write`) атомарно удаляет неиспользуемые `docs/thumbs/<lot_id>.webp`, выдавая `modified_files` для `git_sync.py publish --zone core --from-report`.
 
 ```bash
@@ -109,10 +109,18 @@ python3 tools/thumbs.py prune-orphans --write --out /tmp/thumbs_prune.json
 
 ---
 
-## 5. Коды выхода `tools/thumbs.py`
+## 5. Коды выхода `tools/thumbs.py` и разбор `missing[]`
 
 | Код | Смысл | Действие агента |
 |---:|---|---|
-| `0` | Успех (`resolve` / `import-webp` / `prune-orphans` / `audit` завершены без ошибок; `modified_files` может быть пустым при отсутствии изменений) | При наличии `modified_files` опубликовать через `git_sync.py publish --zone core --from-report` |
+| `0` | Успех (`resolve` / `import-webp` / `prune-orphans` / `audit` завершены без ошибок; частичный результат `resolve` также возвращает `0`, `modified_files` может быть пустым) | При наличии `modified_files` опубликовать через `git_sync.py publish --zone core --from-report`; при непустом `missing[]` разобрать причины по таблице ниже |
 | `1` | Ошибка аргументов, валидации, неизвестного `--lots`/`--lot`, битого изображения, отсутствия WebP-энкодера или сбоя записи (все частичные записи автоматически откачены) | `git_sync.py publish` не запускать; диагностировать ошибку по `stderr` и сообщить владельцу |
+| `2` | Полный временный сбой `resolve` (`status: "transient_error"`): все выбранные лоты остались в `missing[]` из-за временных ошибок сети / `429` / `5xx` / `skeleton_or_rate_limited` / `circuit_open` / временного сбоя верификации | `git_sync.py publish` не запускать; повторить `resolve` позже |
 | `5` | Ошибки целостности при `audit` (`errors_count > 0`) | Не публиковать изменения до устранения ошибок в `lot.media` / `docs/thumbs/` |
+
+**Что делать с записями в `missing[]`:**
+
+| `status` в `missing[]` | Причина | Действие |
+|---|---|---|
+| `network_error`, `http_error`, `skeleton_or_rate_limited`, `circuit_open`, `verify_transient_error` | Временная недоступность сети, лимит запросов или `5xx` (при `--refresh` существующая внешняя ссылка сохранена) | Повторить `resolve` позже |
+| `not_found`, `lot_mismatch`, `vin_mismatch`, `lot_unconfirmed`, `image_unavailable` | Фото отсутствует на VinScan / Bid Rider, страница принадлежит другому ре-листу либо внешние ссылки окончательно недоступны (`404`/`410`) | Если фото нужно на доске — закрыть через `import-webp` (файл / `--dir` / `--manifest`) |

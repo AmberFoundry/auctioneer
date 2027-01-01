@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -53,12 +54,13 @@ import registry as reg  # noqa: E402
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+EXIT_TRANSIENT_FAIL = 2
 EXIT_AUDIT_FAIL = 5
 
 DEFAULT_TIMEOUT_SEC = ms.DEFAULT_TIMEOUT_SEC
 DEFAULT_WORKERS = 2
 DEFAULT_DELAY_SEC = 0.25
-DEFAULT_WEBP_MAX_WIDTH = 400
+DEFAULT_WEBP_MAX_WIDTH = reg.MAX_LOCAL_THUMB_WIDTH
 DEFAULT_WEBP_QUALITY = 78
 WEBP_SUBPROCESS_TIMEOUT_SEC = 30.0
 DEFAULT_SKIP_AUCTION_STATES = frozenset({"sold", "delisted"})
@@ -70,6 +72,7 @@ _TRANSIENT_FAILURE_STATUSES = frozenset({
     "http_error",
     "skeleton_or_rate_limited",
     "circuit_open",
+    "verify_transient_error",
 })
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -77,6 +80,90 @@ _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 # ---------------------------------------------------------------------------
 # Single-lot SSR resolution cascade
 # ---------------------------------------------------------------------------
+
+def _probe_url(verify_fn: ms.UrlVerifierFn, url: str) -> str:
+    """Invoke `verify_fn(url)` and normalize to `'ok' | 'missing' | 'transient_error' | 'unverified_false'`."""
+    try:
+        raw = verify_fn(url)
+    except Exception:
+        return "transient_error"
+    if raw is True or raw == "ok":
+        return "ok"
+    if raw == "missing":
+        return "missing"
+    if raw == "transient_error":
+        return "transient_error"
+    return "unverified_false"
+
+
+def _verify_vinscan_candidates(
+    lot_id: str,
+    vin_u: str,
+    primary: str | None,
+    fallback: str | None,
+    *,
+    verify_fn: ms.UrlVerifierFn,
+    preserve_existing_external: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    p_state = _probe_url(verify_fn, primary) if primary else "missing"
+    if p_state == "ok":
+        return {
+            "lot_id": lot_id,
+            "vin": vin_u,
+            "status": "ok",
+            "thumb_url": primary,
+            "thumb_fallback_url": fallback,
+            "source": "vinscan",
+            "verified": True,
+        }, None
+
+    # On --refresh for an existing external URL, do NOT demote primary unless definitively missing (404/410/non-image)
+    if preserve_existing_external and p_state != "missing":
+        return None, {
+            "lot_id": lot_id,
+            "vin": vin_u,
+            "status": "verify_transient_error",
+            "thumb_url": None,
+            "thumb_fallback_url": None,
+            "reason": "Primary image URL verification did not confirm permanent absence (preserving existing external URL)",
+        }
+
+    f_state = _probe_url(verify_fn, fallback) if fallback else "missing"
+    if f_state == "ok":
+        return {
+            "lot_id": lot_id,
+            "vin": vin_u,
+            "status": "ok",
+            "thumb_url": fallback,
+            "thumb_fallback_url": None,
+            "source": "vinscan",
+            "verified": True,
+            "promoted_fallback": True,
+        }, None
+
+    if (
+        (preserve_existing_external and fallback and f_state != "missing")
+        or p_state == "transient_error"
+        or f_state == "transient_error"
+    ):
+        return None, {
+            "lot_id": lot_id,
+            "vin": vin_u,
+            "status": "verify_transient_error",
+            "thumb_url": None,
+            "thumb_fallback_url": None,
+            "reason": "Image URL verification failed with transient/indeterminate error",
+        }
+
+    return None, {
+        "lot_id": lot_id,
+        "vin": vin_u,
+        "status": "image_unavailable",
+        "thumb_url": None,
+        "thumb_fallback_url": None,
+        "reason": "Resolved VinScan image URLs failed HTTP image verification",
+    }
+
 
 def _resolve_via_vinscan(
     lot_id: str,
@@ -87,8 +174,9 @@ def _resolve_via_vinscan(
     fetch_fn: ms.HtmlFetcherFn,
     verify_fn: ms.UrlVerifierFn,
     circuit_breaker: ms.HostCircuitBreaker | None,
+    preserve_existing_external: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    if circuit_breaker and circuit_breaker.is_open("vinscan.ge"):
+    if circuit_breaker and not circuit_breaker.try_acquire("vinscan.ge"):
         return None, {
             "lot_id": lot_id,
             "vin": vin_u,
@@ -163,37 +251,14 @@ def _resolve_via_vinscan(
             "verified": False,
         }, None
 
-    if primary and verify_fn(primary):
-        return {
-            "lot_id": lot_id,
-            "vin": vin_u,
-            "status": "ok",
-            "thumb_url": primary,
-            "thumb_fallback_url": fallback,
-            "source": "vinscan",
-            "verified": True,
-        }, None
-
-    if fallback and verify_fn(fallback):
-        return {
-            "lot_id": lot_id,
-            "vin": vin_u,
-            "status": "ok",
-            "thumb_url": fallback,
-            "thumb_fallback_url": None,
-            "source": "vinscan",
-            "verified": True,
-            "promoted_fallback": True,
-        }, None
-
-    return None, {
-        "lot_id": lot_id,
-        "vin": vin_u,
-        "status": "image_unavailable",
-        "thumb_url": None,
-        "thumb_fallback_url": None,
-        "reason": "Resolved VinScan image URLs failed HTTP image verification",
-    }
+    return _verify_vinscan_candidates(
+        lot_id,
+        vin_u,
+        primary,
+        fallback,
+        verify_fn=verify_fn,
+        preserve_existing_external=preserve_existing_external,
+    )
 
 
 def _resolve_via_bid_rider(
@@ -206,7 +271,7 @@ def _resolve_via_bid_rider(
     vinscan_reason: str | None,
     circuit_breaker: ms.HostCircuitBreaker | None,
 ) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
-    if circuit_breaker and circuit_breaker.is_open("bid-rider.com"):
+    if circuit_breaker and not circuit_breaker.try_acquire("bid-rider.com"):
         return None, {
             "bid_rider_status": "circuit_open",
             "bid_rider_reason": "Bid Rider circuit breaker open after repeated failures",
@@ -238,7 +303,7 @@ def _resolve_via_bid_rider(
 
     br_parsed = ms.parse_bid_rider_html(br_html, expected_vin=vin_u, expected_lot_id=lot_id)
     if br_parsed["status"] == "ok" and br_parsed.get("thumb_url"):
-        if not verify or verify_fn(br_parsed["thumb_url"]):
+        if not verify or _probe_url(verify_fn, br_parsed["thumb_url"]) == "ok":
             return {
                 "lot_id": lot_id,
                 "vin": vin_u,
@@ -278,12 +343,13 @@ def resolve_lot_thumb(
     bid_rider_fetcher: ms.HtmlFetcherFn | None = None,
     verifier: ms.UrlVerifierFn | None = None,
     circuit_breaker: ms.HostCircuitBreaker | None = None,
+    preserve_existing_external: bool = False,
 ) -> dict[str, Any]:
     """Resolve thumbnail URLs for a single `(lot_id, vin)` via VinScan.ge, then Bid Rider."""
     vin_u = vin.strip().upper()
     fetch_fn = fetcher or (lambda v: ms.default_fetch_vinscan_html(v, timeout=timeout))
     br_fetch_fn = bid_rider_fetcher or (lambda v: ms.default_fetch_bid_rider_html(v, timeout=timeout))
-    verify_fn = verifier or (lambda u: ms.default_verify_image_url(u, timeout=min(timeout, 10.0)))
+    verify_fn = verifier or (lambda u: ms.probe_image_url(u, timeout=min(timeout, 10.0)))
 
     ok_res, vinscan_fail = _resolve_via_vinscan(
         lot_id,
@@ -293,10 +359,12 @@ def resolve_lot_thumb(
         fetch_fn=fetch_fn,
         verify_fn=verify_fn,
         circuit_breaker=circuit_breaker,
+        preserve_existing_external=preserve_existing_external,
     )
     if ok_res is not None:
         return ok_res
 
+    vinscan_is_transient = bool(vinscan_fail and vinscan_fail.get("status") in _TRANSIENT_FAILURE_STATUSES)
     br_diag: dict[str, str] | None = None
     if use_bid_rider_fallback:
         br_res, br_diag = _resolve_via_bid_rider(
@@ -309,7 +377,14 @@ def resolve_lot_thumb(
             circuit_breaker=circuit_breaker,
         )
         if br_res is not None:
-            return br_res
+            # Never downgrade an existing external URL to local_webp archive on a transient VinScan/verify error
+            if preserve_existing_external and vinscan_is_transient and br_res.get("status") == "download_fallback_only":
+                br_diag = {
+                    "bid_rider_status": "download_fallback_only",
+                    "bid_rider_reason": "Bid Rider archive skipped to preserve existing external URL after transient failure",
+                }
+            else:
+                return br_res
 
     fail = dict(vinscan_fail or {
         "lot_id": lot_id,
@@ -333,8 +408,13 @@ def resolve_lot_thumb(
 # ---------------------------------------------------------------------------
 
 def _validate_webp_params(max_width: int, quality: int) -> None:
-    if not isinstance(max_width, int) or isinstance(max_width, bool) or max_width < 16 or max_width > 4096:
-        raise ValueError(f"max_width must be an integer in 16..4096, got {max_width!r}")
+    if (
+        not isinstance(max_width, int)
+        or isinstance(max_width, bool)
+        or max_width < 16
+        or max_width > reg.MAX_LOCAL_THUMB_WIDTH
+    ):
+        raise ValueError(f"max_width must be an integer in 16..{reg.MAX_LOCAL_THUMB_WIDTH}, got {max_width!r}")
     if not isinstance(quality, int) or isinstance(quality, bool) or quality < 1 or quality > 100:
         raise ValueError(f"quality must be an integer in 1..100, got {quality!r}")
 
@@ -346,8 +426,10 @@ def _validate_encoded_webp(data: bytes, *, max_width: int) -> None:
         raise ValueError(
             f"Encoded WebP exceeds {reg.MAX_LOCAL_THUMB_BYTES} byte budget ({len(data)} bytes)"
         )
-    dims = ms.read_webp_dimensions(data)
-    if dims is not None and dims[0] > max_width:
+    dims = reg.read_webp_dimensions(data)
+    if dims is None:
+        raise ValueError("Encoded WebP has unreadable bitstream dimensions")
+    if dims[0] > max_width:
         raise ValueError(
             f"Encoded WebP width {dims[0]}px exceeds max_width={max_width}px"
         )
@@ -461,7 +543,7 @@ def encode_to_webp_bytes(
 
     # Allow clean already-WebP pass-through ONLY when strictly within width & byte budgets
     if reg.is_webp_bytes(raw_in):
-        w_dims = ms.read_webp_dimensions(raw_in)
+        w_dims = reg.read_webp_dimensions(raw_in)
         if w_dims is not None and w_dims[0] <= max_width and len(raw_in) <= reg.MAX_LOCAL_THUMB_BYTES:
             return raw_in
 
@@ -486,20 +568,6 @@ def encode_to_webp_bytes(
     raise RuntimeError(
         "No WebP encoder available (checked ffmpeg, cwebp, Pillow) and input is not a compact WebP"
     )
-
-
-def convert_to_webp(
-    input_path: Path,
-    output_path: Path,
-    *,
-    max_width: int = DEFAULT_WEBP_MAX_WIDTH,
-    quality: int = DEFAULT_WEBP_QUALITY,
-) -> Path:
-    """Encode `input_path` to validated WebP bytes and write `output_path` atomically."""
-    encoded = encode_to_webp_bytes(input_path, max_width=max_width, quality=quality)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(encoded)
-    return output_path
 
 
 def encode_local_webp_from_bytes(
@@ -556,40 +624,6 @@ def encode_local_webp_from_source(
     if ms.detect_image_ext(raw_file) is None:
         raise ValueError(f"Fallback file for {lot_id} is not a valid raster image: {in_path}")
     return encode_to_webp_bytes(in_path, max_width=max_width, quality=quality)
-
-
-def save_local_webp_from_bytes(
-    repo_root: Path,
-    lot_id: str,
-    raw_bytes: bytes,
-    *,
-    max_width: int = DEFAULT_WEBP_MAX_WIDTH,
-    quality: int = DEFAULT_WEBP_QUALITY,
-) -> tuple[str, int]:
-    """Encode raw image bytes and save `docs/thumbs/<lot_id>.webp`."""
-    encoded = encode_local_webp_from_bytes(lot_id, raw_bytes, max_width=max_width, quality=quality)
-    rel_ref = f"thumbs/{lot_id}.webp"
-    out_path = repo_root / "docs" / rel_ref
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(encoded)
-    return rel_ref, len(encoded)
-
-
-def save_local_webp_fallback(
-    repo_root: Path,
-    lot_id: str,
-    source: Path | str,
-    *,
-    max_width: int = DEFAULT_WEBP_MAX_WIDTH,
-    quality: int = DEFAULT_WEBP_QUALITY,
-) -> tuple[str, int]:
-    """Save a local WebP thumbnail into `docs/thumbs/<lot_id>.webp`."""
-    encoded = encode_local_webp_from_source(lot_id, source, max_width=max_width, quality=quality)
-    rel_ref = f"thumbs/{lot_id}.webp"
-    out_path = repo_root / "docs" / rel_ref
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(encoded)
-    return rel_ref, len(encoded)
 
 
 def _find_fallback_file(fallback_dir: Path | None, lot_id: str) -> Path | None:
@@ -837,7 +871,13 @@ def _plan_local_fallback_for_lot(
 
     if wpath.is_file():
         raw_existing = wpath.read_bytes()
-        if reg.is_webp_bytes(raw_existing) and 0 < len(raw_existing) <= reg.MAX_LOCAL_THUMB_BYTES:
+        dims_existing = reg.read_webp_dimensions(raw_existing)
+        if (
+            reg.is_webp_bytes(raw_existing)
+            and 0 < len(raw_existing) <= reg.MAX_LOCAL_THUMB_BYTES
+            and dims_existing is not None
+            and dims_existing[0] <= reg.MAX_LOCAL_THUMB_WIDTH
+        ):
             rel_ref = f"thumbs/{lid}.webp"
             changed = reg.apply_lot_media(
                 lot_obj,
@@ -885,6 +925,48 @@ def _plan_local_fallback_for_lot(
     missing.append(_make_missing_entry(lot_obj, res))
 
 
+def _has_external_thumb(lot_obj: dict[str, Any]) -> bool:
+    media = lot_obj.get("media")
+    return isinstance(media, dict) and isinstance(media.get("thumb_url"), str) and media["thumb_url"].startswith("https://")
+
+
+def _retry_circuit_open_outcomes(
+    outcomes: list[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    circuit_breaker: ms.HostCircuitBreaker,
+    work_fn: Any,
+    max_w: int,
+) -> None:
+    """After a cooldown pause, probe the first `circuit_open` lot and retry the rest if VinScan recovers."""
+    retry_indices = [i for i, (_lot, res) in enumerate(outcomes) if res.get("status") == "circuit_open"]
+    if not retry_indices:
+        return
+
+    remaining_indices = retry_indices
+    if circuit_breaker.is_open("vinscan.ge"):
+        if not circuit_breaker.can_probe("vinscan.ge"):
+            return
+        wait_s = circuit_breaker.remaining_cooldown("vinscan.ge")
+        if wait_s > 0:
+            time.sleep(wait_s)
+        first_idx = retry_indices[0]
+        outcomes[first_idx] = work_fn(outcomes[first_idx][0])
+        if circuit_breaker.is_open("vinscan.ge"):
+            return
+        remaining_indices = retry_indices[1:]
+
+    if not remaining_indices:
+        return
+    if max_w == 1 or len(remaining_indices) == 1:
+        for idx in remaining_indices:
+            outcomes[idx] = work_fn(outcomes[idx][0])
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_w, len(remaining_indices))) as pool:
+            retried = list(pool.map(work_fn, [outcomes[idx][0] for idx in remaining_indices]))
+        for idx, pair in zip(remaining_indices, retried):
+            outcomes[idx] = pair
+
+
 def _run_resolve_workers(
     selected: list[dict[str, Any]],
     *,
@@ -895,14 +977,20 @@ def _run_resolve_workers(
     delay: float,
     timeout: float,
     circuit_threshold: int,
+    circuit_cooldown: float | None,
     fetcher: ms.HtmlFetcherFn | None,
     bid_rider_fetcher: ms.HtmlFetcherFn | None,
     verifier: ms.UrlVerifierFn | None,
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     if not selected:
         return []
+    eff_cooldown = (
+        float(circuit_cooldown)
+        if circuit_cooldown is not None
+        else (ms.DEFAULT_CIRCUIT_COOLDOWN_SEC if delay > 0 else 0.05)
+    )
     rate_limiter = ms.RateLimiter(delay)
-    circuit_breaker = ms.HostCircuitBreaker(threshold=circuit_threshold)
+    circuit_breaker = ms.HostCircuitBreaker(threshold=circuit_threshold, cooldown_sec=eff_cooldown)
     html_cache = ms.VinHtmlCache()
     raw_vs_fetch = fetcher or (lambda v: ms.default_fetch_vinscan_html(v, timeout=timeout))
     raw_br_fetch = bid_rider_fetcher or (lambda v: ms.default_fetch_bid_rider_html(v, timeout=timeout))
@@ -932,14 +1020,19 @@ def _run_resolve_workers(
             bid_rider_fetcher=br_wrapped,
             verifier=verifier,
             circuit_breaker=circuit_breaker,
+            preserve_existing_external=_has_external_thumb(lot_obj),
         )
         return lot_obj, res
 
     max_w = max(1, min(int(workers), len(selected)))
     if max_w == 1:
-        return [_work(lot_obj) for lot_obj in selected]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as pool:
-        return list(pool.map(_work, selected))
+        outcomes = [_work(lot_obj) for lot_obj in selected]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as pool:
+            outcomes = list(pool.map(_work, selected))
+
+    _retry_circuit_open_outcomes(outcomes, circuit_breaker=circuit_breaker, work_fn=_work, max_w=max_w)
+    return outcomes
 
 
 def _plan_external_resolved_lot(
@@ -972,6 +1065,17 @@ def _plan_external_resolved_lot(
     return res
 
 
+def _is_all_transient_failure(
+    selected_count: int,
+    resolved: list[dict[str, Any]],
+    fallback_local: list[dict[str, Any]],
+    missing: list[dict[str, Any]],
+) -> bool:
+    if selected_count <= 0 or resolved or fallback_local or not missing:
+        return False
+    return all(m.get("status") in _TRANSIENT_FAILURE_STATUSES for m in missing)
+
+
 def resolve_registry_thumbs(
     repo_root: Path,
     *,
@@ -989,6 +1093,7 @@ def resolve_registry_thumbs(
     write: bool = False,
     use_bid_rider_fallback: bool = True,
     circuit_threshold: int = ms.DEFAULT_CIRCUIT_THRESHOLD,
+    circuit_cooldown: float | None = None,
     fetcher: ms.HtmlFetcherFn | None = None,
     bid_rider_fetcher: ms.HtmlFetcherFn | None = None,
     verifier: ms.UrlVerifierFn | None = None,
@@ -1024,6 +1129,7 @@ def resolve_registry_thumbs(
         delay=delay,
         timeout=timeout,
         circuit_threshold=circuit_threshold,
+        circuit_cooldown=circuit_cooldown,
         fetcher=fetcher,
         bid_rider_fetcher=bid_rider_fetcher,
         verifier=verifier,
@@ -1056,8 +1162,9 @@ def resolve_registry_thumbs(
         )
 
     modified_files = _commit_planned_writes(planned_writes, planned_deletes, repo_root) if (write and (planned_writes or planned_deletes)) else set()
+    rep_status = "transient_error" if _is_all_transient_failure(len(selected), resolved, fallback_local, missing) else "ok"
     return {
-        "status": "ok",
+        "status": rep_status,
         "selected_count": len(selected),
         "resolved_count": len(resolved),
         "fallback_local_count": len(fallback_local),
@@ -1106,7 +1213,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         out_p.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     summary = {k: v for k, v in report.items() if k != "resolved"}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return EXIT_OK
+    return EXIT_TRANSIENT_FAIL if report["status"] == "transient_error" else EXIT_OK
 
 
 def _collect_import_sources(args: argparse.Namespace) -> tuple[dict[str, Path | str], set[str]]:
@@ -1367,7 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_imp.add_argument("--image", default=None, help="Path to source image for --lot")
     sp_imp.add_argument("--dir", default=None, help="Directory of <lot_id>.(jpg|jpeg|png|webp) files")
     sp_imp.add_argument("--manifest", default=None, help="JSON file mapping lot_id -> image path or data URL")
-    sp_imp.add_argument("--max-width", type=int, default=DEFAULT_WEBP_MAX_WIDTH)
+    sp_imp.add_argument("--max-width", type=int, default=DEFAULT_WEBP_MAX_WIDTH, help=f"Max WebP width in px (16..{reg.MAX_LOCAL_THUMB_WIDTH})")
     sp_imp.add_argument("--quality", type=int, default=DEFAULT_WEBP_QUALITY)
     sp_imp.add_argument("--write", action="store_true", help="Write WebP files to docs/thumbs/ and update registry/lots/")
     sp_imp.add_argument("--out", default=None, help="Optional JSON report output path (consumable by git_sync.py publish --zone core --from-report)")

@@ -386,9 +386,25 @@ class TestMediaSourcesParsingAndSecurity(unittest.TestCase):
         with mock.patch.object(ms, "_build_safe_opener", return_value=ok_opener):
             self.assertTrue(ms.default_verify_image_url("https://cs.copart.com/v1/abc_ful.jpg"))
 
-        # 5) Disallowed input URL rejected before network
+        # 5) Disallowed input URL rejected before network; tri-state probe distinguishes 404 vs 503/timeout
         self.assertFalse(ms.default_verify_image_url("https://evil.example.com/x.jpg"))
         self.assertFalse(ms.default_verify_image_url("http://cs.copart.com/v1/abc_ful.jpg"))
+        self.assertEqual(ms.probe_image_url("https://evil.example.com/x.jpg"), "missing")
+
+        err404 = mock.MagicMock()
+        err404.open.side_effect = urllib.error.HTTPError("https://vis.iaai.com/resizer?imageKeys=a", 404, "Not Found", {}, None)
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err404):
+            self.assertEqual(ms.probe_image_url("https://vis.iaai.com/resizer?imageKeys=a"), "missing")
+
+        err503 = mock.MagicMock()
+        err503.open.side_effect = urllib.error.HTTPError("https://vis.iaai.com/resizer?imageKeys=a", 503, "Unavailable", {}, None)
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err503):
+            self.assertEqual(ms.probe_image_url("https://vis.iaai.com/resizer?imageKeys=a"), "transient_error")
+
+        err_to = mock.MagicMock()
+        err_to.open.side_effect = TimeoutError("timed out")
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err_to):
+            self.assertEqual(ms.probe_image_url("https://vis.iaai.com/resizer?imageKeys=a"), "transient_error")
 
     def test_validate_thumb_ref_and_lot_media_gatekeeper(self) -> None:
         self.assertIsNone(reg.validate_thumb_ref(None))
@@ -440,9 +456,9 @@ class TestMediaSourcesParsingAndSecurity(unittest.TestCase):
         self.assertEqual(lot["media"]["resolved_at"], "2027-01-01T10:00:00Z")
 
     def test_webp_dimensions_and_size_guards(self) -> None:
-        self.assertEqual(ms.read_webp_dimensions(TINY_WEBP_BYTES), (1, 1))
+        self.assertEqual(reg.read_webp_dimensions(TINY_WEBP_BYTES), (1, 1))
         big_w = _make_synthetic_vp8x_webp(800, 600)
-        self.assertEqual(ms.read_webp_dimensions(big_w), (800, 600))
+        self.assertEqual(reg.read_webp_dimensions(big_w), (800, 600))
         self.assertTrue(len(big_w) < 60_000)
 
         # Even if < 60 KB, an 800x600 WebP MUST NOT bypass max_width=400 when no encoder exists!
@@ -687,7 +703,7 @@ class TestRegistryBackfillAtomicAndCli(unittest.TestCase):
         )
         self.assertEqual(vs_calls, ["WA1EAAFY8N2064749"])
 
-        # Circuit breaker trips after 2 consecutive rate-limits -> 3rd lot never calls fetcher!
+        # Persistent outage: trips after 2 calls, makes 1 half-open probe after cooldown, skips the rest
         _seed_vehicle_and_lot(self.tmp, vin="WA1AAAFY5R2000005", lot_id="0-50000005")
         _seed_vehicle_and_lot(self.tmp, vin="WA1AAAFY6R2000006", lot_id="0-50000006")
         cb_calls: list[str] = []
@@ -702,13 +718,15 @@ class TestRegistryBackfillAtomicAndCli(unittest.TestCase):
             workers=1,
             delay=0.0,
             circuit_threshold=2,
+            circuit_cooldown=0.02,
             write=False,
             fetcher=rate_limited_vs,
             bid_rider_fetcher=lambda _v: (404, ""),
         )
-        self.assertEqual(len(cb_calls), 2)
+        self.assertEqual(len(cb_calls), 3)
+        self.assertEqual(rep_cb["status"], "transient_error")
         statuses = [m["status"] for m in rep_cb["missing"]]
-        self.assertEqual(statuses.count("circuit_open"), 2)
+        self.assertEqual(statuses.count("circuit_open"), 1)
 
     def test_atomic_rollback_on_oserror_in_resolve_and_import_webp(self) -> None:
         # 1) import-webp rollback when 2nd write fails with OSError
@@ -929,7 +947,7 @@ class TestRegistryBackfillAtomicAndCli(unittest.TestCase):
         res_out = scratch / "resolve_rep.json"
         with (
             mock.patch.object(ms, "default_fetch_vinscan_html", return_value=(200, SAMPLE_IAAI_HTML)),
-            mock.patch.object(ms, "default_verify_image_url", return_value=True),
+            mock.patch.object(ms, "probe_image_url", return_value="ok"),
         ):
             rc_res = thumbs.main([
                 "--repo-root", str(self.tmp), "resolve",
@@ -974,7 +992,7 @@ class TestRegistryBackfillAtomicAndCli(unittest.TestCase):
         upg_out = scratch / "upgrade_rep.json"
         with (
             mock.patch.object(ms, "default_fetch_vinscan_html", return_value=(200, copart_for_999)),
-            mock.patch.object(ms, "default_verify_image_url", return_value=True),
+            mock.patch.object(ms, "probe_image_url", return_value="ok"),
         ):
             self.assertEqual(
                 thumbs.main([
@@ -1021,15 +1039,261 @@ class TestRegistryBackfillAtomicAndCli(unittest.TestCase):
         for proxy_sym in ("ALLOWED_THUMB_HOSTS", "LOCAL_THUMB_RE", "validate_thumb_ref"):
             self.assertNotIn(proxy_sym, top_assigns, f"tools/thumbs.py must not proxy-reexport `{proxy_sym}`")
 
-    def test_convert_raster_to_webp_via_encoder_if_available(self) -> None:
+    def test_encode_raster_to_webp_via_encoder_if_available(self) -> None:
         if not (shutil.which("ffmpeg") or shutil.which("cwebp")):
             self.skipTest("no external WebP encoder (ffmpeg/cwebp) in PATH")
         ppm = self.tmp / "sample.ppm"
         ppm.write_bytes(b"P6\n2 2\n255\n" + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]))
-        out = self.tmp / "out.webp"
-        thumbs.convert_to_webp(ppm, out, max_width=400, quality=78)
-        self.assertTrue(out.is_file())
-        self.assertTrue(reg.is_webp_bytes(out.read_bytes()))
+        encoded = thumbs.encode_to_webp_bytes(ppm, max_width=400, quality=78)
+        self.assertTrue(reg.is_webp_bytes(encoded))
+
+
+class TestThumbsReviewFixesHandoff(unittest.TestCase):
+    """Regression tests reproducing handoffs/to-core/2027-01-01-thumbs-review-fixes.md items 1-4."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="auctioneer-thumbs-review-"))
+        for sub in ("rules", "searches"):
+            shutil.copytree(REPO_ROOT / sub, self.tmp / sub)
+        for sf in (self.tmp / "searches").glob("*.yaml"):
+            sf.write_text(
+                re.sub(r"(?m)^status:\s+\S+", "status: active", sf.read_text(encoding="utf-8")),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _seed_existing_external_iaai_lot(self) -> tuple[str, str, dict]:
+        vin = "WA1EECF33N1035380"
+        lid = "0-46030941"
+        orig_media = {
+            "thumb_url": "https://vis.iaai.com/resizer?imageKeys=46530360~SID~I1&width=400&height=300",
+            "thumb_fallback_url": "https://vinscan.ge/api/img/2022-audi-q3-wa1eecf33n1035380-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D46530360~SID~I1&w=400",
+            "source": "vinscan",
+            "resolved_at": "2026-12-26T20:38:09Z",
+        }
+        _seed_vehicle_and_lot(self.tmp, vin=vin, lot_id=lid, line="audi-q3-2021-2024", media=orig_media)
+        return vin, lid, orig_media
+
+    def test_review_fix_1_refresh_preserves_external_on_transient_errors_and_replaces_on_real_404(self) -> None:
+        vin, lid, orig_media = self._seed_existing_external_iaai_lot()
+        vs_html = (
+            '<!doctype html><html><head>'
+            f'<meta name="description" content="2022 Audi Q3, VIN {vin}: IAAI ლოტი 46030941">'
+            f'<meta property="og:image" content="https://vinscan.ge/api/img/2022-audi-q3-{vin.lower()}-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D46530360~SID~I1&amp;w=1200">'
+            '</head><body>ok</body></html>'
+        )
+        br_archive_html = (
+            '<!doctype html><html><head>'
+            f'<meta property="og:image" content="https://i1.carstat.dev/iaai/audi/q3/2022/46030941/{vin}-1-abc.webp">'
+            '</head><body></body></html>'
+        )
+
+        # 1a) VinScan TimeoutError + Bid Rider archive-only -> card MUST NOT change!
+        rep_a = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=[lid],
+            refresh=True,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (_ for _ in ()).throw(TimeoutError("vinscan timeout")),
+            bid_rider_fetcher=lambda _v: (200, br_archive_html),
+            bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+        )
+        self.assertEqual(rep_a["modified_files"], [])
+        self.assertEqual(rep_a["status"], "transient_error")
+        self.assertTrue(rep_a["missing"][0].get("preserved_existing"))
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"], orig_media)
+        self.assertFalse((self.tmp / "docs" / "thumbs" / f"{lid}.webp").exists())
+
+        # 1b) VinScan 200, bool verifier returns False for both + Bid Rider archive-only -> card MUST NOT change!
+        rep_b = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=[lid],
+            refresh=True,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (200, vs_html),
+            bid_rider_fetcher=lambda _v: (200, br_archive_html),
+            verifier=lambda _u: False,
+            bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+        )
+        self.assertEqual(rep_b["modified_files"], [])
+        self.assertEqual(rep_b["status"], "transient_error")
+        self.assertTrue(rep_b["missing"][0].get("preserved_existing"))
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"], orig_media)
+
+        # 1c) VinScan 200, bool verifier returns False ONLY for vis.iaai.com, Bid Rider 404 -> card MUST NOT change!
+        rep_c = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=[lid],
+            refresh=True,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (200, vs_html),
+            bid_rider_fetcher=lambda _v: (404, ""),
+            verifier=lambda u: not u.startswith("https://vis.iaai.com/"),
+        )
+        self.assertEqual(rep_c["modified_files"], [])
+        self.assertEqual(rep_c["status"], "transient_error")
+        self.assertTrue(rep_c["missing"][0].get("preserved_existing"))
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"], orig_media)
+
+        # 1d) Real HTTP 404 on BOTH external images -> replacement with Bid Rider archive WebP MUST happen!
+        err404_opener = mock.MagicMock()
+        err404_opener.open.side_effect = urllib.error.HTTPError("https://vis.iaai.com/resizer?x=1", 404, "Not Found", {}, None)
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err404_opener):
+            rep_404 = thumbs.resolve_registry_thumbs(
+                self.tmp,
+                lot_ids=[lid],
+                refresh=True,
+                verify=True,
+                workers=1,
+                delay=0.0,
+                write=True,
+                fetcher=lambda _v: (200, vs_html),
+                bid_rider_fetcher=lambda _v: (200, br_archive_html),
+                bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+            )
+        self.assertEqual(rep_404["status"], "ok")
+        self.assertEqual(rep_404["fallback_local_count"], 1)
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"]["source"], "local_webp")
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"]["thumb_url"], f"thumbs/{lid}.webp")
+        self.assertTrue((self.tmp / "docs" / "thumbs" / f"{lid}.webp").is_file())
+
+    def test_review_fix_2_circuit_breaker_recovers_after_three_skeletons_in_13_lot_batch(self) -> None:
+        # 13 lots, workers=1: first 3 return VinScan skeleton, remaining 10 return valid HTML; Bid Rider 404 -> resolved_count == 10!
+        vins_and_lids: list[tuple[str, str]] = []
+        for idx in range(13):
+            vin = f"WA1AAAFY{idx % 10}R2000{idx:03d}"
+            lid = f"0-51000{idx:03d}"
+            vins_and_lids.append((vin, lid))
+            _seed_vehicle_and_lot(self.tmp, vin=vin, lot_id=lid)
+
+        skeleton_vins = {v for v, _ in vins_and_lids[:3]}
+        lid_by_vin = dict(vins_and_lids)
+
+        def fake_vs(vin: str) -> tuple[int, str]:
+            if vin in skeleton_vins:
+                return 200, SAMPLE_SKELETON_HTML
+            raw_num = lid_by_vin[vin].split("-", 1)[1]
+            html_ok = (
+                '<!doctype html><html><head>'
+                f'<meta name="description" content="2022 Audi Q5, VIN {vin}: IAAI ლოტი {raw_num}">'
+                f'<meta property="og:image" content="https://vinscan.ge/api/img/2022-audi-q5-{vin.lower()}-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D{raw_num}~I1&amp;w=1200">'
+                '</head><body>ok</body></html>'
+            )
+            return 200, html_ok
+
+        rep = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            workers=1,
+            delay=0.0,
+            circuit_cooldown=0.02,
+            verify=True,
+            write=True,
+            fetcher=fake_vs,
+            bid_rider_fetcher=lambda _v: (404, ""),
+            verifier=lambda _u: True,
+        )
+        self.assertEqual(rep["status"], "ok")
+        self.assertEqual(rep["selected_count"], 13)
+        self.assertEqual(rep["resolved_count"], 10)
+        self.assertEqual(rep["missing_count"], 3)
+        self.assertEqual({m["lot_id"] for m in rep["missing"]}, {lid for _, lid in vins_and_lids[:3]})
+
+    def test_review_fix_3_total_transient_failure_returns_exit_code_2_while_partial_returns_0(self) -> None:
+        vin, lid, orig_media = self._seed_existing_external_iaai_lot()
+        _seed_vehicle_and_lot(self.tmp, vin="WA1EAAFY8N2064749", lot_id="0-46506882")
+
+        # 1) Total transient failure (offline) -> EXIT_TRANSIENT_FAIL (2), status == "transient_error"
+        out_fail = self.tmp / "fail_rep.json"
+        with (
+            mock.patch.object(ms, "default_fetch_vinscan_html", side_effect=OSError("network unreachable")),
+            mock.patch.object(ms, "default_fetch_bid_rider_html", side_effect=OSError("network unreachable")),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_fail = thumbs.main([
+                    "--repo-root", str(self.tmp), "resolve",
+                    "--lots", lid, "--refresh", "--workers", "1", "--delay", "0",
+                    "--write", "--out", str(out_fail),
+                ])
+        self.assertEqual(rc_fail, thumbs.EXIT_TRANSIENT_FAIL)
+        rep_fail = json.loads(out_fail.read_text(encoding="utf-8"))
+        self.assertEqual(rep_fail["status"], "transient_error")
+        self.assertEqual(rep_fail["resolved_count"], 0)
+        self.assertEqual(rep_fail["missing_count"], 1)
+        self.assertEqual(rep_fail["modified_files"], [])
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"], orig_media)
+
+        # 2) Partial success (1 resolved, 1 network error) -> EXIT_OK (0), status == "ok"
+        def partial_vs(v: str, **_kw: object) -> tuple[int, str]:
+            if v == "WA1EAAFY8N2064749":
+                return 200, SAMPLE_IAAI_HTML
+            raise OSError("network unreachable")
+
+        out_part = self.tmp / "partial_rep.json"
+        with (
+            mock.patch.object(ms, "default_fetch_vinscan_html", side_effect=partial_vs),
+            mock.patch.object(ms, "default_fetch_bid_rider_html", side_effect=OSError("network unreachable")),
+            mock.patch.object(ms, "probe_image_url", return_value="ok"),
+        ):
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc_part = thumbs.main([
+                    "--repo-root", str(self.tmp), "resolve",
+                    "--lots", f"{lid},0-46506882", "--refresh", "--workers", "1", "--delay", "0",
+                    "--write", "--out", str(out_part),
+                ])
+        self.assertEqual(rc_part, thumbs.EXIT_OK)
+        rep_part = json.loads(out_part.read_text(encoding="utf-8"))
+        self.assertEqual(rep_part["status"], "ok")
+        self.assertEqual(rep_part["resolved_count"], 1)
+        self.assertEqual(rep_part["missing_count"], 1)
+
+    def test_review_fix_4_width_limit_400px_in_cli_and_audits_and_unused_helpers_removed(self) -> None:
+        _seed_vehicle_and_lot(self.tmp, vin="WA1GAAFY1R2000111", lot_id="1-99999999")
+        wide_webp = _make_synthetic_vp8x_webp(1600, 1200)
+        wide_file = self.tmp / "wide.webp"
+        wide_file.write_bytes(wide_webp)
+
+        # 1) import-webp rejects --max-width 1600 (> 400)
+        rc_maxw = thumbs.main([
+            "--repo-root", str(self.tmp), "import-webp",
+            "--lot", "1-99999999", "--image", str(wide_file), "--max-width", "1600", "--write",
+        ])
+        self.assertEqual(rc_maxw, thumbs.EXIT_ERROR)
+        self.assertFalse((self.tmp / "docs" / "thumbs" / "1-99999999.webp").exists())
+
+        # 2) Placing a 1600x1200 WebP directly in docs/thumbs/ fails BOTH thumbs.py audit and registry.py audit!
+        thumbs_dir = self.tmp / "docs" / "thumbs"
+        thumbs_dir.mkdir(parents=True, exist_ok=True)
+        (thumbs_dir / "1-99999999.webp").write_bytes(wide_webp)
+
+        buf_t = io.StringIO()
+        with contextlib.redirect_stdout(buf_t):
+            rc_ta = thumbs.main(["--repo-root", str(self.tmp), "audit"])
+        self.assertEqual(rc_ta, thumbs.EXIT_AUDIT_FAIL)
+        self.assertIn("1600px exceeds 400px", buf_t.getvalue())
+
+        buf_r = io.StringIO()
+        with contextlib.redirect_stdout(buf_r):
+            rc_ra = reg.main(["--repo-root", str(self.tmp), "audit"])
+        self.assertEqual(rc_ra, reg.EXIT_AUDIT_FAIL)
+        self.assertIn("1600px exceeds 400px", buf_r.getvalue())
+
+        # 3) Unused helpers are removed from tools/thumbs.py
+        for removed in ("convert_to_webp", "save_local_webp_from_bytes", "save_local_webp_fallback"):
+            self.assertFalse(hasattr(thumbs, removed), f"Unused helper `thumbs.{removed}` should be removed")
 
 
 class TestGalleryParsing(unittest.TestCase):

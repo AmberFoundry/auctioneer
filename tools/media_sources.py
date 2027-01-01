@@ -38,6 +38,10 @@ DEFAULT_TIMEOUT_SEC = 15.0
 MAX_HTML_BYTES = 2_000_000
 MAX_IMAGE_DOWNLOAD_BYTES = 10_000_000
 DEFAULT_CIRCUIT_THRESHOLD = 3
+DEFAULT_CIRCUIT_COOLDOWN_SEC = 2.0
+DEFAULT_CIRCUIT_MAX_REOPENS = 2
+
+_TRANSIENT_PROBE_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 VINSCAN_ALLOWED_HOSTS = frozenset({"vinscan.ge", "www.vinscan.ge"})
 BID_RIDER_ALLOWED_HOSTS = frozenset({"bid-rider.com", "www.bid-rider.com"})
@@ -71,7 +75,7 @@ _SIMILAR_SECTION_RE = re.compile(
 )
 
 HtmlFetcherFn = Callable[[str], tuple[int, str]]
-UrlVerifierFn = Callable[[str], bool]
+UrlVerifierFn = Callable[[str], bool | str]
 BytesFetcherFn = Callable[[str], bytes]
 
 
@@ -94,36 +98,11 @@ def detect_image_ext(data: bytes) -> str | None:
     return None
 
 
-def read_webp_dimensions(data: bytes) -> tuple[int, int] | None:
-    """Parse `(width, height)` from a RIFF/WEBP VP8, VP8L, or VP8X bitstream header."""
-    if not reg.is_webp_bytes(data) or len(data) < 30:
-        return None
-    chunk = data[12:16]
-    if chunk == b"VP8X":
-        width = 1 + int.from_bytes(data[24:27], "little")
-        height = 1 + int.from_bytes(data[27:30], "little")
-        return (width, height) if width > 0 and height > 0 else None
-    if chunk == b"VP8L":
-        if data[20] != 0x2F:
-            return None
-        bits = struct.unpack("<I", data[21:25])[0]
-        width = (bits & 0x3FFF) + 1
-        height = ((bits >> 14) & 0x3FFF) + 1
-        return (width, height) if width > 0 and height > 0 else None
-    if chunk == b"VP8 ":
-        if data[23:26] != b"\x9d\x01\x2a":
-            return None
-        width = struct.unpack("<H", data[26:28])[0] & 0x3FFF
-        height = struct.unpack("<H", data[28:30])[0] & 0x3FFF
-        return (width, height) if width > 0 and height > 0 else None
-    return None
-
-
 def read_image_dimensions(data: bytes) -> tuple[int, int] | None:
     """Return `(width, height)` for WebP, PNG, GIF, or JPEG payloads (pure stdlib)."""
     ext = detect_image_ext(data)
     if ext == ".webp":
-        return read_webp_dimensions(data)
+        return reg.read_webp_dimensions(data)
     if ext == ".png" and len(data) >= 24:
         w, h = struct.unpack(">II", data[16:24])
         return (w, h) if w > 0 and h > 0 else None
@@ -875,10 +854,16 @@ def default_fetch_bytes(
         return raw
 
 
-def default_verify_image_url(url: str, *, timeout: float = 10.0) -> bool:
-    """Confirm an external thumbnail URL returns HTTP 200/206 image/* without violating CSP host allowlist."""
+def probe_image_url(url: str, *, timeout: float = 10.0) -> str:
+    """Probe an external thumbnail URL and classify outcome as `'ok'`, `'missing'`, or `'transient_error'`.
+
+    - `'ok'`: HTTP 200/206 `image/*` on CSP-allowed host (including redirects), non-empty, valid raster bytes.
+    - `'missing'`: definitive absence/invalidity (disallowed URL/redirect, HTTP 400/403/404/410,
+      `Content-Length: 0`, non-image `Content-Type`, or HTML/error bytes).
+    - `'transient_error'`: timeout, DNS/connection error, HTTP 408/425/429/5xx.
+    """
     if not is_allowed_thumb_url(url):
-        return False
+        return "missing"
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
@@ -890,35 +875,44 @@ def default_verify_image_url(url: str, *, timeout: float = 10.0) -> bool:
             with opener.open(req, timeout=timeout) as resp:
                 final_url = str(resp.geturl() or url)
                 if not is_allowed_thumb_url(final_url):
-                    return False
+                    return "missing"
                 status = int(getattr(resp, "status", 200))
                 ctype = str(resp.headers.get("Content-Type") or "").lower()
                 if status not in (200, 206) or not ctype.startswith("image/"):
                     if method == "HEAD":
                         continue
-                    return False
+                    return "missing"
                 cl_raw = resp.headers.get("Content-Length")
                 if cl_raw is not None:
                     try:
                         if int(str(cl_raw).strip()) <= 0:
-                            return False
+                            return "missing"
                     except ValueError:
                         pass
                 if method == "HEAD":
-                    return True
+                    return "ok"
                 sample = resp.read(64)
                 if not sample:
-                    return False
+                    return "missing"
                 if len(sample) >= 12 and detect_image_ext(sample) is None:
-                    return False
-                return True
+                    return "missing"
+                return "ok"
+        except _DisallowedRedirectError:
+            return "missing"
         except urllib.error.HTTPError as exc:
             if method == "HEAD" and exc.code in (403, 405, 501):
                 continue
-            return False
+            if exc.code in _TRANSIENT_PROBE_HTTP_CODES:
+                return "transient_error"
+            return "missing"
         except Exception:
-            return False
-    return False
+            return "transient_error"
+    return "missing"
+
+
+def default_verify_image_url(url: str, *, timeout: float = 10.0) -> bool:
+    """Confirm an external thumbnail URL returns HTTP 200/206 image/* without violating CSP host allowlist."""
+    return probe_image_url(url, timeout=timeout) == "ok"
 
 
 # ---------------------------------------------------------------------------
@@ -949,28 +943,80 @@ class RateLimiter:
 
 
 class HostCircuitBreaker:
-    """Per-host circuit breaker tripping after consecutive rate-limit or outage failures."""
+    """Three-state (`closed` -> `open` -> `half_open`) per-host circuit breaker with cooldown recovery."""
 
-    def __init__(self, threshold: int = DEFAULT_CIRCUIT_THRESHOLD) -> None:
+    def __init__(
+        self,
+        threshold: int = DEFAULT_CIRCUIT_THRESHOLD,
+        *,
+        cooldown_sec: float = DEFAULT_CIRCUIT_COOLDOWN_SEC,
+        max_reopens: int = DEFAULT_CIRCUIT_MAX_REOPENS,
+    ) -> None:
         self._threshold = max(1, int(threshold))
+        self._cooldown_sec = max(0.0, float(cooldown_sec))
+        self._max_reopens = max(1, int(max_reopens))
         self._lock = threading.Lock()
-        self._failures: dict[str, int] = {}
-        self._opened: set[str] = set()
+        self._states: dict[str, dict[str, Any]] = {}
+
+    def _slot(self, host: str) -> dict[str, Any]:
+        slot = self._states.get(host)
+        if slot is None:
+            slot = {"mode": "closed", "failures": 0, "opened_at": 0.0, "reopens": 0}
+            self._states[host] = slot
+        return slot
 
     def is_open(self, host: str) -> bool:
         with self._lock:
-            return host in self._opened
+            return self._slot(host)["mode"] in ("open", "exhausted")
+
+    def can_probe(self, host: str) -> bool:
+        with self._lock:
+            return self._slot(host)["mode"] == "open"
+
+    def remaining_cooldown(self, host: str) -> float:
+        with self._lock:
+            slot = self._slot(host)
+            if slot["mode"] != "open":
+                return 0.0
+            elapsed = time.monotonic() - float(slot["opened_at"])
+            return max(0.0, self._cooldown_sec - elapsed)
+
+    def try_acquire(self, host: str) -> bool:
+        """Return True if a request is allowed; transitions `open` -> `half_open` after cooldown."""
+        with self._lock:
+            slot = self._slot(host)
+            mode = slot["mode"]
+            if mode == "closed":
+                return True
+            if mode == "open":
+                if (time.monotonic() - float(slot["opened_at"])) >= self._cooldown_sec:
+                    slot["mode"] = "half_open"
+                    return True
+                return False
+            return False
 
     def record_success(self, host: str) -> None:
         with self._lock:
-            self._failures[host] = 0
+            slot = self._slot(host)
+            slot["mode"] = "closed"
+            slot["failures"] = 0
+            slot["reopens"] = 0
 
     def record_transient_failure(self, host: str) -> bool:
         with self._lock:
-            cnt = self._failures.get(host, 0) + 1
-            self._failures[host] = cnt
-            if cnt >= self._threshold:
-                self._opened.add(host)
+            slot = self._slot(host)
+            if slot["mode"] == "half_open":
+                slot["reopens"] = int(slot["reopens"]) + 1
+                if slot["reopens"] >= self._max_reopens:
+                    slot["mode"] = "exhausted"
+                else:
+                    slot["mode"] = "open"
+                    slot["opened_at"] = time.monotonic()
+                return True
+            slot["failures"] = int(slot["failures"]) + 1
+            if slot["failures"] >= self._threshold:
+                slot["mode"] = "open"
+                slot["opened_at"] = time.monotonic()
                 return True
             return False
 

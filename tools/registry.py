@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import sys
 import urllib.parse
 from collections import defaultdict
@@ -61,6 +62,7 @@ ALLOWED_THUMB_HOSTS = ("vis.iaai.com", "cs.copart.com", "vinscan.ge")
 LOCAL_THUMB_RE = re.compile(r"^thumbs/[01]-\d+\.webp$")
 LOCAL_THUMB_FILE_RE = re.compile(r"^[01]-\d+\.webp$")
 MAX_LOCAL_THUMB_BYTES = 100_000
+MAX_LOCAL_THUMB_WIDTH = 400
 MEDIA_SOURCES = ("vinscan", "bid_rider", "local_webp")
 SELLER_STATUSES = ("insurer", "likely_insurance", "non_insurer", "unverified")
 
@@ -204,6 +206,51 @@ def is_webp_bytes(data: bytes) -> bool:
     return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
+def read_webp_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Parse `(width, height)` from a RIFF/WEBP VP8, VP8L, or VP8X bitstream header."""
+    if not is_webp_bytes(data) or len(data) < 30:
+        return None
+    chunk = data[12:16]
+    if chunk == b"VP8X":
+        width = 1 + int.from_bytes(data[24:27], "little")
+        height = 1 + int.from_bytes(data[27:30], "little")
+        return (width, height) if width > 0 and height > 0 else None
+    if chunk == b"VP8L":
+        if data[20] != 0x2F:
+            return None
+        bits = struct.unpack("<I", data[21:25])[0]
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+        return (width, height) if width > 0 and height > 0 else None
+    if chunk == b"VP8 ":
+        if data[23:26] != b"\x9d\x01\x2a":
+            return None
+        width = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+        height = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+        return (width, height) if width > 0 and height > 0 else None
+    return None
+
+
+def _validate_local_webp_bytes(raw: bytes, rel_doc: str) -> str | None:
+    if not raw:
+        return f"local thumbnail file is empty: `{rel_doc}`"
+    if len(raw) > MAX_LOCAL_THUMB_BYTES:
+        return (
+            f"local thumbnail exceeds {MAX_LOCAL_THUMB_BYTES} bytes "
+            f"({len(raw)} bytes): `{rel_doc}`"
+        )
+    if not is_webp_bytes(raw):
+        return f"local thumbnail is not valid WebP bytes: `{rel_doc}`"
+    dims = read_webp_dimensions(raw)
+    if dims is None:
+        return f"local thumbnail has unreadable WebP dimensions: `{rel_doc}`"
+    if dims[0] > MAX_LOCAL_THUMB_WIDTH:
+        return (
+            f"local thumbnail width {dims[0]}px exceeds {MAX_LOCAL_THUMB_WIDTH}px limit: `{rel_doc}`"
+        )
+    return None
+
+
 def validate_thumb_ref(
     ref: Any,
     *,
@@ -243,16 +290,9 @@ def validate_thumb_ref(
             if not local_file.is_file():
                 return f"local thumbnail file missing: `docs/{s}`"
             if check_local_webp:
-                raw = local_file.read_bytes()
-                if not raw:
-                    return f"local thumbnail file is empty: `docs/{s}`"
-                if len(raw) > MAX_LOCAL_THUMB_BYTES:
-                    return (
-                        f"local thumbnail exceeds {MAX_LOCAL_THUMB_BYTES} bytes "
-                        f"({len(raw)} bytes): `docs/{s}`"
-                    )
-                if not is_webp_bytes(raw):
-                    return f"local thumbnail is not valid WebP bytes: `docs/{s}`"
+                w_err = _validate_local_webp_bytes(local_file.read_bytes(), f"docs/{s}")
+                if w_err:
+                    return w_err
         return None
 
     return (
@@ -352,15 +392,9 @@ def audit_local_thumbs_dir(
             )
             continue
         if check_webp_bytes:
-            raw = p.read_bytes()
-            if not raw:
-                errors.append(f"Empty local thumbnail file: `{rel_doc}`")
-            elif len(raw) > MAX_LOCAL_THUMB_BYTES:
-                errors.append(
-                    f"Local thumbnail exceeds {MAX_LOCAL_THUMB_BYTES} bytes ({len(raw)} bytes): `{rel_doc}`"
-                )
-            elif not is_webp_bytes(raw):
-                errors.append(f"Local thumbnail is not valid WebP bytes: `{rel_doc}`")
+            w_err = _validate_local_webp_bytes(p.read_bytes(), rel_doc)
+            if w_err:
+                errors.append(w_err)
         rel_t = f"thumbs/{p.name}"
         if rel_t not in referenced_local_thumbs:
             warnings.append(f"Orphan local thumbnail not referenced by any lot: docs/{rel_t}")
