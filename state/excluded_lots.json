@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-27T23:16:41Z",
+  "updated_at": "2027-01-01T13:03:34Z",
   "lots": {
     "1-65001296": {
       "vin": "WA1DECF30P1144877",
@@ -97,6 +97,18 @@
       "secondary_damage": "None",
       "secondary_checked": true,
       "checked_at": "2026-12-27T22:41:22Z"
+    },
+    "1-83660736": {
+      "vin": "WA1EECF30M1047890",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Certificate of title (TX)",
+      "export_ok": true,
+      "loss_type": null,
+      "secondary_damage": "Side",
+      "secondary_checked": true,
+      "checked_at": "2027-01-01T13:01:33Z"
     }
   }
 }
