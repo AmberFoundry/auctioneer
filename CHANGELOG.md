@@ -19,6 +19,12 @@
 
 ---
 
+## 2027-01-01 (UTC)
+
+- **Прямое выполнение [`MONITOR.md`](MONITOR.md) без субагента `Monitor Runner` и проверок модели/Effort:**
+  - сохранена резервная копия прежнего регламента в [`MONITOR.backup.md`](MONITOR.backup.md);
+  - в Приложении (раздел A) убраны делегирование отдельному субагенту `Monitor Runner` (`Gemini Neon (Medium)`) и проверки/требования к запущенной модели и Effort; Шаги 0–5 выполняются напрямую в текущей сессии (`Мониторинг (TSV) · текущая сессия`) со встроенным субагентом `browser`.
+
 ## 2026-12-31 (UTC)
 
 - **Контрактный гейт доски ([`tests/test_board_contract.py`](tests/test_board_contract.py), [`BOARD.md`](BOARD.md), [`docs/`](docs/)):**
