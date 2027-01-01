@@ -21,6 +21,10 @@
 
 ## 2027-01-01 (UTC)
 
+- **Контракт `listing.seller_status` (`M-P2-3`, `contract: true` PR — [`schemas/lot.schema.json`](schemas/lot.schema.json), [`tools/registry.py`](tools/registry.py), [`tests/test_registry.py`](tests/test_registry.py)):**
+  - в [`schemas/lot.schema.json`](schemas/lot.schema.json) ограничен enum поля `listing.seller_status` значениями `["insurer", "likely_insurance", "non_insurer", "unverified", null]`;
+  - в [`tools/registry.py`](tools/registry.py) добавлена константа `SELLER_STATUSES` и проверка `listing.seller_status` в `registry.py audit`, добавлен регрессионный тест паритета схемы и аудита в [`tests/test_registry.py`](tests/test_registry.py).
+
 - **Рефакторинг `MONITOR` (`M-P2-2`: выделение [`tools/monitor_io.py`](tools/monitor_io.py), декомпозиция [`tools/monitor.py`](tools/monitor.py), прямые импорты в тестах и расширение AST-инвариантов DAG):**
   - парсеры полей, TSV/JSON-загрузчики и структурные валидаторы (`--raw`, `--details`, `--timestamp`, `snapshot_path`, `build_report`) вынесены в самостоятельный модуль [`tools/monitor_io.py`](tools/monitor_io.py) с зависимостями только от stdlib + [`tools/domain_rules.py`](tools/domain_rules.py);
   - из [`tools/monitor.py`](tools/monitor.py) удалены дубль `_format_vehicle_trim` (заменён на `registry.trim_display`), неиспользуемые импорты `domain_rules` и прокси-реэкспорты; крупные функции (`evaluate_lots`, `cmd_build`, `cmd_publish`, `cmd_audit`) декомпозированы на изолированные хелперы;

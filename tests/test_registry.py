@@ -682,6 +682,37 @@ class TestRegistryLifecycle(unittest.TestCase):
         self.assertEqual(_git(self.tmp, "status", "--porcelain"), "")
         self.assertEqual(len(_git(self.tmp, "log", "--oneline").splitlines()), 4)
 
+    def test_audit_validates_listing_seller_status_enum_and_schema_parity(self) -> None:
+        import contextlib
+        import io
+
+        lot_schema = json.loads((REPO_ROOT / "schemas" / "lot.schema.json").read_text(encoding="utf-8"))
+        schema_enum = lot_schema["properties"]["listing"]["properties"]["seller_status"]["enum"]
+        self.assertIn(None, schema_enum)
+        self.assertEqual(set(reg.SELLER_STATUSES), {v for v in schema_enum if v is not None})
+
+        lots = reg.load_all_lots(self.tmp)
+        vehicles = reg.load_all_vehicles(self.tmp)
+        lot = lots["0-46141803"]
+        veh = vehicles[lot["vin"]]
+
+        for valid_st in (*reg.SELLER_STATUSES, None):
+            lot["listing"]["seller_status"] = valid_st
+            reg.save_lot_card(self.tmp, lot, veh)
+            self.assertEqual(reg.main(["--repo-root", str(self.tmp), "audit"]), reg.EXIT_OK, f"valid={valid_st!r}")
+
+        lot["listing"]["seller_status"] = "dealer_unknown"
+        reg.save_lot_card(self.tmp, lot, veh)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = reg.main(["--repo-root", str(self.tmp), "audit"])
+        self.assertEqual(rc, reg.EXIT_AUDIT_FAIL)
+        audit_out = json.loads(buf.getvalue())
+        self.assertTrue(
+            any("listing.seller_status invalid: `dealer_unknown`" in err for err in audit_out["errors"]),
+            f"Expected seller_status audit error, got: {audit_out['errors']}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
