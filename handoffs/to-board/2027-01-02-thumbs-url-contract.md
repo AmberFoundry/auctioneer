@@ -2,7 +2,7 @@
 id: 2027-01-02-thumbs-url-contract
 from: core
 to: board
-status: in_progress
+status: resolved
 breaking: false
 ---
 
@@ -30,3 +30,10 @@ breaking: false
 - `docs/CONTRACT.md` фиксирует ожидаемые форматы URL для `media.thumb_url` / `media.thumb_fallback_url`.
 - `tests/test_board_contract.py` и `ci.yml` зелёные.
 - В карточке выставлен статус `resolved` и указан итог по пунктам.
+
+## Ответ board (выполнено)
+
+- **`docs/CONTRACT.md`:** форматы внешних ссылок и локального фото добавлены в описание `media`.
+- **Тест:** `tests/test_board_thumb_urls.py` сверяет ссылки, которые строят `parse_vinscan_html` и `parse_bid_rider_html`, с шаблонами из `docs/common.js`. Пять пробных изменений формата в `media_sources.py` он поймал.
+- **Отличие от запроса:** тест лежит в отдельном файле и проверяет функции, а не живые ссылки в `data.json`. `test_board_contract.py` останавливает публикацию сайта, и одна нестандартная ссылка не должна её блокировать. Совпадение `thumbs/<lot_id>.webp` с `lot_id` уже проверяет `registry.py audit`.
+- **`docs/common.js`:** запасной путь `listing.thumb_*` убран, `?v=` обновлён.
