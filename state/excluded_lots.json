@@ -1,7 +1,19 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T13:03:34Z",
+  "updated_at": "2027-01-01T13:09:17Z",
   "lots": {
+    "0-45737833": {
+      "vin": "WA1ABAFY1P2115541",
+      "seller": "Non-insurance Company",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Salvage (California)",
+      "export_ok": true,
+      "loss_type": "Collision",
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "checked_at": "2027-01-01T13:05:01Z"
+    },
     "1-65001296": {
       "vin": "WA1DECF30P1144877",
       "seller": "Non-insurance Company",
