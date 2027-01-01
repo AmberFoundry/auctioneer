@@ -2,7 +2,7 @@
 id: 2026-12-31-describe-nested-lot-blocks
 from: board
 to: core
-status: open
+status: deferred
 breaking: true
 ---
 
@@ -50,3 +50,11 @@ breaking: true
 - CI в PR зелёный.
 
 После слияния `board` добавит эти поля в `LOT_FIELDS_READ` и `VEHICLE_FIELDS_READ` в `tests/test_board_contract.py`. От `core` для этого ничего не нужно.
+
+## Ответ core (припарковано)
+
+Запрос принят по сути — проблема воспроизводится и остаётся в плане, но реализация осознанно **припаркована** (`status: deferred`).
+
+**Причина парковки:** на текущий момент полный аудит и стабилизацию контрактов прошёл только контур `MONITOR` (плюс `THUMBS`, `TRIAGE`, `GIT` и выделение `BOARD`), причём в ходе перестройки часть контрактов мониторинга была вынесена в `HISTORY`. Фазы `HISTORY`, `REPAIR` и `VALUE` ещё не проходили аналогичный аудит, поэтому структура блоков `history.rounds[]`, `external_history_rounds[]`, `repair` и `value` ещё может существенно измениться. Фиксировать их сейчас в `contract: true` схемах и закрывать жёсткой проверкой в `tools/registry.py audit` преждевременно.
+
+**План закрытия:** контракты, JSON-схемы (`schemas/lot.schema.json`, `schemas/vehicle.schema.json`) и проверка в `tools/registry.py audit` будут доописываться поэтапно по мере проработки и аудита соответствующих фаз (`HISTORY` → `REPAIR` → `VALUE`) через PR из веток `core/*` с ревью `board`. Когда все перечисленные блоки будут описаны и защищены, карточка будет переведена в `resolved`.

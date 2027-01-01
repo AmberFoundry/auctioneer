@@ -10,7 +10,7 @@
 | [AGENTS.md](AGENTS.md) | Правила работы с репозиторием, SSOT, правами записи и коммитами в `main` |
 | [GIT.md](GIT.md) | Регламент компонента `GIT` (`tools/git_sync.py`): зоны владения (`--zone`), ветки `main`/`core/*`/`board/*`, синхронизация без `--autostash`, точечный `git add` и безопасный `push` |
 | [SEARCH.md](SEARCH.md) | Жизненный цикл поисков/гипотез (`draft`, `active`, `suspended`, `retired`): создание, изменение, приостановка |
-| [LOTS.md](LOTS.md) | Структура карточки лота (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и инструкция по `tools/registry.py decide` |
+| [LOTS.md](LOTS.md) | Структура карточек авто (паспорт `VIN`, `provenance`) и лотов (`history.sources[]`, `D`/`R`/`V`), жизненный цикл состояний и CLI `tools/registry.py` (`decide`, `vehicle-set`) |
 | [MONITOR.md](MONITOR.md) | Регламент фазы Discovery (`tools/monitor.py`): плановый сбор выдачи `bid.cars`, фильтрация, снапшоты и обновление слоя `listing` |
 | [THUMBS.md](THUMBS.md) | Регламент компонента медиа-превью (`tools/thumbs.py`): Single Writer `lot.media` (VinScan.ge / Bid Rider SSR → локальный WebP в `docs/thumbs/`) |
 | [TRIAGE.md](TRIAGE.md) | Паспортный триаж после `MONITOR.md`: определение комплектации по фото/табличке (`unknown_vin`, напр. Tiguan MY2021 `pos4=2`) и года выпуска `MY2021` без изменения `decision` |

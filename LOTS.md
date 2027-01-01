@@ -1,6 +1,6 @@
-# Карточки лотов и управление состояниями (Agent Runbook)
+# Карточки автомобилей, лотов и управление состояниями (Agent Runbook)
 
-Регламент структуры SSOT-карточки лота (`registry/lots/<line>/<lot_id>.md`), жизненного цикла лота и безошибочного перевода лотов между состояниями через CLI [`tools/registry.py`](tools/registry.py).
+Регламент структуры SSOT-карточки автомобиля (`registry/vehicles/<line>/<VIN>.md`), SSOT-карточки лота (`registry/lots/<line>/<lot_id>.md`), жизненного цикла лота и безошибочного перевода лотов между состояниями через CLI [`tools/registry.py`](tools/registry.py).
 
 - Управляющий контур поисков (гипотез) описан отдельно в [SEARCH.md](SEARCH.md).
 - Границы полномочий и правила коммитов в `main` — в [AGENTS.md](AGENTS.md).
@@ -13,6 +13,50 @@
 - **`registry/lots/<line>/<lot_id>.md`** — конкретное выставление на площадке (IAAI `0-*` / Copart `1-*`). Все решения владельца и статусы торгов принадлежат именно лоту.
 - Если тот же автомобиль (`VIN`) повторно выставлен на аукцион под новым `lot_id`, создаётся **новая** карточка лота (`decision: new`, `auction_state: upcoming`); старый лот остаётся в реестре как история и не перезаписывается.
 - **Никогда не редактируйте YAML-фронтматтер карточек лотов руками** для смены статусов — всегда используйте `tools/registry.py decide`. CLI сам проверяет переходы и инварианты, обновляет `decision_at` и синхронизирует таблицу лотов в карточке `VIN` (веб-доска `docs/` обновляется из JSON-проекции, см. [BOARD.md](BOARD.md)).
+
+### 1.1. Паспорт автомобиля (`registry/vehicles/<line>/<VIN>.md`)
+
+Карточка автомобиля — постоянный SSOT-паспорт (шаблон [`templates/vehicle_card.md`](templates/vehicle_card.md), формальная схема [`schemas/vehicle.schema.json`](schemas/vehicle.schema.json)). Создаётся один раз при первом появлении `VIN` и остаётся в реестре навсегда.
+
+| Поле YAML (`schema_version: 3`) | Назначение | Кто пишет / гейткипер |
+|---|---|---|
+| `schema_version`, `entity`, `vin`, `line` | `3`, `"vehicle"`, 17-значный `VIN` (верхний регистр), слаг линейки | Ядро `registry.py` / `MONITOR` (иммутабельно после создания) |
+| `vehicle.make`, `vehicle.model`, `vehicle.year`, `vehicle.first_seen_at` | Марка, модель, модельный год (`2000..2035`) и дата первого появления (UTC) | `MONITOR` при создании |
+| `vehicle.trim`, `vehicle.engine`, `vehicle.body`, `vehicle.drive` | Комплектация, двигатель, кузов и привод | Только через `apply_vehicle_facts` (`MONITOR` / `TRIAGE` / `SCORING` / `owner`) |
+| `vehicle.manufacture_year`, `vehicle.manufacture_date_raw` | Фактический год выпуска (`[year - 2, year]`) и сырая дата с шильдика двери (`11/20`, `04/21`; при наличии обоих сверяются) | Только через `apply_vehicle_facts` (`door_sticker` / `window_sticker` / `owner`) |
+| `vehicle.confirmed_packages[]`, `vehicle.window_sticker_source` | Подтверждённые опциональные пакеты (allowlist из `rules/scoring.yaml`; монотонный union, замена только `--replace-packages` у `owner`) и источник наклейки | Только через `apply_vehicle_facts` (`window_sticker` / `owner`) |
+| `provenance` | Происхождение подтверждённых фактов по ключам `trim`, `manufacture_year`, `engine`, `body`, `drive`, `confirmed_packages`; запись: `{ source, actor, lot_id, verified_at, evidence }` (`manufacture_date_raw` привязан к `manufacture_year`, `window_sticker_source` — к `confirmed_packages`) | Автоматически обновляется гейткипером `apply_vehicle_facts` |
+| `external_history_rounds[]` | Архивные раунды торгов этого `VIN` по другим `lot_id`, для которых нет собственной карточки в `registry/lots/` | **Только `HISTORY`** (`tools/history.py publish`) |
+
+### 1.2. Иерархия источников `provenance` и правила `apply_vehicle_facts`
+
+Любые изменения мутабельных полей паспорта проходят через единственный fail-closed гейткипер `tools/registry.py:apply_vehicle_facts` (атомарная валидация до записи):
+
+| Ранг | `source` | Разрешённые `actor` | Разрешённые поля `vehicle.*` | `evidence` |
+|---:|---|---|---|---|
+| `10` | `vin_rules_low` | `monitor` | `trim`, `engine`, `body`, `drive` | опционально |
+| `20` | `vpic` | `monitor` | `trim`, `engine`, `body`, `drive` | опционально |
+| `30` | `vin_rules_medium` | `monitor` | `trim`, `engine`, `body`, `drive` | опционально |
+| `40` | `vin_rules_high` | `monitor` | `trim`, `engine`, `body`, `drive` | опционально |
+| `50` | `triage_visual` | `triage`, `scoring` | `trim`, `engine`, `body`, `drive` | **обязательно** |
+| `60` | `door_sticker` | `triage`, `scoring` | `trim`, `engine`, `body`, `drive`, `manufacture_year`, `manufacture_date_raw` | **обязательно** |
+| `70` | `window_sticker` | `scoring` | все поля паспорта (включая `confirmed_packages`, `window_sticker_source`) | **обязательно** |
+| `80` | `owner` | `owner` (`vehicle-set`) | все поля паспорта (включая `--replace-packages`) | опционально |
+
+**Ключевые инварианты паспорта (проверяются в `apply_vehicle_facts` и `tools/registry.py audit`):**
+1. **Монотонность:** источник более низкого ранга никогда не перезаписывает факт более высокого ранга (повторный прогон `MONITOR` не может затереть результат `TRIAGE`, `window_sticker` или `owner`).
+2. **Конфликт на равном ранге:** для `owner` (80) перезапись разрешена всегда; на рангах `50–70` требуется явное разрешение `allow_same_rank_overwrite` (`--force`), кроме монотонного расширения `confirmed_packages`; на автоматических рангах `10–40` сохраняется прежнее непустое значение с предупреждением.
+3. **Запрет `unknown` на высоких рангах и валидация доменов:** ранги `50–70` не могут подтверждать значение `"unknown"` и обязаны передавать непустой `evidence`; `trim` нормализуется по `rules/<line>.yaml`, `confirmed_packages` сверяется с `rules/scoring.yaml`, а `manufacture_year` проверяется на `[year - 2, year]` и согласие с `manufacture_date_raw`.
+4. **Каскадный перерендер:** после изменения паспорта ядро перерендеривает все связанные карточки лотов этого `VIN` (`rerender_lots_for_vin`) — производные `DESIRE (D)`, паспортные предупреждения (`unknown_vin`, тройной акциз `2020`), предупреждения об устаревании `staleness` для `REPAIR`/`VALUE` и деактивация нецелевых `new`-лотов обновляются автоматически.
+
+### 1.3. Разделы Markdown-тела карточки автомобиля
+
+`tools/registry.py:render_vehicle_card` автоматически рендерит тело карточки в фиксированном порядке:
+1. Заголовок `# <year> <make> <model> <trim_display> — <VIN>`.
+2. `## Паспорт` (таблица полей `vehicle.*` и строка `Подтверждения (provenance)` с `evidence` для `trim`, `manufacture_year`, `confirmed_packages`).
+3. `## Лоты` (`<!-- auto:vehicle-lots:start/end -->` — сводная таблица всех карточек лотов этого `VIN` из `registry/lots/`, синхронизируется автоматически и командой `tools/registry.py sync-vehicles`).
+4. `## Архивная история (внешние лоты)` *(выводится, если `external_history_rounds` не пуст)*.
+5. `## Заметки` *(опционально)* — единственный ручной блок, сохраняемый без изменений при пересборке карточки.
 
 ---
 
