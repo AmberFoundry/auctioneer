@@ -45,7 +45,7 @@
 | `summary` | Сводные счётчики по реестру и корзинам: `vehicles_count`, `lots_count`, `bidding_count`, `watching_count`, `new_active_count`, `won_count`, `rejected_count`, `sold_count`, `delisted_count`, `new_hidden_out_of_criteria_count` |
 | `searches[]` | Все поиски из `searches/*.yaml` с метаданными (`status`, `suspended_reason`, `site`) и динамическими счётчиками `counts: { bidding, watching, new_active, total_lots }` |
 | `vehicles{}` | Словарь паспортов по 17-значному `VIN` с `trim_display`, `provenance`, `external_history_rounds[]`, `lot_ids[]`, `notes` и `card_path` |
-| `lots[]` | Полный список лотов (отсортирован по `lot_id`): `board_bucket`, `effective` (`history` приоритетнее `listing`), `signals[]` (`counteroffer`, `bidding_refused`, `bidding_not_sold`, `search_suspended`, `out_of_criteria`, `relist`, `likely_insurance`, `no_export`, `excise_over_6y`, `check_2020_mfg`, `no_keys`, `srs_check`), производный `desire`, `warnings_by_domain` и плоский `open_questions[]` |
+| `lots[]` | Полный список лотов (отсортирован по `lot_id`): `board_bucket`, `effective` (у активных лотов дата, ставка и Buy Now берутся из более свежего источника: `listing` или `history`), `signals[]` (`counteroffer`, `bidding_refused`, `bidding_not_sold`, `search_suspended`, `out_of_criteria`, `relist`, `likely_insurance`, `no_export`, `excise_over_6y`, `check_2020_mfg`, `no_keys`, `srs_check`), производный `desire`, `warnings_by_domain` и плоский `open_questions[]` |
 
 ---
 

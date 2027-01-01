@@ -21,6 +21,8 @@
 
 ## 2027-01-01 (UTC)
 
+- **Формулировка приоритета источников в [`BOARD.md`](BOARD.md):** поле `effective` описано по новому правилу `lot_effective_prices`: у активных лотов дата торгов, ставка и Buy Now берутся из более свежего источника. Правка той же строки в [`docs/CONTRACT.md`](docs/CONTRACT.md) идёт отдельным PR.
+
 - **Рефакторинг `_evaluate_prepared_lot` в [`tools/monitor.py`](tools/monitor.py) ([`handoffs/to-core/2027-01-01-monitor-review-minor.md`](handoffs/to-core/2027-01-01-monitor-review-minor.md), п. 3):**
   - `_evaluate_prepared_lot` (ранее 323 строки) декомпозирована на изолированные хелперы (`_resolve_lot_damage_and_docs`, `_make_excluded_lot_outcome`, `_resolve_lot_novelty_and_detail_needs`, `_resolve_lot_market_fields`, `_collect_lot_flags`, `_assemble_passing_lot_row`), каждый ≤ 120 строк; подтверждено побайтовое совпадение `plan`, `build`, `publish`, снапшота и карточек без изменения поведения.
 
