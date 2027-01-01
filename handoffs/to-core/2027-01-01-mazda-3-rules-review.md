@@ -2,7 +2,7 @@
 id: 2027-01-01-mazda-3-rules-review
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -63,3 +63,18 @@ breaking: false
 - Mazda USA, 2023: https://news.mazdausa.com/2022-08-16-2023-Mazda3-Pricing-and-Packaging?asPDF=1
 - 2024, `Premium` только с механикой: https://www.cars.com/articles/safety-first-2024-mazda3-adds-more-standard-safety-tech-starts-at-25335-467417
 - 2024, `Carbon Edition` только AWD: https://www.autoblog.com/2023/06/13/2024-mazda3-price-feature-model-year-update/
+
+## Ответ core (исправлено)
+
+Оба пункта полностью приняты и исправлены (поиск `mazda-3-2021-2024` остаётся в `draft`):
+
+1. **Отсев механических `Premium` по VIN + году (`tools/domain_rules.py`, `tools/monitor.py`, `tools/vin_validator.py`, `rules/mazda-3-2021-2024.yaml` / `.md`):**
+   - в `domain_rules.py` добавлены `resolve_vin_rule_entry` (поддержка декларативных `year_overrides` в `vin_map`), поле `transmission` в `decode_vin` и проверка `site.transmission` (`transmission_excluded:Manual`) в `evaluate_vehicle_criteria`;
+   - в `rules/mazda-3-2021-2024.yaml` для `AMM` (`2023`, `2024`) и `BMM` (`2024`) задано `transmission: Manual`, для `BMM` (`2023`) — `transmission: Automatic`, для `AML`/`AMM` `2021–2022` сохранена проверка КПП по фото;
+   - добавлена валидация `year_overrides` в `monitor.py audit` и поддержка `resolve_vin_rule_entry` в `vin_validator.py check-rules` (`106/106`, `0` расхождений);
+   - добавлены тесты в `tests/test_domain_rules.py` и `tests/test_monitor.py` (`AMM` 2023/2024 и `BMM` 2024 отсеиваются, `BMM` 2023 проходит).
+2. **Уточнение `Carbon Edition` через `TRIAGE`, точная матрица годов/приводов и правка правил/тестов (`tools/triage.py`, `tools/registry.py`, `rules/mazda-3-2021-2024.yaml` / `.md`, `tests/test_triage.py`, `tests/test_monitor.py`):**
+   - через `year_overrides` в `rules/mazda-3-2021-2024.yaml` заданы `confidence: medium` и `possible_trims: [Preferred, Carbon Edition]` строго на 4 неоднозначных парах (`ALL 2022`, `ALM 2023`, `BLM 2023`, `BLM 2024`), а для однозначных (`2021`, `BLL 2022`, `ALM 2024`) — `confidence: high` без `possible_trims`;
+   - в `tools/triage.py:build_triage_plan` добавлено условие постановки `confirm_trim` для лотов с `len(possible_trims) >= 2` при автоматическом ранге `provenance.trim.source` (`< triage_visual`): до триажа сохраняется `Preferred` (Вариант А), после подтверждения салона — в том числе если подтверждён `Preferred` — `provenance.trim.source` повышается до `triage_visual` и лот уходит из `targets`;
+   - в `rules/mazda-3-2021-2024.md` решающим признаком зафиксирован красный кожаный салон (цвет `Polymetal Gray` перенесён в доп. признаки), обновлены таблицы годов;
+   - в `tests/test_monitor.py` невозможный `JM1BPBLL6N1515737` (2022 AWD) заменён на `JM1BPALM7P1613987` (2023 FWD), в `tests/test_triage.py` добавлен тест всей матрицы `pos7 = L` и ухода лотов из `targets` после подтверждения `Carbon Edition` и `Preferred`.

@@ -34,6 +34,7 @@ REPO_ROOT_DEFAULT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import domain_rules  # noqa: E402
 from mini_yaml import load_yaml_file  # noqa: E402
 import registry as reg  # noqa: E402
 import thumbs  # noqa: E402
@@ -190,10 +191,20 @@ def build_triage_plan(
 
         needs: list[str] = []
         cur_trim = veh.get("trim")
+        yr = veh.get("year")
+        mrules = model_rules_by_line.get(line) or {}
+        positions = [int(p) for p in (mrules.get("vin_positions") or [])]
+        vin_code = "".join(vin[p - 1] for p in positions) if len(vin) == 17 and positions else None
+        vmap_entry = domain_rules.resolve_vin_rule_entry(mrules, vin_code, yr) if vin_code else None
+        possible_trims = list(vmap_entry.get("possible_trims") or []) if isinstance(vmap_entry, dict) else []
+
+        trim_prov_src = str(((vobj.get("provenance") or {}).get("trim") or {}).get("source") or "")
+        trim_verified = reg.VEHICLE_SOURCE_RANK.get(trim_prov_src, 0) >= reg.VEHICLE_SOURCE_RANK["triage_visual"]
         if not cur_trim or str(cur_trim).strip().lower() == "unknown":
             needs.append("confirm_trim")
+        elif len(possible_trims) >= 2 and not trim_verified:
+            needs.append("confirm_trim")
 
-        yr = veh.get("year")
         cur_mfg = veh.get("manufacture_year")
         if not trim_only and yr is not None and (decl_yr - int(yr)) >= cliff and cur_mfg is None:
             needs.append("confirm_manufacture_year")
@@ -201,11 +212,6 @@ def build_triage_plan(
         if not needs:
             continue
 
-        mrules = model_rules_by_line.get(line) or {}
-        positions = [int(p) for p in (mrules.get("vin_positions") or [])]
-        vin_code = "".join(vin[p - 1] for p in positions) if len(vin) == 17 and positions else None
-        vmap_entry = (mrules.get("vin_map") or {}).get(vin_code) if vin_code else None
-        possible_trims = list(vmap_entry.get("possible_trims") or []) if isinstance(vmap_entry, dict) else []
         rule_hint = vmap_entry.get("note") if isinstance(vmap_entry, dict) else None
         allowed_trims = sorted(set(_allowed_trims_for_line(mrules, scfg).values()))
         tcfg = scfg.get("trims") or {}

@@ -543,6 +543,12 @@ def allowed_trims_for_line(model_rules: dict[str, Any] | None, search_cfg: dict[
             _add(entry.get("trim"))
             for pt in entry.get("possible_trims") or []:
                 _add(pt)
+            for ovr in (entry.get("year_overrides") or {}).values():
+                if not isinstance(ovr, dict):
+                    continue
+                _add(ovr.get("trim"))
+                for pt in ovr.get("possible_trims") or []:
+                    _add(pt)
     if isinstance(search_cfg, dict):
         tcfg = search_cfg.get("trims") or {}
         for t in tcfg.get("include") or []:

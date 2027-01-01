@@ -460,6 +460,145 @@ class TestPassportTriage(unittest.TestCase):
         committed = sorted(_git(self.tmp, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines())
         self.assertEqual(committed, sorted(rep_data["modified_files"]))
 
+    def test_mazda3_carbon_edition_triage_matrix_and_preferred_confirmation(self) -> None:
+        # Seed all 10 pos7=L (year, drive) combinations across MY2021-2024:
+        # Must enter TRIAGE targets: ALL 2022, ALM 2023, BLM 2023, BLM 2024
+        # Must NOT enter TRIAGE targets (for trim): BLL 2022, ALM 2024, and ALL 2021 codes (ALL/ALM/BLL/BLM)
+        m3_seed = [
+            # (vin, lot_id, year, drive, prov_source, mfg_year)
+            ("JM1BPALL0M1308561", "0-51000001", 2021, "FWD", "vin_rules_high", 2021),
+            ("JM1BPALM0M1308562", "0-51000002", 2021, "FWD", "vin_rules_high", 2021),
+            ("JM1BPBLL0M1402137", "0-51000003", 2021, "AWD", "vin_rules_high", 2021),
+            ("JM1BPBLM0M1402138", "0-51000004", 2021, "AWD", "vin_rules_high", 2021),
+            ("JM1BPALL4N1516508", "0-51000005", 2022, "FWD", "vin_rules_medium", None),  # target!
+            ("JM1BPBLL6N1515737", "0-51000006", 2022, "AWD", "vin_rules_high", None),    # NOT target
+            ("JM1BPALM7P1613987", "0-51000007", 2023, "FWD", "vin_rules_medium", None),  # target!
+            ("JM1BPBLM0P1613988", "0-51000008", 2023, "AWD", "vin_rules_medium", None),  # target!
+            ("JM1BPALMXR1714377", "0-51000009", 2024, "FWD", "vin_rules_high", None),    # NOT target
+            ("JM1BPBLM8R1658476", "0-51000010", 2024, "AWD", "vin_rules_medium", None),  # target!
+        ]
+        scoring_cfg = sc.load_scoring_config(self.tmp)
+        for vin, lid, yr, drv, prov_src, mfg in m3_seed:
+            v = reg.create_vehicle(
+                vin,
+                "mazda-3-2021-2024",
+                make="Mazda",
+                model="3",
+                year=yr,
+                trim="Preferred",
+                engine="2.5 NA",
+                body="Hatchback",
+                drive=drv,
+                observed_at="2027-01-01T20:33:18Z",
+                source=prov_src,
+                actor="monitor",
+                lot_id=lid,
+            )
+            if mfg is not None:
+                v["vehicle"]["manufacture_year"] = mfg
+                v["provenance"]["manufacture_year"] = {
+                    "source": "door_sticker",
+                    "actor": "triage",
+                    "lot_id": lid,
+                    "verified_at": "2027-01-01T20:35:00Z",
+                    "evidence": "Door sticker 05/21",
+                }
+            l = {
+                "schema_version": 3,
+                "entity": "lot",
+                "lot_id": lid,
+                "vin": vin,
+                "line": "mazda-3-2021-2024",
+                "platform": "IAAI",
+                "url": f"https://bid.cars/en/lot/{lid}/{yr}-Mazda-3-{vin}",
+                "first_seen_at": "2027-01-01T20:33:18Z",
+                "last_seen_at": "2027-01-01T20:33:18Z",
+                "first_snapshot": "snapshots/mazda-3-2021-2024/2027-01-01T2033Z.csv",
+                "auction_state": "upcoming",
+                "decision": "new",
+                "decision_reason": None,
+                "decision_at": None,
+                "v_limit_usd": None,
+                "counteroffer_usd": None,
+                "listing": {
+                    "mileage_k": 30,
+                    "mileage_conf": 100,
+                    "odometer_status": "Actual",
+                    "seller": "Progressive Casualty Insurance",
+                    "seller_approved": True,
+                    "seller_status": "insurer",
+                    "sale_doc": "Salvage (OH)",
+                    "export_ok": True,
+                    "location": "Columbus (OH)",
+                    "damage": "Collision | Rear",
+                    "secondary_damage": "None",
+                    "secondary_checked": True,
+                    "vehicle_status": "Run and Drive",
+                    "airbags": "Intact",
+                    "keys": "Present",
+                    "est_min_usd": 3000,
+                    "est_max_usd": 6000,
+                    "auction_start_gmt": "2027-01-06 14:30",
+                    "current_bid_usd": 0,
+                    "buy_now_usd": None,
+                    "open_questions": [],
+                },
+                "media": None,
+                "history": None,
+                "repair": None,
+                "value": None,
+            }
+            reg.save_vehicle_card(self.tmp, v, [l], scoring_cfg=scoring_cfg)
+            reg.save_lot_card(self.tmp, l, v, scoring_cfg=scoring_cfg)
+
+        plan = triage.build_triage_plan(self.tmp, search_filter="mazda-3-2021-2024")
+        target_ids = [t["lot_id"] for t in plan["targets"]]
+        self.assertEqual(
+            target_ids,
+            ["0-51000005", "0-51000007", "0-51000008", "0-51000010"],
+        )
+        for t in plan["targets"]:
+            self.assertEqual(t["needs"], ["confirm_trim"])
+            self.assertEqual(t["current_trim"], "Preferred")
+            self.assertEqual(t["possible_trims"], ["Preferred", "Carbon Edition"])
+            self.assertIn("красная кожа", t["rule_hint"])
+
+        # Also check trim_only=True when a 2021 lot has manufacture_year=None -> STILL never enters trim targets
+        v21 = reg.load_all_vehicles(self.tmp)["JM1BPALL0M1308561"]
+        v21["vehicle"]["manufacture_year"] = None
+        v21["provenance"].pop("manufacture_year", None)
+        reg.save_vehicle_card(self.tmp, v21, [reg.load_all_lots(self.tmp)["0-51000001"]], scoring_cfg=scoring_cfg)
+        plan_trim_only = triage.build_triage_plan(self.tmp, search_filter="mazda-3-2021-2024", trim_only=True)
+        self.assertEqual([t["lot_id"] for t in plan_trim_only["targets"]], ["0-51000005", "0-51000007", "0-51000008", "0-51000010"])
+
+        # Confirm Carbon Edition on ALM 2023 AND confirm Preferred on BLM 2024 -> BOTH must leave targets!
+        rep = triage.apply_triage_observations(
+            self.tmp,
+            [
+                {
+                    "lot_id": "0-51000007",
+                    "confirmed_trim": "Carbon Edition",
+                    "evidence": "Photo 8: red leather interior",
+                },
+                {
+                    "lot_id": "0-51000010",
+                    "confirmed_trim": "Preferred",
+                    "evidence": "Photo 8: black leatherette interior",
+                },
+            ],
+            observed_at="2027-01-01T21:15:00Z",
+            write=True,
+        )
+        self.assertEqual(rep["vehicles_updated_count"], 2)
+        vehs_after = reg.load_all_vehicles(self.tmp)
+        self.assertEqual(vehs_after["JM1BPALM7P1613987"]["vehicle"]["trim"], "Carbon Edition")
+        self.assertEqual(vehs_after["JM1BPALM7P1613987"]["provenance"]["trim"]["source"], "triage_visual")
+        self.assertEqual(vehs_after["JM1BPBLM8R1658476"]["vehicle"]["trim"], "Preferred")
+        self.assertEqual(vehs_after["JM1BPBLM8R1658476"]["provenance"]["trim"]["source"], "triage_visual")
+
+        plan_after = triage.build_triage_plan(self.tmp, search_filter="mazda-3-2021-2024", trim_only=True)
+        self.assertEqual([t["lot_id"] for t in plan_after["targets"]], ["0-51000005", "0-51000008"])
+
 
 if __name__ == "__main__":
     unittest.main()

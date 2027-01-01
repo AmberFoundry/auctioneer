@@ -246,6 +246,46 @@ class TestPureDomainRules(unittest.TestCase):
         self.assertFalse(ok_m)
         self.assertEqual(reas_m, ["line_mismatch:audi-q3-2021-2024"])
 
+    def test_resolve_vin_rule_entry_year_overrides_and_transmission_filter(self) -> None:
+        m3_search = mini_yaml.load_yaml_file(REPO_ROOT / "searches" / "mazda-3-2021-2024.yaml")
+        m3_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "mazda-3-2021-2024.yaml")
+
+        # AMM 2023/2024 and BMM 2024 -> transmission: Manual -> excluded by site.transmission: Automatic
+        for vin, yr in (
+            ("JM1BPAMM0P1000001", 2023),
+            ("JM1BPAMM0R1000001", 2024),
+            ("JM1BPBMM0R1000001", 2024),
+        ):
+            d = domain_rules.decode_vin(vin, m3_rules, horsepower=191 if yr == 2024 else 186)
+            self.assertEqual(d["transmission"], "Manual", vin)
+            self.assertEqual(
+                domain_rules.evaluate_vehicle_criteria(d, m3_search, year=yr, mileage_k=25),
+                ["transmission_excluded:Manual"],
+                vin,
+            )
+
+        # BMM 2023 -> Automatic -> passes; AMM 2021 & AML 2022 -> passes (manual check via photos)
+        d_bmm23 = domain_rules.decode_vin("JM1BPBMM0P1000001", m3_rules, horsepower=186)
+        self.assertEqual(d_bmm23["transmission"], "Automatic")
+        self.assertEqual(domain_rules.evaluate_vehicle_criteria(d_bmm23, m3_search, year=2023, mileage_k=25), [])
+
+        d_amm21 = domain_rules.decode_vin("JM1BPAMM0M1000001", m3_rules, horsepower=186)
+        self.assertIsNone(d_amm21["transmission"])
+        self.assertEqual(domain_rules.evaluate_vehicle_criteria(d_amm21, m3_search, year=2021, mileage_k=25), [])
+
+        # Year-specific possible_trims on pos7=L (ALL 2022, ALM 2023, BLM 2023/2024 only)
+        self.assertEqual(
+            domain_rules.resolve_vin_rule_entry(m3_rules, "ALL", 2022).get("possible_trims"),
+            ["Preferred", "Carbon Edition"],
+        )
+        self.assertIsNone(domain_rules.resolve_vin_rule_entry(m3_rules, "ALL", 2021).get("possible_trims"))
+        self.assertIsNone(domain_rules.resolve_vin_rule_entry(m3_rules, "BLL", 2022).get("possible_trims"))
+        self.assertIsNone(domain_rules.resolve_vin_rule_entry(m3_rules, "ALM", 2024).get("possible_trims"))
+        self.assertEqual(
+            domain_rules.resolve_vin_rule_entry(m3_rules, "BLM", 2024).get("possible_trims"),
+            ["Preferred", "Carbon Edition"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

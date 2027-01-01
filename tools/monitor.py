@@ -2608,6 +2608,26 @@ def _audit_model_rules_file(mpath: Path, mcfg: dict[str, Any], repo_root: Path, 
                 errors.append(
                     f"{mrel}: vin_map[`{code_s}`].confidence `{conf}` not in {sorted(allowed_confidences)}"
                 )
+            yovr = entry.get("year_overrides")
+            if yovr is not None:
+                if not isinstance(yovr, dict):
+                    errors.append(f"{mrel}: vin_map[`{code_s}`].year_overrides must be a mapping")
+                else:
+                    for yr_k, ovr_v in yovr.items():
+                        try:
+                            yr_i = int(str(yr_k).strip())
+                            if not (2000 <= yr_i <= 2035):
+                                raise ValueError("out of range")
+                        except ValueError:
+                            errors.append(f"{mrel}: vin_map[`{code_s}`].year_overrides has invalid year key `{yr_k}`")
+                            continue
+                        if not isinstance(ovr_v, dict):
+                            errors.append(f"{mrel}: vin_map[`{code_s}`].year_overrides[`{yr_k}`] must be a mapping")
+                            continue
+                        if "confidence" in ovr_v and str(ovr_v["confidence"]) not in allowed_confidences:
+                            errors.append(
+                                f"{mrel}: vin_map[`{code_s}`].year_overrides[`{yr_k}`].confidence `{ovr_v['confidence']}` not in {sorted(allowed_confidences)}"
+                            )
 
     vpic_cfg = mcfg.get("vpic")
     if vpic_cfg is not None:

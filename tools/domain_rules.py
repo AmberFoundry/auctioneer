@@ -64,6 +64,31 @@ ISO3779_VIN_YEAR_CODES: dict[str, int] = {
 }
 
 
+def resolve_vin_rule_entry(
+    model_rules: dict[str, Any] | None,
+    code: str | None,
+    year: int | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a `vin_map` entry for `(code, year)`, merging optional `year_overrides`."""
+    if not isinstance(model_rules, dict) or not code:
+        return None
+    vin_map = {str(k).upper(): v for k, v in (model_rules.get("vin_map") or {}).items()}
+    base = vin_map.get(str(code).strip().upper())
+    if not isinstance(base, dict):
+        return None
+    resolved = dict(base)
+    overrides = base.get("year_overrides")
+    if isinstance(overrides, dict) and year is not None:
+        yr_int = int(year)
+        ovr = overrides.get(yr_int)
+        if ovr is None:
+            ovr = overrides.get(str(yr_int))
+        if isinstance(ovr, dict):
+            resolved.update(ovr)
+    resolved.pop("year_overrides", None)
+    return resolved
+
+
 def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | None = None) -> dict[str, Any]:
     vin_clean = (vin or "").strip().upper()
     if not VIN_RE.fullmatch(vin_clean):
@@ -74,6 +99,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
             "engine": None,
             "body": None,
             "drive": None,
+            "transmission": None,
             "year_from_vin": None,
             "formatted_trim": "unknown",
             "confidence": "unknown",
@@ -108,8 +134,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
 
     positions = [int(p) for p in model_rules.get("vin_positions", [])]
     code = "".join(vin_clean[p - 1] for p in positions)
-    vin_map = {str(k).upper(): v for k, v in (model_rules.get("vin_map") or {}).items()}
-    entry = vin_map.get(code)
+    entry = resolve_vin_rule_entry(model_rules, code, year_from_vin)
 
     low_as_unknown = bool(model_rules.get("low_confidence_as_unknown", True))
     trim_fmt = str(model_rules.get("trim_format", "{trim}"))
@@ -123,6 +148,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         engine = None
         body = None
         drive = None
+        transmission = None
         confidence = "unknown"
         unknown_vin = True
         formatted_trim = "unknown"
@@ -132,6 +158,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         engine = entry.get("engine")
         body = entry.get("body")
         drive = entry.get("drive")
+        transmission = entry.get("transmission")
         confidence = str(entry.get("confidence", "unknown"))
         is_low = confidence in ("low", "unknown") or raw_trim == "unknown"
         unknown_vin = is_low and low_as_unknown
@@ -167,6 +194,7 @@ def decode_vin(vin: str | None, model_rules: dict[str, Any], horsepower: int | N
         "engine": engine,
         "body": body,
         "drive": drive,
+        "transmission": transmission,
         "year_from_vin": year_from_vin,
         "formatted_trim": formatted_trim,
         "confidence": confidence,
@@ -293,6 +321,20 @@ def evaluate_vehicle_criteria(
     drive = vehicle_fields.get("drive")
     if req_drive and drive and str(drive).lower() not in ("unknown", str(req_drive).lower()):
         reasons.append(f"drive_excluded:{drive}")
+
+    req_trans = site_cfg.get("transmission")
+    trans_cfg = search_cfg.get("transmission") or {}
+    trans_exclude = {str(t).lower() for t in trans_cfg.get("exclude", [])}
+    trans_include = {str(t).lower() for t in trans_cfg.get("include", [])}
+    transmission = vehicle_fields.get("transmission")
+    if transmission and str(transmission).lower() != "unknown":
+        t_low = str(transmission).lower()
+        if req_trans and t_low != str(req_trans).lower():
+            reasons.append(f"transmission_excluded:{transmission}")
+        elif t_low in trans_exclude:
+            reasons.append(f"transmission_excluded:{transmission}")
+        elif trans_include and t_low not in trans_include:
+            reasons.append(f"transmission_not_included:{transmission}")
 
     eng_cfg = search_cfg.get("engine") or {}
     eng_exclude = {str(e).lower() for e in eng_cfg.get("exclude", [])}

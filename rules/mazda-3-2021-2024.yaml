@@ -118,35 +118,55 @@ vin_map:
     years: [2021]
     confidence: high
 
-  # --- Hatchback: Preferred (и Carbon Edition в MY2022–2024 по Варианту А; уточняется по фото -> Carbon Edition) ---
+  # --- Hatchback: Preferred (и Carbon Edition в неоднозначные годы/приводы по Варианту А -> TRIAGE) ---
+  # 2021: только Preferred; 2022: Carbon Edition только FWD (ALL); 2023: FWD+AWD (ALM/BLM); 2024: только AWD (BLM)
   ALL:
     trim: Preferred
     engine: 2.5 NA
     body: Hatchback
     drive: FWD
     years: [2021, 2022]
-    confidence: medium
+    confidence: high
+    year_overrides:
+      "2022":
+        confidence: medium
+        possible_trims: [Preferred, Carbon Edition]
+        note: "MY2022 FWD (`ALL`): код объединяет `Preferred` и `Carbon Edition`. Решает салон: красная кожа = `Carbon Edition`, иной салон = `Preferred` (доп. признаки: Polymetal Gray, чёрные 18\" диски/зеркала, Bose 12, заголовок IAAI)."
   ALM:
     trim: Preferred
     engine: 2.5 NA
     body: Hatchback
     drive: FWD
     years: [2021, 2023, 2024]
-    confidence: medium
+    confidence: high
+    year_overrides:
+      "2023":
+        confidence: medium
+        possible_trims: [Preferred, Carbon Edition]
+        note: "MY2023 FWD (`ALM`): код объединяет `Preferred` и `Carbon Edition`. Решает салон: красная кожа = `Carbon Edition`, иной салон = `Preferred` (доп. признаки: Polymetal Gray, чёрные 18\" диски/зеркала, Bose 12, заголовок IAAI)."
   BLL:
     trim: Preferred
     engine: 2.5 NA
     body: Hatchback
     drive: AWD
     years: [2021, 2022]
-    confidence: medium
+    confidence: high
   BLM:
     trim: Preferred
     engine: 2.5 NA
     body: Hatchback
     drive: AWD
     years: [2021, 2023, 2024]
-    confidence: medium
+    confidence: high
+    year_overrides:
+      "2023":
+        confidence: medium
+        possible_trims: [Preferred, Carbon Edition]
+        note: "MY2023 AWD (`BLM`): код объединяет `Preferred` и `Carbon Edition`. Решает салон: красная кожа = `Carbon Edition`, иной салон = `Preferred` (доп. признаки: Polymetal Gray, чёрные 18\" диски/зеркала, Bose 12, заголовок IAAI)."
+      "2024":
+        confidence: medium
+        possible_trims: [Preferred, Carbon Edition]
+        note: "MY2024 AWD (`BLM`): код объединяет `Preferred` и `Carbon Edition`. Решает салон: красная кожа = `Carbon Edition`, иной салон = `Preferred` (доп. признаки: Polymetal Gray, чёрные 18\" диски/зеркала, Bose 12, заголовок IAAI)."
   CLL:
     trim: Preferred
     engine: 2.5 NA
@@ -176,7 +196,10 @@ vin_map:
     years: [2021]
     confidence: high
 
-  # --- Hatchback: Premium (2.5 NA; внимание: MY2023–2024 Premium FWD — 6MT, проверять КПП на фото при отсутствии иконки) ---
+  # --- Hatchback: Premium (2.5 NA) ---
+  # 2021–2022: FWD бывал с 6AT и 6MT (проверять КПП по фото), AWD только 6AT.
+  # 2023: FWD (AMM) только 6MT -> отсеивается, AWD (BMM) 6AT -> проходит.
+  # 2024: FWD (AMM) только 6MT, AWD (BMM) не выпускался -> оба отсеиваются.
   AML:
     trim: Premium
     engine: 2.5 NA
@@ -191,11 +214,17 @@ vin_map:
     drive: FWD
     years: [2021, 2023, 2024]
     confidence: high
+    year_overrides:
+      "2023":
+        transmission: Manual
+      "2024":
+        transmission: Manual
   BML:
     trim: Premium
     engine: 2.5 NA
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2021, 2022]
     confidence: high
   BMM:
@@ -205,6 +234,13 @@ vin_map:
     drive: AWD
     years: [2021, 2023, 2024]
     confidence: high
+    year_overrides:
+      "2021":
+        transmission: Automatic
+      "2023":
+        transmission: Automatic
+      "2024":
+        transmission: Manual
   CML:
     trim: Premium
     engine: 2.5 NA
@@ -224,6 +260,7 @@ vin_map:
     engine: 2.5 NA
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2021]
     confidence: high
   DMM:
@@ -231,6 +268,7 @@ vin_map:
     engine: 2.5 NA
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2021]
     confidence: high
 
@@ -240,6 +278,7 @@ vin_map:
     engine: 2.5 Turbo
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2021, 2022, 2023]
     confidence: high
   BYY:
@@ -247,6 +286,7 @@ vin_map:
     engine: 2.5 Turbo
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2024]
     confidence: high
   BNY:
@@ -254,6 +294,7 @@ vin_map:
     engine: 2.5 Turbo
     body: Hatchback
     drive: AWD
+    transmission: Automatic
     years: [2021, 2022, 2023, 2024]
     confidence: high
 

@@ -32,6 +32,7 @@ REPO_ROOT_DEFAULT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import domain_rules  # noqa: E402
 from mini_yaml import load_yaml_file  # noqa: E402
 
 VPIC_BATCH_URL = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVINValuesBatch/"
@@ -303,6 +304,16 @@ def _known_trims_map(model_rules: dict[str, Any]) -> dict[str, str]:
             ps = str(pt).strip()
             if ps:
                 out[ps.lower()] = ps
+        for ovr in (entry.get("year_overrides") or {}).values():
+            if not isinstance(ovr, dict):
+                continue
+            tr_o = str(ovr.get("trim") or "").strip()
+            if tr_o and tr_o.lower() != "unknown":
+                out[tr_o.lower()] = tr_o
+            for pt in ovr.get("possible_trims") or []:
+                ps = str(pt).strip()
+                if ps:
+                    out[ps.lower()] = ps
     return out
 
 
@@ -948,13 +959,14 @@ def _cmd_check_rules(args: argparse.Namespace) -> int:
             for yr in yrs:
                 vin = _synthetic_vin_for_rule(str(code), yr, mrules)
                 if vin:
+                    resolved_entry = domain_rules.resolve_vin_rule_entry(mrules, str(code), yr) or entry
                     checks.append({
                         "search": scfg.get("id") or sf.stem,
                         "code": str(code),
                         "year": yr,
                         "vin": vin,
                         "vds_key": vds_cache_key(vin, yr),
-                        "entry": entry,
+                        "entry": resolved_entry,
                         "model_rules": mrules,
                     })
 

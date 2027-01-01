@@ -160,16 +160,22 @@ class TestDomainRules(unittest.TestCase):
         self.assertIsNone(domain_rules.check_search_vehicle_filters(d_unk, self.q3_search, 2024, 15))
 
     def test_mazda3_vin_decoding_filters_and_carbon_upgrade(self) -> None:
-        # Target Hatchbacks pass (both FWD and AWD, NA and Turbo)
+        # Target Hatchbacks pass (both FWD and AWD, NA and Turbo, with exact year-specific confidence & possible_trims)
         passing_cases = [
-            ("JM1BPALL0M1308561", 2021, 186, "Preferred", "2.5 NA", "FWD", "medium"),
-            ("JM1BPBLL6N1515737", 2022, 186, "Preferred", "2.5 NA", "AWD", "medium"),
-            ("JM1BPBML7N1520038", 2022, 186, "Premium", "2.5 NA", "AWD", "high"),
-            ("JM1BPBJY0M1349177", 2021, 227, "2.5 Turbo", "2.5 Turbo", "AWD", "high"),
-            ("JM1BPBYYXR1704918", 2024, 227, "2.5 Carbon Turbo", "2.5 Turbo", "AWD", "high"),
-            ("JM1BPBNY2P1610629", 2023, 227, "2.5 Turbo Premium Plus", "2.5 Turbo", "AWD", "high"),
+            ("JM1BPALL0M1308561", 2021, 186, "Preferred", "2.5 NA", "FWD", "high", False),
+            ("JM1BPALL4N1516508", 2022, 186, "Preferred", "2.5 NA", "FWD", "medium", True),
+            ("JM1BPBLL6N1515737", 2022, 186, "Preferred", "2.5 NA", "AWD", "high", False),
+            ("JM1BPALM7P1613987", 2023, 186, "Preferred", "2.5 NA", "FWD", "medium", True),
+            ("JM1BPALMXR1714377", 2024, 191, "Preferred", "2.5 NA", "FWD", "high", False),
+            ("JM1BPBLM8R1658476", 2024, 191, "Preferred", "2.5 NA", "AWD", "medium", True),
+            ("JM1BPAML0N1000001", 2022, 186, "Premium", "2.5 NA", "FWD", "high", False),
+            ("JM1BPBML7N1520038", 2022, 186, "Premium", "2.5 NA", "AWD", "high", False),
+            ("JM1BPBMM0P1000001", 2023, 186, "Premium", "2.5 NA", "AWD", "high", False),
+            ("JM1BPBJY0M1349177", 2021, 227, "2.5 Turbo", "2.5 Turbo", "AWD", "high", False),
+            ("JM1BPBYYXR1704918", 2024, 227, "2.5 Carbon Turbo", "2.5 Turbo", "AWD", "high", False),
+            ("JM1BPBNY2P1610629", 2023, 227, "2.5 Turbo Premium Plus", "2.5 Turbo", "AWD", "high", False),
         ]
-        for vin, yr, hp, exp_trim, exp_eng, exp_drive, exp_conf in passing_cases:
+        for vin, yr, hp, exp_trim, exp_eng, exp_drive, exp_conf, exp_pt in passing_cases:
             d = domain_rules.decode_vin(vin, self.m3_rules, horsepower=hp)
             self.assertTrue(d["valid"], vin)
             self.assertFalse(d["unknown_vin"], vin)
@@ -179,7 +185,23 @@ class TestDomainRules(unittest.TestCase):
             self.assertEqual(d["engine"], exp_eng, vin)
             self.assertEqual(d["drive"], exp_drive, vin)
             self.assertEqual(d["confidence"], exp_conf, vin)
+            self.assertEqual(d["has_possible_trims"], exp_pt, vin)
             self.assertIsNone(domain_rules.check_search_vehicle_filters(d, self.m3_search, yr, 30), vin)
+
+        # Manual-only Premium (AMM 2023-2024, BMM 2024) must be excluded by VIN + year
+        for mt_vin, yr, hp in (
+            ("JM1BPAMM0P1000001", 2023, 186),
+            ("JM1BPAMM0R1000001", 2024, 191),
+            ("JM1BPBMM0R1000001", 2024, 191),
+        ):
+            d_mt = domain_rules.decode_vin(mt_vin, self.m3_rules, horsepower=hp)
+            self.assertEqual(d_mt["trim"], "Premium", mt_vin)
+            self.assertEqual(d_mt["transmission"], "Manual", mt_vin)
+            self.assertEqual(
+                domain_rules.check_search_vehicle_filters(d_mt, self.m3_search, yr, 30),
+                "transmission_excluded:Manual",
+                mt_vin,
+            )
 
         # Excluded trims (2.5 S, Select / Select Sport) and excluded Sedan (both JM1 Japan & 3MZ Mexico)
         d_25s = domain_rules.decode_vin("JM1BPBJM0P1000001", self.m3_rules, horsepower=186)
@@ -205,21 +227,21 @@ class TestDomainRules(unittest.TestCase):
         self.assertEqual(reg.trim_display({"trim": "2.5 Carbon Turbo", "engine": "2.5 Turbo"}), "2.5 Carbon Turbo")
         self.assertEqual(reg.trim_display({"trim": "2.5 Turbo Premium Plus", "engine": "2.5 Turbo"}), "2.5 Turbo Premium Plus")
 
-        # Option A: pos7=L initially decodes as Preferred (vin_rules_medium) and upgrades cleanly to Carbon Edition via triage_visual
+        # Option A: valid 2023 FWD (ALM) initially decodes as Preferred (vin_rules_medium) and upgrades cleanly to Carbon Edition
         veh = reg.create_vehicle(
-            "JM1BPBLL6N1515737",
+            "JM1BPALM7P1613987",
             "mazda-3-2021-2024",
             make="Mazda",
             model="3",
-            year=2022,
+            year=2023,
             trim="Preferred",
             engine="2.5 NA",
             body="Hatchback",
-            drive="AWD",
+            drive="FWD",
             observed_at="2027-01-01T20:33:18Z",
             source="vin_rules_medium",
             actor="monitor",
-            lot_id="0-46864321",
+            lot_id="1-80830626",
         )
         res = reg.apply_vehicle_facts(
             veh,
@@ -229,8 +251,8 @@ class TestDomainRules(unittest.TestCase):
             observed_at="2027-01-01T21:00:00Z",
             model_rules=self.m3_rules,
             search_cfg=self.m3_search,
-            lot_id="0-46864321",
-            evidence="Polymetal Gray + red leather + Bose 12 on auction photos",
+            lot_id="1-80830626",
+            evidence="Photo 8: red leather interior (Carbon Edition)",
         )
         self.assertTrue(res["changed"])
         self.assertIn("trim", res["applied"])
