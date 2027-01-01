@@ -26,7 +26,7 @@
   - в [`handoffs/README.md`](handoffs/README.md) добавлен допустимый статус `deferred` для осознанно припаркованных межзонных запросов; карточка [`handoffs/to-core/2026-12-31-describe-nested-lot-blocks.md`](handoffs/to-core/2026-12-31-describe-nested-lot-blocks.md) переведена в `status: deferred` с пояснением поэтапного закрытия схем по мере аудита `HISTORY`, `REPAIR` и `VALUE`.
 
 - **Прямое выполнение [`MONITOR.md`](MONITOR.md) без субагента `Monitor Runner` и проверок модели/Effort:**
-  - сохранена резервная копия прежнего регламента в [`MONITOR.backup.md`](MONITOR.backup.md);
+  - сохранена резервная копия прежнего регламента `MONITOR.backup.md` *(удалена в `618595c`)*;
   - в Приложении (раздел A) убраны делегирование отдельному субагенту `Monitor Runner` (`Gemini Neon (Medium)`) и проверки/требования к запущенной модели и Effort; Шаги 0–5 выполняются напрямую в текущей сессии (`Мониторинг (TSV) · текущая сессия`) со встроенным субагентом `browser`.
 
 ## 2026-12-31 (UTC)
