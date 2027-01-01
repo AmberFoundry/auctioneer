@@ -1,8 +1,8 @@
-import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20270102-1';
+import {$, h, loadData, lineName, STATE, DECISION, usd, pct, day, when, iso, auctionAt, trimName, range, lotHref, thumbEl, keepScroll} from './common.js?v=20270102-2';
 /* global d3 */
 
 const restoreScroll = keepScroll('board');
-const SIGNAL = {no_export: 'экспорт запрещён', check_2020_mfg: 'уточнить год выпуска', excise_over_6y: 'акциз ×3 (+~$2 300)', no_keys: 'нет ключей', likely_insurance: 'вероятно страховая', relist: 'выставлен повторно', search_suspended: 'поиск приостановлен', out_of_criteria: 'вне критериев', counteroffer: 'встречное предложение', bidding_refused: 'отказ продавца', bidding_not_sold: 'не продан'};
+const SIGNAL = {no_export: 'экспорт запрещён', check_2020_mfg: 'уточнить год выпуска', excise_over_6y: 'акциз ×3', no_keys: 'нет ключей', likely_insurance: 'вероятно страховая', relist: 'выставлен повторно', search_suspended: 'поиск приостановлен', out_of_criteria: 'вне критериев', counteroffer: 'встречное предложение', bidding_refused: 'отказ продавца', bidding_not_sold: 'не продан'};
 const UI_KEY = 'auctioneer_board_filters';
 const ui = {line: '', state: 'upcoming', sort: 'time', exp: false};
 try { Object.assign(ui, JSON.parse(sessionStorage.getItem(UI_KEY) || '{}')); } catch { /* фильтры по умолчанию */ }
@@ -11,7 +11,7 @@ let lots = [], cars = {}, lines = [];
 const isNew = (l) => l.board_bucket === 'new';
 const price = (l) => l.effective.seller_reserve_usd ?? l.effective.buy_now_usd;
 const dNum = (l) => !l.desire ? null : l.desire.d_display ?? (l.desire.d_min != null ? (l.desire.d_min + l.desire.d_max) / 2 : null);
-const series = (line) => 's' + Math.min(3, Math.max(0, lines.indexOf(line)));
+const series = (line) => 's' + Math.min(5, Math.max(0, lines.indexOf(line)));
 const car = (l) => cars[l.vin] || {};
 const signals = (l) => l.signals.map((s) => s === 'srs_check' ? (l.listing.airbags === '---' ? 'подушки: нет данных' : 'проверить подушки') : SIGNAL[s] || s).join('; ') || '—';
 const link = (l) => h('a', {href: lotHref(l.lot_id)}, l.lot_id);

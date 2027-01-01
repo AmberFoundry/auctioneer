@@ -1,6 +1,6 @@
-import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20270102-1';
-import {decisionCard} from './decision.js?v=20270102-1';
-import {token} from './token.js?v=20270102-1';
+import {$, h, loadData, lineName, STATE, DECISION, num, usd, pct, text, day, when, auctionAt, trimName, range, thumbCandidates, thumbEl, keepScroll} from './common.js?v=20270102-2';
+import {decisionCard} from './decision.js?v=20270102-2';
+import {token} from './token.js?v=20270102-2';
 
 const id = new URLSearchParams(location.search).get('id') || '';
 const restoreScroll = keepScroll('lot-' + id);
@@ -135,7 +135,7 @@ function render(data) {
   const lot = data.lots.find((l) => l.lot_id === id);
   if (!lot) { $('title').textContent = 'Карточки с таким номером нет'; $('chips').replaceChildren(); $('pills').replaceChildren(); $('body').replaceChildren(); return; }
   const car = data.vehicles[lot.vin] || {}, L = lot.listing, e = lot.effective, last = lot.history?.last_known_seller_reserve;
-  const name = `${car.year} ${car.make} ${car.model} ${trimName(car)} ${car.engine || ''}`.trim();
+  const name = `${car.year} ${car.make} ${car.model} ${trimName(car, true)}`.trim();
   document.title = `${name}, лот ${lot.lot_id}`; setTitle(name);
   $('pills').replaceChildren(pill('state', STATE, lot.auction_state, 'Статус торгов'), pill('decision', DECISION, lot.decision, 'Решение'));
   $('chips').replaceChildren(...links(lot).map(chip));
