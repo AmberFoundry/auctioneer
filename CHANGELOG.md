@@ -21,6 +21,14 @@
 
 ## 2027-01-01 (UTC)
 
+- **Исправления `MONITOR` по результатам ревью `board` ([`handoffs/to-core/2027-01-01-monitor-review-fixes.md`](handoffs/to-core/2027-01-01-monitor-review-fixes.md) — [`tools/monitor.py`](tools/monitor.py), [`state/monitor_runs.json`](state/monitor_runs.json), [`tests/test_monitor.py`](tests/test_monitor.py)):**
+  - **продавцы без имени в `--details`:** `_resolve_effective_seller` теперь учитывает `detail.seller_approved` и при пустом `detail.seller`; `evaluate_seller` отсеивает `seller_approved: false` (`seller_not_approved`) даже при `Updating`/`---`/пусто; при открытой странице лота и явном `seller_approved: true` лот проходит как `unverified` без остановки всего поиска кодом `2` (`incomplete_seller_detail_ids` срабатывает только при пустом `seller_approved`);
+  - **защита карточек от невалидированной выдачи:** `_compute_excluded_existing_updates` синхронизирует `non_insurer` / исключённые вторичные повреждения в существующие карточки `registry/lots/` строго при подтверждении со страницы лота (`seller_from_detail` / `damage_from_detail`) или наличии подтверждённого факта в `state/excluded_lots.json`;
+  - **реальная атомарность `publish` (rollback):** запись Phase 2 вынесена в `_commit_planned_writes` с сохранением байтовых снимков файлов и полным откатом изменённых/удалением созданных файлов и директорий при `OSError` или ином сбое записи;
+  - **защита от отката старым `build`-отчётом:** `_upsert_passing_lots` и `_apply_excluded_existing_sync` пропускают мутации (`listing`, `url`, `auction_state`, `last_seen_at`) карточек, у которых `last_seen_at` новее `observed_at` отчёта;
+  - **пустая ставка vs `$0`:** пустая ячейка `bid` больше не заменяется на `0` — для существующего лота в том же раунде сохраняется ставка из карточки, при явном `$0` пишется `0`, а для нового лота или нового раунда торгов (`has_new_future_round`) старая ставка не переносится (`null`);
+  - уточнены исходные значения `total_raw` в [`state/monitor_runs.json`](state/monitor_runs.json) по сообщениям коммитов (`28`, `51`, `7`, `16`) и добавлен набор регрессионных тестов `TestMonitorReviewFixesHandoff`.
+
 - **Рефакторинг `MONITOR` (`M-P2-2`: выделение [`tools/monitor_io.py`](tools/monitor_io.py), декомпозиция [`tools/monitor.py`](tools/monitor.py), прямые импорты в тестах и расширение AST-инвариантов DAG):**
   - парсеры полей, TSV/JSON-загрузчики и структурные валидаторы (`--raw`, `--details`, `--timestamp`, `snapshot_path`, `build_report`) вынесены в самостоятельный модуль [`tools/monitor_io.py`](tools/monitor_io.py) с зависимостями только от stdlib + [`tools/domain_rules.py`](tools/domain_rules.py);
   - из [`tools/monitor.py`](tools/monitor.py) удалены дубль `_format_vehicle_trim` (заменён на `registry.trim_display`), неиспользуемые импорты `domain_rules` и прокси-реэкспорты; крупные функции (`evaluate_lots`, `cmd_build`, `cmd_publish`, `cmd_audit`) декомпозированы на изолированные хелперы;

@@ -2,7 +2,7 @@
 id: 2027-01-01-monitor-review-fixes
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -73,3 +73,14 @@ breaking: false
 - В ответе указан результат по каждому пункту. Если какой-то пункт отклонён, указана причина.
 
 Исправлять можно по частям: сначала 1 и 2, остальное позже.
+
+## Ответ core (исправлено)
+
+Все 6 пунктов приняты и исправлены в `tools/monitor.py` и `state/monitor_runs.json`. Для пунктов 1–5 добавлены воспроизводящие тесты в `tests/test_monitor.py` (`TestMonitorReviewFixesHandoff`): предварительно подтверждено их падение на `5a1f0a8` (по описанным симптомам) и прохождение после правки.
+
+1. **Исправлено (`evaluate_seller`, `_resolve_effective_seller`, `_evaluate_prepared_lot`, `_compute_excluded_cache_delta`):** `_resolve_effective_seller` теперь учитывает `detail.seller_approved` даже при пустом `detail.seller`; `evaluate_seller` при `seller_approved is False` отсекает лот как `seller_not_approved` даже для значений из `missing_in_listing_values` (`Updating`/`---`/пусто); при открытой странице (`detail is not None`) и `seller_approved is True` проверка продавца считается выполненной и лот проходит как `unverified` (код `0`), не блокируя поиск. Код `2` (`incomplete_seller_detail_ids`) сохранён для пустого/`?` `seller_approved`. Тест: `test_review_fix_1_missing_seller_name_with_explicit_seller_approved_in_details`.
+2. **Исправлено (`_evaluate_prepared_lot`, `_compute_excluded_existing_updates`):** разделены подтверждения со страницы лота `seller_from_detail` и `damage_from_detail`; `_compute_excluded_existing_updates` меняет существующую карточку в `registry/lots/` только если факт подтверждён на странице лота в текущем обходе либо ранее в `state/excluded_lots.json`. Отсев из текущего снапшота при явном `no` в выдаче сохранён. Тест: `test_review_fix_2_raw_only_exclusion_never_mutates_existing_lot_card`.
+3. **Исправлено (`_commit_planned_writes` в `cmd_publish`):** добавлен полный rollback на случай `OSError` / любого сбоя в Phase 2 — до записи снимаются исходные байты затрагиваемых файлов и список создаваемых директорий, при исключении изменённые файлы восстанавливаются побайтно (`open(..., "wb")`, минуя возможные перехваты `Path.write_text`), а вновь созданные файлы и пустые директории удаляются. После сбоя на 6-й записи в `registry/` `git status --short` пуст. Тест: `test_review_fix_3_publish_rolls_back_all_writes_on_oserror`.
+4. **Исправлено (`_is_older_iso`, `_upsert_passing_lots`, `_apply_excluded_existing_sync`):** выбран per-lot вариант — если `observed_at` отчёта строго старше `last_seen_at` карточки, `listing`, `url`, `auction_state` и `last_seen_at` карточки не изменяются (работает и без `state/monitor_runs.json`, и при нескольких поисках на одну `line`). Тест: `test_review_fix_4_stale_build_report_never_rolls_back_newer_lot_card`.
+5. **Исправлено (`load_registry_index`, `_is_new_auction_round`, `_evaluate_prepared_lot`, `_upsert_passing_lots`):** пустая ставка (`None`) больше не подменяется на `0`. В рамках того же раунда сохраняется ставка из карточки, явный `$0` пишется как `0`, а для нового лота или нового раунда торгов (`has_new_future_round` при наличии прежней даты торгов либо выходе из `not_sold`/`pending_result`/`counteroffer`/`refused`) старая ставка не переносится (`null`). Тест: `test_review_fix_5_empty_bid_preserves_existing_bid_unless_explicit_zero_or_new_round`.
+6. **Исправлено (`state/monitor_runs.json`):** обновлены `total_raw` по сообщениям коммитов (`audi-q3-2021-2024`: `28`, `audi-q5-2021-2024`: `51`, `vw-tiguan-2021-2021`: `7`, `vw-tiguan-2022-2024`: `16`).

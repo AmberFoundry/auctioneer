@@ -174,6 +174,14 @@ def evaluate_seller(
     low = raw.lower()
 
     if low in missing_vals:
+        if seller_approved is False:
+            return {
+                "decision": "exclude",
+                "seller_status": "non_insurer",
+                "seller_normalized": raw or "---",
+                "flags": [],
+                "exclude_reason": "seller_not_approved",
+            }
         return {
             "decision": "needs_detail",
             "seller_status": "unverified",
@@ -317,6 +325,35 @@ def _pick_newer_iso(old_iso: str | None, new_iso: str | None) -> str | None:
     if new_p is None:
         return old_iso
     return new_iso if new_p[0] >= old_p[0] else old_iso
+
+
+def _is_older_iso(candidate_iso: str | None, reference_iso: str | None) -> bool:
+    """Return True iff `candidate_iso` is strictly chronologically earlier than `reference_iso`."""
+    if not candidate_iso or not reference_iso:
+        return False
+    cand_p = reg.parse_gmt_datetime(candidate_iso)
+    ref_p = reg.parse_gmt_datetime(reference_iso)
+    if cand_p is None or ref_p is None:
+        return False
+    return cand_p[0] < ref_p[0]
+
+
+def _is_new_auction_round(
+    old_state: str | None,
+    prev_events: list[Any],
+    incoming_event_gmt: str | None,
+    observed_at: str | None,
+) -> bool:
+    """Return True iff `incoming_event_gmt` starts a genuinely new auction round."""
+    if not incoming_event_gmt or not observed_at:
+        return False
+    if not reg.is_new_future_round(prev_events, incoming_event_gmt, observed_at):
+        return False
+    has_prev_event = any(reg.parse_gmt_datetime(ev) is not None for ev in prev_events)
+    if has_prev_event:
+        return True
+    old_st = (old_state or "").strip().lower()
+    return old_st in ("not_sold", "pending_result", "counteroffer", "refused")
 
 
 def format_damage_combined(loss_type: str | None, primary_damage: str | None) -> str:
@@ -499,6 +536,8 @@ def load_registry_index(repo_root: Path) -> dict[str, Any]:
             "est_min_usd": lst.get("est_min_usd"),
             "est_max_usd": lst.get("est_max_usd"),
             "auction_start_gmt": lst.get("auction_start_gmt"),
+            "current_bid_usd": lst.get("current_bid_usd"),
+            "auction_state": lot.get("auction_state"),
             "secondary_damage": lst.get("secondary_damage"),
             "secondary_checked": bool(lst.get("secondary_checked", False)),
             "airbags": lst.get("airbags"),
@@ -664,8 +703,10 @@ def _resolve_effective_seller(
         or raw_seller_low in seller_likely_names
         or raw_seller_low in seller_generic_names
     )
-    if detail and detail.get("seller") is not None:
-        return detail.get("seller"), detail.get("seller_approved"), False
+    if detail and (detail.get("seller") is not None or detail.get("seller_approved") is not None):
+        eff_s = detail.get("seller") if detail.get("seller") is not None else raw_seller
+        eff_a = detail.get("seller_approved") if detail.get("seller_approved") is not None else raw_approved
+        return eff_s, eff_a, False
     if cached_is_named_insurer and raw_is_missing_or_generic:
         return cached.get("seller"), cached.get("seller_approved"), True
     if raw_seller and raw_seller_low not in seller_missing_vals and raw_approved is not None:
@@ -703,6 +744,7 @@ def _evaluate_prepared_lot(
     seller_likely_names: set[str],
     seller_generic_names: set[str],
     seller_policy: str,
+    observed_at: str | None = None,
 ) -> dict[str, Any]:
     lot_id = entry["lot_id"]
     item = entry["item"]
@@ -770,6 +812,9 @@ def _evaluate_prepared_lot(
     )
     cached_hit = bool(used_cache_for_seller or (cached and cached.get("secondary_checked") and not detail))
 
+    seller_from_detail = bool(detail is not None and (detail.get("seller") is not None or detail.get("seller_approved") is not None))
+    damage_from_detail = bool(detail is not None and (detail.get("secondary_damage") is not None or detail.get("loss_type") is not None))
+
     dmg_excl, dmg_reason = domain_rules.check_damage_exclusions(
         loss_type, primary_damage, secondary_damage, common_rules, search_cfg
     )
@@ -792,6 +837,8 @@ def _evaluate_prepared_lot(
                 "secondary_damage": secondary_damage,
                 "secondary_checked": secondary_checked,
                 "from_detail": detail is not None,
+                "seller_from_detail": seller_from_detail,
+                "damage_from_detail": damage_from_detail,
             },
         }
 
@@ -814,6 +861,8 @@ def _evaluate_prepared_lot(
                 "secondary_damage": secondary_damage,
                 "secondary_checked": secondary_checked,
                 "from_detail": detail is not None,
+                "seller_from_detail": seller_from_detail,
+                "damage_from_detail": damage_from_detail,
             },
         }
 
@@ -840,9 +889,10 @@ def _evaluate_prepared_lot(
             ],
         }
 
+    detail_seller_verified = bool(detail is not None and detail.get("seller_approved") is not None)
     needs_reasons: list[str] = []
     if not is_rejected_lot and not is_final_lot:
-        if seller_policy == "insurance_only" and seller_eval["decision"] == "needs_detail":
+        if seller_policy == "insurance_only" and seller_eval["decision"] == "needs_detail" and not detail_seller_verified:
             needs_reasons.append("seller_missing_or_unverified")
         if not secondary_checked:
             needs_reasons.append("new_lot_secondary_damage" if is_new_lot else "secondary_damage_unchecked")
@@ -867,7 +917,7 @@ def _evaluate_prepared_lot(
         if detail_sale_status and detail_sale_status != "unknown"
         else (item.get("sale_status") or "unknown")
     )
-    current_bid = (
+    raw_current_bid = (
         detail.get("current_bid_usd")
         if detail and detail.get("current_bid_usd") is not None
         else item.get("current_bid_usd")
@@ -889,6 +939,23 @@ def _evaluate_prepared_lot(
         auction_start = (cached or {}).get("auction_start_gmt") or ""
     else:
         auction_start = parsed_start or ""
+
+    current_bid_explicit = raw_current_bid is not None
+    if current_bid_explicit:
+        current_bid: int | None = int(raw_current_bid)
+    elif (
+        cached
+        and cached.get("current_bid_usd") is not None
+        and not _is_new_auction_round(
+            cached.get("auction_state"),
+            [cached.get("auction_start_gmt")],
+            auction_start or None,
+            observed_at,
+        )
+    ):
+        current_bid = int(cached["current_bid_usd"])
+    else:
+        current_bid = None
 
     est_min_val = item.get("est_min_usd") if item.get("est_min_usd") is not None else (cached or {}).get("est_min_usd")
     est_max_val = item.get("est_max_usd") if item.get("est_max_usd") is not None else (cached or {}).get("est_max_usd")
@@ -936,7 +1003,7 @@ def _evaluate_prepared_lot(
         "est_min_usd": "" if est_min_val is None else int(est_min_val),
         "est_max_usd": "" if est_max_val is None else int(est_max_val),
         "auction_start_gmt": auction_start,
-        "current_bid_usd": 0 if current_bid is None else int(current_bid),
+        "current_bid_usd": "" if current_bid is None else int(current_bid),
         "buy_now_usd": "" if buy_now is None else int(buy_now),
         "url": url,
         "secondary_damage": "" if secondary_damage is None else str(secondary_damage).strip(),
@@ -945,6 +1012,7 @@ def _evaluate_prepared_lot(
             "is_new_lot": is_new_lot,
             "is_relist": is_relist,
             "secondary_checked": secondary_checked,
+            "current_bid_explicit": current_bid_explicit,
             "airbags": (detail or {}).get("airbags") or item.get("airbags") or (cached or {}).get("airbags"),
             "keys": (detail or {}).get("keys") or item.get("keys") or (cached or {}).get("keys"),
             "odometer_status": odometer_status,
@@ -1067,6 +1135,7 @@ def evaluate_lots(
             seller_likely_names=seller_likely_names,
             seller_generic_names=seller_generic_names,
             seller_policy=seller_policy,
+            observed_at=raw.get("observed_at"),
         )
         if res.get("cached_hit"):
             cached_hits += 1
@@ -1346,7 +1415,12 @@ def _compute_excluded_cache_delta(
     for lid, det in sorted(details_map.items()):
         if det.get("status") != "ok" or lid in passing_ids:
             continue
-        if det.get("seller") is None and det.get("secondary_damage") is None and det.get("loss_type") is None:
+        if (
+            det.get("seller") is None
+            and det.get("seller_approved") is None
+            and det.get("secondary_damage") is None
+            and det.get("loss_type") is None
+        ):
             continue
         existing = excl_lots.get(lid, {})
         ev_ex = excl_eval_map.get(lid)
@@ -1395,17 +1469,27 @@ def _compute_excluded_existing_updates(
     updates: dict[str, dict[str, Any]] = {}
     known_lots_idx = reg_idx.get("lots") or {}
     facts_idx = reg_idx.get("facts") or {}
+    excl_cache_lots = (reg_idx.get("excluded_cache") or {}).get("lots") or {}
     for lid, ev_ex in sorted(excl_eval_map.items()):
         if lid in passing_ids or lid not in known_lots_idx:
             continue
         reg_f = facts_idx.get(lid) or {}
+        excl_entry = excl_cache_lots.get(lid) or {}
+        seller_confirmed = bool(
+            ev_ex.get("seller_from_detail") or excl_entry.get("seller_status") == "non_insurer"
+        )
+        damage_confirmed = bool(
+            ev_ex.get("damage_from_detail") or excl_entry.get("secondary_checked")
+        )
         needs_seller_sync = (
-            ev_ex.get("seller_status") == "non_insurer"
+            seller_confirmed
+            and ev_ex.get("seller_status") == "non_insurer"
             and reg_f.get("_reg_seller_status") != "non_insurer"
         )
         ex_reason = str(ev_ex.get("reason") or "")
         needs_damage_sync = bool(
-            ev_ex.get("secondary_checked")
+            damage_confirmed
+            and ev_ex.get("secondary_checked")
             and ex_reason.startswith(("damage_secondary:", "damage_loss:"))
             and (
                 not reg_f.get("_reg_secondary_checked")
@@ -1413,18 +1497,21 @@ def _compute_excluded_existing_updates(
             )
         )
         if needs_seller_sync or needs_damage_sync:
-            updates[lid] = {
+            upd: dict[str, Any] = {
                 "vin": ev_ex.get("vin"),
                 "reason": ex_reason,
-                "seller": ev_ex.get("seller"),
-                "seller_approved": ev_ex.get("seller_approved"),
-                "seller_status": ev_ex.get("seller_status"),
-                "sale_doc": ev_ex.get("sale_doc"),
-                "export_ok": ev_ex.get("export_ok"),
-                "damage": ev_ex.get("damage"),
-                "secondary_damage": ev_ex.get("secondary_damage"),
-                "secondary_checked": bool(ev_ex.get("secondary_checked", False)),
+                "sale_doc": ev_ex.get("sale_doc") if (ev_ex.get("from_detail") or excl_entry.get("sale_doc")) else None,
+                "export_ok": ev_ex.get("export_ok") if (ev_ex.get("from_detail") or excl_entry.get("export_ok") is not None) else None,
             }
+            if needs_seller_sync:
+                upd["seller"] = ev_ex.get("seller")
+                upd["seller_approved"] = ev_ex.get("seller_approved")
+                upd["seller_status"] = ev_ex.get("seller_status")
+            if needs_damage_sync:
+                upd["damage"] = ev_ex.get("damage")
+                upd["secondary_damage"] = ev_ex.get("secondary_damage")
+                upd["secondary_checked"] = True
+            updates[lid] = upd
     return updates
 
 
@@ -1911,7 +1998,8 @@ def _upsert_passing_lots(
         est_min = int(item["est_min_usd"]) if item.get("est_min_usd") not in ("", None) else None
         est_max = int(item["est_max_usd"]) if item.get("est_max_usd") not in ("", None) else None
         buy_now = int(item["buy_now_usd"]) if item.get("buy_now_usd") not in ("", None) else None
-        cur_bid = int(item["current_bid_usd"]) if item.get("current_bid_usd") not in ("", None) else 0
+        cur_bid = int(item["current_bid_usd"]) if item.get("current_bid_usd") not in ("", None) else None
+        bid_explicit = bool(meta.get("current_bid_explicit", item.get("current_bid_usd") not in ("", None)))
         new_listing = {
             "mileage_k": int(item["mileage_k"]) if item.get("mileage_k") not in ("", None) else None,
             "mileage_conf": int(item["mileage_conf"]) if item.get("mileage_conf") not in ("", None) else None,
@@ -1966,16 +2054,27 @@ def _upsert_passing_lots(
             lots_created.append(lid)
         else:
             ldata = existing_lot
+            if _is_older_iso(observed_at, ldata.get("last_seen_at")):
+                continue
             ldata["last_seen_at"] = _pick_newer_iso(ldata.get("last_seen_at"), observed_at)
             if item.get("url"):
                 ldata["url"] = item["url"]
             old_lst = ldata.get("listing") or {}
-            reg.apply_public_auction_state(
+            old_state = ldata.get("auction_state")
+            state_res = reg.apply_public_auction_state(
                 ldata,
                 incoming_state,
                 observed_at=observed_at,
                 incoming_event_gmt=new_listing.get("auction_start_gmt"),
             )
+            has_prev_listing_event = reg.parse_gmt_datetime(old_lst.get("auction_start_gmt")) is not None
+            old_st_norm = str(old_state or "").strip().lower()
+            is_new_round = bool(
+                state_res["has_new_future_round"]
+                and (has_prev_listing_event or old_st_norm in ("not_sold", "pending_result", "counteroffer", "refused"))
+            )
+            if not bid_explicit:
+                new_listing["current_bid_usd"] = None if is_new_round else old_lst.get("current_bid_usd")
             for keep_k in ("airbags", "keys", "odometer_status", "secondary_damage", "est_min_usd", "est_max_usd"):
                 if new_listing.get(keep_k) is None and old_lst.get(keep_k) is not None:
                     new_listing[keep_k] = old_lst[keep_k]
@@ -2006,6 +2105,8 @@ def _apply_excluded_existing_sync(
     excl_existing_map: Any,
     touched_passing: set[str],
     lots: dict[str, dict[str, Any]],
+    *,
+    observed_at: str | None = None,
 ) -> list[str]:
     lots_excluded_synced: list[str] = []
     if not isinstance(excl_existing_map, dict):
@@ -2014,6 +2115,8 @@ def _apply_excluded_existing_sync(
         if elid in touched_passing or elid not in lots or not isinstance(eupd, dict):
             continue
         elot = lots[elid]
+        if _is_older_iso(observed_at, elot.get("last_seen_at")):
+            continue
         elst = elot.setdefault("listing", {})
         changed_el = False
         if eupd.get("seller_status") == "non_insurer" and elst.get("seller_status") != "non_insurer":
@@ -2192,6 +2295,48 @@ def _build_new_lots_summary(
     return summary
 
 
+def _commit_planned_writes(planned_writes: dict[Path, str], repo_root: Path) -> set[str]:
+    """Atomically write all planned files, rolling back every modified/created file on any error."""
+    applied: list[tuple[Path, bool, bytes | None]] = []
+    created_dirs: list[Path] = []
+    modified_files: set[str] = set()
+    try:
+        for target_path, content in sorted(planned_writes.items(), key=lambda kv: kv[0].as_posix()):
+            missing_parents: list[Path] = []
+            cur = target_path.parent
+            while not cur.exists():
+                missing_parents.append(cur)
+                if cur == cur.parent:
+                    break
+                cur = cur.parent
+            if missing_parents:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                created_dirs.extend(reversed(missing_parents))
+
+            existed = target_path.exists()
+            old_bytes = target_path.read_bytes() if existed else None
+            applied.append((target_path, existed, old_bytes))
+            target_path.write_text(content, encoding="utf-8", newline="\n")
+            modified_files.add(target_path.relative_to(repo_root).as_posix())
+    except BaseException:
+        for r_path, existed, old_bytes in reversed(applied):
+            try:
+                if existed and old_bytes is not None:
+                    with open(r_path, "wb") as rf:
+                        rf.write(old_bytes)
+                elif not existed and r_path.exists():
+                    r_path.unlink()
+            except OSError:
+                pass
+        for d_path in reversed(created_dirs):
+            try:
+                d_path.rmdir()
+            except OSError:
+                pass
+        raise
+    return modified_files
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     report = json.loads(Path(args.report).read_text(encoding="utf-8"))
@@ -2249,7 +2394,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
         common_rules=common_rules, search_cfg=search_cfg, model_rules=model_rules,
     )
     lots_excluded_synced = _apply_excluded_existing_sync(
-        report.get("excluded_existing_updates"), set(lots_created) | set(lots_updated), lots
+        report.get("excluded_existing_updates"),
+        set(lots_created) | set(lots_updated),
+        lots,
+        observed_at=observed_at,
     )
     not_seen_in_listing = _build_not_seen_in_listing(report, lots, vehicles)
 
@@ -2260,13 +2408,10 @@ def cmd_publish(args: argparse.Namespace) -> int:
             vehicles_created, vehicles_updated, lots_created, touched_lids, planned_writes,
         )
 
-    # Phase 2: Commit validated writes to disk
+    # Phase 2: Commit validated writes to disk (with full rollback on any error)
     modified_files: set[str] = set()
     if not args.dry_run:
-        for target_path, content in sorted(planned_writes.items(), key=lambda kv: kv[0].as_posix()):
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_text(content, encoding="utf-8", newline="\n")
-            modified_files.add(target_path.relative_to(repo_root).as_posix())
+        modified_files = _commit_planned_writes(planned_writes, repo_root)
 
     new_lots_summary = _build_new_lots_summary(lots_created, lots, vehicles, passing_list)
     funnel_parts = ", ".join(f"{k}={v}" for k, v in (report.get("excluded_by_reason") or {}).items()) or "none"
