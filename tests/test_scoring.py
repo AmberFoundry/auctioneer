@@ -27,8 +27,10 @@ class TestDesirabilityCalibration(unittest.TestCase):
         cls.q3 = cls.cfg["profiles"]["audi-q3-2021-2024"]
         cls.tig = cls.cfg["profiles"]["vw-tiguan-2022-2024"]
         cls.tig21 = cls.cfg["profiles"]["vw-tiguan-2021-2021"]
+        cls.m3 = cls.cfg["profiles"]["mazda-3-2021-2024"]
         cls.q5_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "audi-q5-2021-2024.yaml")
         cls.tig21_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "vw-tiguan-2021-2021.yaml")
+        cls.m3_rules = mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "mazda-3-2021-2024.yaml")
 
     def test_mileage_power_function_bounds_and_monotonicity(self) -> None:
         self.assertAlmostEqual(sc.compute_s_mileage(0, 75, 3), 100.0, places=6)
@@ -800,6 +802,85 @@ class TestEndToEndAndIndependentAxes(unittest.TestCase):
         self.assertEqual(lp["current_bid_usd"], 15500.0)
         self.assertEqual(lp["buy_now_usd"], 13750.0)
         self.assertEqual(lp["seller_reserve_usd"], 16000.0)
+
+    def test_mazda3_desire_calibration_and_value_compact_logistics_and_2488cc_customs(self) -> None:
+        import registry as reg
+
+        cfg = sc.load_scoring_config(REPO_ROOT)
+        m3 = cfg["profiles"]["mazda-3-2021-2024"]
+        q5 = cfg["profiles"]["audi-q5-2021-2024"]
+        va = cfg["value_assessment"]
+
+        # 1) Carbon Edition 2021-2023 equals Preferred; 2024 Carbon Edition is strictly higher (+4.5 pts)
+        for yr in (2021, 2022, 2023):
+            d_pref = sc.compute_desirability(m3, yr, "Preferred", "2.5 NA", 30)
+            d_ce = sc.compute_desirability(m3, yr, "Carbon Edition", "2.5 NA", 30)
+            self.assertEqual(d_ce["d_raw"], d_pref["d_raw"], f"MY{yr} CE must equal Preferred")
+        d_pref24 = sc.compute_desirability(m3, 2024, "Preferred", "2.5 NA", 30)
+        d_ce24 = sc.compute_desirability(m3, 2024, "Carbon Edition", "2.5 NA", 30)
+        self.assertAlmostEqual(d_ce24["d_raw"] - d_pref24["d_raw"], 0.45 * 10.0, places=5)
+        self.assertEqual(d_ce24["d_display"], 81.9)
+
+        # 2) Carbon Turbo 2024 is strictly lower than 2.5 Turbo 2021-2023 at equal mileage
+        d_t22 = sc.compute_desirability(m3, 2022, "2.5 Turbo", "2.5 Turbo", 30)
+        d_ct24 = sc.compute_desirability(m3, 2024, "2.5 Carbon Turbo", "2.5 Turbo", 30)
+        d_tpp24 = sc.compute_desirability(m3, 2024, "2.5 Turbo Premium Plus", "2.5 Turbo", 30)
+        self.assertEqual(d_tpp24["d_display"], 97.8)
+        self.assertEqual(d_t22["d_display"], 91.0)
+        self.assertEqual(d_ct24["d_display"], 87.0)
+        self.assertGreater(d_t22["d_raw"], d_ct24["d_raw"])
+
+        # 3) Engine gap: 2.5 Turbo vs 2.5 NA = exactly +6.0 pts at same s_trim & mileage
+        self.assertAlmostEqual(
+            sc.compute_desirability(m3, 2024, "2.5 Turbo Premium Plus", "2.5 Turbo", 30)["d_raw"]
+            - sc.compute_desirability(m3, 2024, "2.5 Turbo Premium Plus", "2.5 NA", 30)["d_raw"],
+            6.0,
+            places=5,
+        )
+
+        # 4) Live scout contrast pairs ranking
+        d_046307 = sc.compute_desirability(m3, 2024, "2.5 Carbon Turbo", "2.5 Turbo", 16)
+        d_046698 = sc.compute_desirability(m3, 2022, "Premium", "2.5 NA", 50)
+        d_046864 = sc.compute_desirability(m3, 2022, "Preferred", "2.5 NA", 25)
+        d_046545 = sc.compute_desirability(m3, 2021, "2.5 Turbo", "2.5 Turbo", 59)
+        d_046432 = sc.compute_desirability(m3, 2021, "Preferred", "2.5 NA", 41)
+        d_046941 = sc.compute_desirability(m3, 2022, "2.5 Turbo", "2.5 Turbo", 66)
+        d_175776 = sc.compute_desirability(m3, 2021, "Preferred", "2.5 NA", 57)
+        ordered = [d_046307, d_046698, d_046864, d_046545, d_046432, d_046941, d_175776]
+        self.assertEqual([x["d_display"] for x in ordered], [88.9, 79.1, 77.0, 76.2, 72.5, 69.4, 62.9])
+        for a, b in zip(ordered, ordered[1:]):
+            self.assertGreater(a["d_raw"], b["d_raw"])
+
+        # 5) VALUE: compact ocean tariff (-$250 vs SUV) and 2,488 cc Georgia customs (age 6 vs age 7 cliff)
+        v_m3_21 = sc.compute_value_assessment(va, m3, "IAAI", "Columbus (OH)", 2021, eval_bid_usd=5000)
+        v_q5_21 = sc.compute_value_assessment(va, q5, "IAAI", "Columbus (OH)", 2021, eval_bid_usd=5000)
+        self.assertEqual(v_m3_21["logistics"]["vehicle_size"], "compact")
+        self.assertEqual(v_m3_21["logistics"]["ocean_source"], "ocean_sedan_usd")
+        self.assertEqual(v_m3_21["logistics"]["ocean_freight_usd"], 1300.0)
+        self.assertEqual(v_q5_21["logistics"]["ocean_freight_usd"], 1550.0)
+        self.assertAlmostEqual(
+            v_q5_21["logistics"]["total_logistics_usd"] - v_m3_21["logistics"]["total_logistics_usd"],
+            250.0,
+            places=2,
+        )
+        self.assertEqual(v_m3_21["customs"]["engine_cc"], 2488)
+        self.assertAlmostEqual(v_m3_21["customs"]["total_usd"], 1688.69, delta=1.0)
+        self.assertIsNotNone(v_m3_21["customs_2020_build_risk"])
+        self.assertAlmostEqual(v_m3_21["customs_2020_build_risk"]["total_usd"], 4572.95, delta=1.0)
+        self.assertAlmostEqual(v_m3_21["customs_2020_penalty_usd"], 2884.26, delta=1.0)
+
+        # 6) Dynamic excise cliff warning (~+$2 900 for 2488 cc vs ~+$2 300 for 1984 cc)
+        veh_m3_2020 = {
+            "line": "mazda-3-2021-2024",
+            "vehicle": {"year": 2021, "manufacture_year": 2020, "manufacture_date_raw": "11/20", "trim": "Preferred"},
+        }
+        w_m3 = reg.collect_lot_warnings({"line": "mazda-3-2021-2024", "listing": {}}, veh_m3_2020, cfg)
+        self.assertTrue(any("+~$2 900" in w for w in w_m3["passport"]), w_m3["passport"])
+        gates_m3 = sc.extract_non_tech_gates(
+            {"year": 2021, "canonical_trim": "Premium"}, {}, mini_yaml.load_yaml_file(REPO_ROOT / "rules" / "common.yaml"), m3, {}, 2027, 6
+        )
+        self.assertTrue(any("+$2 900" in g["message"] for g in gates_m3), gates_m3)
+        self.assertTrue(any(g["code"] == "expensive_repair_trim" for g in gates_m3), gates_m3)
 
 
 if __name__ == "__main__":

@@ -1134,6 +1134,19 @@ def customs_cliff_params(scoring_cfg: dict[str, Any] | None) -> tuple[int, int]:
 _customs_cliff_params = customs_cliff_params
 
 
+def _estimate_excise_cliff_penalty_usd(scoring_cfg: dict[str, Any] | None, line: str | None) -> int:
+    cfg = scoring_cfg or {}
+    prof = (cfg.get("profiles") or {}).get(str(line or "")) or {}
+    va_cfg = cfg.get("value_assessment") or {}
+    cust = va_cfg.get("customs_georgia") or {}
+    cc = int(prof.get("engine_cc", 1984))
+    r_le = float(cust.get("excise_rate_le_6_gel", 1.50))
+    r_gt = float(cust.get("excise_rate_gt_6_gel", 4.50))
+    gel_per_usd = float(va_cfg.get("gel_per_usd", 2.59)) or 2.59
+    extra_usd = (cc * max(0.0, r_gt - r_le)) / gel_per_usd
+    return int(round(extra_usd / 100.0) * 100)
+
+
 def collect_lot_warnings(
     lot_data: dict[str, Any],
     vehicle_data: dict[str, Any] | None,
@@ -1142,6 +1155,7 @@ def collect_lot_warnings(
     """Aggregate domain-owned open questions and pure derived passport/staleness warnings."""
     decl_yr, cliff = _customs_cliff_params(scoring_cfg)
     veh = (vehicle_data or {}).get("vehicle") or {}
+    line = (vehicle_data or {}).get("line") or lot_data.get("line")
     lst = lot_data.get("listing") or {}
     hist = lot_data.get("history") if isinstance(lot_data.get("history"), dict) else None
     rep = lot_data.get("repair") if isinstance(lot_data.get("repair"), dict) else None
@@ -1157,8 +1171,10 @@ def collect_lot_warnings(
         mfg_yr = veh.get("manufacture_year")
         if mfg_yr is not None and (decl_yr - int(mfg_yr)) > cliff:
             raw_tag = f" (шильдик `{veh['manufacture_date_raw']}`)" if veh.get("manufacture_date_raw") else ""
+            pen_usd = _estimate_excise_cliff_penalty_usd(scoring_cfg, line)
+            pen_str = f"{pen_usd:,}".replace(",", " ")
             passport_w.append(
-                f"Фактический год выпуска {int(mfg_yr)}{raw_tag}: при декларировании в {decl_yr} г. возраст > {cliff} лет, тройной акциз Грузии (+~$2 300)."
+                f"Фактический год выпуска {int(mfg_yr)}{raw_tag}: при декларировании в {decl_yr} г. возраст > {cliff} лет, тройной акциз Грузии (+~${pen_str})."
             )
 
     listing_w = [str(q) for q in (lst.get("open_questions") or []) if str(q).strip()]
@@ -2053,7 +2069,7 @@ def render_lot_card(
             "",
             "| Статья | USD | Примечание |",
             "|---|---:|---|",
-            f"| Логистика США → Грузия | {fmt_usd(log.get('total_logistics_usd'))} | {log.get('export_port_label') or '—'} (inland {fmt_usd(log.get('inland_usd'))} + море {fmt_usd(log.get('ocean_suv_usd'))} + порт {fmt_usd(log.get('port_unloading_georgia_usd'))} + страх. {fmt_usd(log.get('insurance_usd'))}) |",
+            f"| Логистика США → Грузия | {fmt_usd(log.get('total_logistics_usd'))} | {log.get('export_port_label') or '—'} (inland {fmt_usd(log.get('inland_usd'))} + море {fmt_usd(log.get('ocean_freight_usd') if log.get('ocean_freight_usd') is not None else log.get('ocean_suv_usd'))} + порт {fmt_usd(log.get('port_unloading_georgia_usd'))} + страх. {fmt_usd(log.get('insurance_usd'))}) |",
             f"| Растаможка Грузии | {fmt_usd(cus.get('total_usd'))} | вып. `{cus.get('manufacture_year')}`, декл. `{cus.get('declaration_year')}`, акциз `{cus.get('excise_rate_gel_per_cc')} ₾/см³` |",
         ])
         if fees:

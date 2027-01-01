@@ -336,12 +336,15 @@ def extract_non_tech_gates(
     mfg_year = _parse_int_or_none(obs.get("manufacture_year"))
     if my is not None and (declaration_year - my) >= excise_age_cliff:
         if mfg_year is None:
+            cc_val = int(profile.get("engine_cc", 1984))
+            pen_usd = int(round(((cc_val * 3.0) / 2.59) / 100.0) * 100)
+            pen_str = f"{pen_usd:,}".replace(",", " ")
             gates.append({
                 "code": "my2021_manufacture_year_unverified",
                 "severity": "blocking_check",
                 "message": (
                     f"MY{my} на границе 6-летнего порога растаможки Грузии в {declaration_year} г.: "
-                    "проверить год производства на шильдике в проёме двери (`2020` → возраст 7 лет, акциз ×3, ~+$2 300!)."
+                    f"проверить год производства на шильдике в проёме двери (`{my - 1}` → возраст {declaration_year - (my - 1)} лет, акциз ×3, ~+${pen_str}!)."
                 ),
             })
         elif (declaration_year - mfg_year) > excise_age_cliff:
@@ -586,8 +589,9 @@ def compute_logistics(
     override_port_usd: float | None = None,
     include_insurance: bool | None = None,
     override_insurance_usd: float | None = None,
+    vehicle_size: str = "suv",
 ) -> dict[str, Any]:
-    """Compute US inland + ocean container (SUV) + Batumi/Poti port unloading + optional insurance."""
+    """Compute US inland + ocean container (SUV or sedan/compact) + Batumi/Poti port unloading + optional insurance."""
     log_cfg = va_cfg.get("logistics_us_to_georgia") or {}
     state = extract_us_state(location)
     routing_map = log_cfg.get("state_routing") or {}
@@ -600,11 +604,16 @@ def compute_logistics(
     port_cfg = (log_cfg.get("export_ports") or {}).get(port_key) or {
         "label": port_key,
         "ocean_suv_usd": 1600,
+        "ocean_sedan_usd": 1350,
         "transit_days": [30, 45],
     }
 
+    vsize = str(vehicle_size or "suv").strip().lower()
+    is_compact = vsize in ("compact", "sedan", "hatchback", "coupe")
+    ocean_key = "ocean_sedan_usd" if (is_compact and "ocean_sedan_usd" in port_cfg) else "ocean_suv_usd"
+
     inland = float(route["inland_usd"]) if override_inland_usd is None else float(override_inland_usd)
-    ocean = float(port_cfg["ocean_suv_usd"]) if override_ocean_usd is None else float(override_ocean_usd)
+    ocean = float(port_cfg.get(ocean_key, port_cfg.get("ocean_suv_usd", 1600))) if override_ocean_usd is None else float(override_ocean_usd)
     port_ge = float(log_cfg.get("port_unloading_georgia_usd", 250)) if override_port_usd is None else float(override_port_usd)
 
     use_ins = bool(va_cfg.get("default_include_insurance", True)) if include_insurance is None else bool(include_insurance)
@@ -620,8 +629,11 @@ def compute_logistics(
         "export_port": port_key,
         "export_port_label": port_cfg.get("label", port_key),
         "transit_days": port_cfg.get("transit_days"),
+        "vehicle_size": vsize,
         "inland_usd": round(inland, 2),
         "inland_source": "bidcars_override" if override_inland_usd is not None else "state_reference",
+        "ocean_freight_usd": round(ocean, 2),
+        "ocean_source": "override" if override_ocean_usd is not None else ocean_key,
         "ocean_suv_usd": round(ocean, 2),
         "port_unloading_georgia_usd": round(port_ge, 2),
         "insurance_usd": round(insurance, 2),
@@ -755,6 +767,7 @@ def compute_value_assessment(
         override_ocean_usd=_parse_float_or_none(vi.get("ocean_freight_usd")),
         override_port_usd=_parse_float_or_none(vi.get("port_unloading_usd")),
         override_insurance_usd=_parse_float_or_none(vi.get("insurance_usd")),
+        vehicle_size=str(profile.get("vehicle_size") or "suv"),
     )
 
     # Customs (with dual MY2021 build-year sensitivity if manufacture_year not verified)

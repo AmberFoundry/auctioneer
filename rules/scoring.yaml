@@ -178,6 +178,67 @@ profiles:
       - "Панорамная крыша (стандарт на SE R-Line Black и SEL Premium R-Line): проверять геометрию проёма, стекло и дренажи/следы течей."
       - "SEL Premium R-Line: адаптивные LED-фары с AFS, передний радар в эмблеме VW и камеры Area View 360° повышают стоимость фронтального ремонта."
 
+  mazda-3-2021-2024:
+    search_id: mazda-3-2021-2024
+    model_rules: rules/mazda-3-2021-2024.yaml
+    engine_cc: 2488
+    mhev_12v: false
+    vehicle_size: compact
+    weights:
+      trim: 0.45
+      mileage: 0.35
+      engine: 0.20
+      year: 0.0
+    mileage:
+      v_max: 75
+      p: 3.0
+    trim_by_year:
+      Preferred:
+        "2021": 65
+        "2022": 65
+        "2023": 67
+        "2024": 68
+      Carbon Edition:
+        "2021": 65
+        "2022": 65
+        "2023": 67
+        "2024": 78
+      2.5 Carbon Turbo:
+        "2021": 76
+        "2022": 76
+        "2023": 76
+        "2024": 76
+      2.5 Turbo:
+        "2021": 85
+        "2022": 85
+        "2023": 85
+        "2024": 85
+      Premium:
+        "2021": 90
+        "2022": 90
+        "2023": 92
+        "2024": 92
+      2.5 Turbo Premium Plus:
+        "2021": 98
+        "2022": 98
+        "2023": 98
+        "2024": 100
+    option_bonuses: {}
+    engine_scores:
+      2.5 NA: 70
+      2.5 Turbo: 100
+    expensive_repair_trims:
+      - Premium
+      - 2.5 Turbo Premium Plus
+    myauto_reference_usd: {}
+    risk_notes:
+      - "MY2021 (КРИТИЧНО): обязательно проверить год производства на шильдике двери (2020 vs 2021) — для 2 488 см³ выпуск 2020 при декларировании в 2027 попадает под тройной акциз (+7 470 ₾ / ~+$2 884)."
+      - "2.5 Turbo + i-Activ AWD: при фронтальных ударах проверять интеркулер и патрубки турбины; на ранних MY2021 Turbo (TSB 01-011/22) проверять историю по расходу масла (маслосъёмные колпачки); проверять задний дифференциал AWD."
+      - "Premium FWD 2021–2022 (AML/AMM): подтвердить по фото салона наличие АКПП (6AT), а не механики (6MT); для MY2023–2024 механические AMM и BMM 2024 отсеиваются автоматически по VIN."
+      - "pos7=L (ALL 2022, ALM 2023, BLM 2023–2024): подтвердить салон по фото в TRIAGE — красный кожаный салон = Carbon Edition, любой другой салон = Preferred."
+      - "Premium / 2.5 Turbo Premium Plus: адаптивные LED-фары (AFS), лобовое стекло под HUD, радар в эмблеме, а на Turbo Premium Plus камеры 360° и парктроники повышают стоимость фронтального ремонта."
+      - "Люк (стандарт на всех включённых комплектациях) и массивная задняя стойка C-pillar хэтчбека: проверять геометрию крыши и задних четвертей при боковых/задних ударах."
+
 # ---------------------------------------------------------------------------
 # 2. Restoration Risk (R)
 # ---------------------------------------------------------------------------
@@ -369,29 +430,34 @@ value_assessment:
         - {max_bid: 14999.99, fee: 150}
         - {max_bid: 999999.99, fee: 165}
 
-  # Справочная логистика США -> Батуми / Поти (кроссовер SUV, сборный контейнер)
+  # Справочная логистика США -> Батуми / Поти (сборный контейнер: SUV и легковой/хэтчбек)
   logistics_us_to_georgia:
     port_unloading_georgia_usd: 250
     export_ports:
       nj:
         label: "New Jersey / NY -> Batumi/Poti"
         ocean_suv_usd: 1550
+        ocean_sedan_usd: 1300
         transit_days: [25, 35]
       savannah:
         label: "Savannah (GA) -> Batumi/Poti"
         ocean_suv_usd: 1550
+        ocean_sedan_usd: 1300
         transit_days: [27, 37]
       houston:
         label: "Houston (TX) -> Batumi/Poti"
         ocean_suv_usd: 1800
+        ocean_sedan_usd: 1550
         transit_days: [35, 45]
       ca:
         label: "Los Angeles / Long Beach (CA) -> Batumi/Poti"
         ocean_suv_usd: 2250
+        ocean_sedan_usd: 2000
         transit_days: [45, 65]
       hi:
         label: "Hawaii (HI) -> West Coast -> Batumi/Poti (special quote)"
         ocean_suv_usd: 3400
+        ocean_sedan_usd: 3150
         transit_days: [60, 85]
     # Штат площадки аукциона -> ближайший экспортный порт и базовый эвакуатор по США (USD)
     state_routing:

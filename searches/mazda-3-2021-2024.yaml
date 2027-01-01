@@ -1,10 +1,10 @@
-# Поиск (draft): Mazda 3 Hatchback (BP) MY2021–2024, АКПП, все комплектации кроме 2.5 S / Select / Select Sport
+# Поиск: Mazda 3 Hatchback (BP) MY2021–2024, АКПП, все комплектации кроме 2.5 S / Select / Select Sport
 # Общие правила: rules/common.yaml (пояснения: rules/common.md)
 # Правила модели: rules/mazda-3-2021-2024.yaml (пояснения: rules/mazda-3-2021-2024.md)
 
 id: mazda-3-2021-2024
 line: mazda-3-2021-2024
-status: draft
+status: active
 model_rules: rules/mazda-3-2021-2024.yaml
 
 # Фильтры сайта (bid.cars):
