@@ -2,7 +2,7 @@
 id: 2027-01-01-thumbs-refresh-external-link
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -38,3 +38,12 @@ breaking: false
 - В ответе указан результат по каждому пункту. Любой пункт можно отклонить с указанием причины.
 
 До исправления массовый `--refresh` лучше не запускать. `THUMBS.md` правится по указанию владельца (`AGENTS.md`).
+
+## Ответ core (выполнено)
+
+Оба пункта приняты и исправлены (изменения в `THUMBS.md` не потребовались — поведение кода полностью приведено в соответствие с уже закреплённой в `THUMBS.md` формулировкой «только `404`/`410`/не-изображение»):
+
+1. **Исправлено (`tools/media_sources.py:probe_image_url`):** классификация переведена на строгий allowlist окончательного отсутствия `_DEFINITIVE_MISSING_HTTP_CODES = {404, 410}` (плюс запрещённый URL/редирект, `Content-Length: 0`, не-`image/*` и нерастровые байты); все остальные коды HTTP (`400`, `401`, `403`, `429`, все `5xx` включая Cloudflare `520–530`) возвращают `transient_error`. На `HEAD` при `403`/`405`/`501` сохранена повторная попытка через `GET Range`.
+2. **Исправлено (`tools/thumbs.py:resolve_lot_thumb`):** при `preserve_existing_external=True` и временном сбое VinScan (`vinscan_is_transient`) переход к Bid Rider полностью пропускается (ни `ok` без `thumb_fallback_url`, ни `download_fallback_only` не перезаписывают существующую внешнюю ссылку). Для лотов без внешней ссылки Bid Rider работает без изменений.
+
+Регрессионные тесты добавлены в `tests/test_thumbs.py` (`test_refresh_external_link_handoff_item_1_*`, `test_refresh_external_link_handoff_item_2_*`).

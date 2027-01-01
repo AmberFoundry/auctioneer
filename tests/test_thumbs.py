@@ -1295,6 +1295,134 @@ class TestThumbsReviewFixesHandoff(unittest.TestCase):
         for removed in ("convert_to_webp", "save_local_webp_from_bytes", "save_local_webp_fallback"):
             self.assertFalse(hasattr(thumbs, removed), f"Unused helper `thumbs.{removed}` should be removed")
 
+    def test_refresh_external_link_handoff_item_1_http_status_classification_and_403_preserve(self) -> None:
+        # 1) Direct probe_image_url classification: 400/401/403/500/520/522/530 -> transient_error; 404/410 -> missing
+        test_url = "https://vis.iaai.com/resizer?imageKeys=46530360~SID~I1&width=400&height=300"
+        for code in (400, 401, 403, 500, 520, 522, 530):
+            opener = mock.MagicMock()
+            opener.open.side_effect = urllib.error.HTTPError(test_url, code, f"HTTP {code}", {}, None)
+            with mock.patch.object(ms, "_build_safe_opener", return_value=opener):
+                self.assertEqual(ms.probe_image_url(test_url), "transient_error", f"HTTP {code}")
+
+        for code in (404, 410):
+            opener = mock.MagicMock()
+            opener.open.side_effect = urllib.error.HTTPError(test_url, code, f"HTTP {code}", {}, None)
+            with mock.patch.object(ms, "_build_safe_opener", return_value=opener):
+                self.assertEqual(ms.probe_image_url(test_url), "missing", f"HTTP {code}")
+
+        # 2) Scenario 1: refresh=True, VinScan 200, probe gets 403 on both images, Bid Rider returns carstat archive -> preserved!
+        vin, lid, orig_media = self._seed_existing_external_iaai_lot()
+        vs_html = (
+            '<!doctype html><html><head>'
+            f'<meta name="description" content="2022 Audi Q3, VIN {vin}: IAAI ლოტი 46030941">'
+            f'<meta property="og:image" content="https://vinscan.ge/api/img/2022-audi-q3-{vin.lower()}-1.webp?src=https%3A%2F%2Fvis.iaai.com%2Fdeepzoom%3FimageKey%3D46530360~SID~I1&amp;w=1200">'
+            '</head><body>ok</body></html>'
+        )
+        br_archive_html = (
+            '<!doctype html><html><head>'
+            f'<meta property="og:image" content="https://i1.carstat.dev/iaai/audi/q3/2022/46030941/{vin}-1-abc.webp">'
+            '</head><body></body></html>'
+        )
+
+        err403_opener = mock.MagicMock()
+        err403_opener.open.side_effect = urllib.error.HTTPError(test_url, 403, "Forbidden", {}, None)
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err403_opener):
+            rep_403 = thumbs.resolve_registry_thumbs(
+                self.tmp,
+                lot_ids=[lid],
+                refresh=True,
+                verify=True,
+                workers=1,
+                delay=0.0,
+                write=True,
+                fetcher=lambda _v: (200, vs_html),
+                bid_rider_fetcher=lambda _v: (200, br_archive_html),
+                bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+            )
+        self.assertEqual(rep_403["status"], "transient_error")
+        self.assertEqual(rep_403["modified_files"], [])
+        self.assertTrue(rep_403["missing"][0].get("preserved_existing"))
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"], orig_media)
+        self.assertFalse((self.tmp / "docs" / "thumbs" / f"{lid}.webp").exists())
+
+        # 3) Control: HTTP 404 on both images still replaces with Bid Rider archive WebP
+        err404_opener = mock.MagicMock()
+        err404_opener.open.side_effect = urllib.error.HTTPError(test_url, 404, "Not Found", {}, None)
+        with mock.patch.object(ms, "_build_safe_opener", return_value=err404_opener):
+            rep_404 = thumbs.resolve_registry_thumbs(
+                self.tmp,
+                lot_ids=[lid],
+                refresh=True,
+                verify=True,
+                workers=1,
+                delay=0.0,
+                write=True,
+                fetcher=lambda _v: (200, vs_html),
+                bid_rider_fetcher=lambda _v: (200, br_archive_html),
+                bytes_fetcher=lambda _u: TINY_WEBP_BYTES,
+            )
+        self.assertEqual(rep_404["status"], "ok")
+        self.assertEqual(rep_404["fallback_local_count"], 1)
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid]["media"]["source"], "local_webp")
+
+    def test_refresh_external_link_handoff_item_2_timeout_never_replaces_vinscan_with_bid_rider(self) -> None:
+        vin_ext = "WA1E2AFY3M2125209"
+        lid_ext = "1-65464556"
+        orig_media = {
+            "thumb_url": "https://cs.copart.com/v1/AUTH_svc.pdoc00001/ids-c-prod-lpp/1126/orig_ful.jpg",
+            "thumb_fallback_url": f"https://vinscan.ge/api/img/2021-audi-q5-{vin_ext.lower()}-1.webp?src=https%3A%2F%2Fcs.copart.com%2Fv1%2Forig_hrs.jpg&w=400",
+            "source": "vinscan",
+            "resolved_at": "2026-12-26T20:38:09Z",
+        }
+        _seed_vehicle_and_lot(self.tmp, vin=vin_ext, lot_id=lid_ext, media=orig_media)
+
+        vin_new = "3VV4B7AX2MM155900"
+        lid_new = "1-75455756"
+        _seed_vehicle_and_lot(self.tmp, vin=vin_new, lot_id=lid_new, media=None)
+
+        br_ext_html = (
+            f'<html><body><h1>{vin_ext} Copart 65464556</h1>'
+            '<img src="https://cs.copart.com/v1/AUTH_svc.pdoc00001/ids-c-prod-lpp/1126/other_hrs.jpg">'
+            '</body></html>'
+        )
+
+        # 1) Existing external vinscan lot on --refresh with VinScan TimeoutError + Bid Rider cs.copart.com -> preserved!
+        rep_ext = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=[lid_ext],
+            refresh=True,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (_ for _ in ()).throw(TimeoutError("vinscan timeout")),
+            bid_rider_fetcher=lambda _v: (200, br_ext_html),
+            verifier=lambda _u: True,
+        )
+        self.assertEqual(rep_ext["status"], "transient_error")
+        self.assertEqual(rep_ext["modified_files"], [])
+        self.assertTrue(rep_ext["missing"][0].get("preserved_existing"))
+        self.assertEqual(reg.load_all_lots(self.tmp)[lid_ext]["media"], orig_media)
+
+        # 2) Lot WITHOUT existing photo under the exact same TimeoutError + Bid Rider -> receives bid_rider link!
+        rep_new = thumbs.resolve_registry_thumbs(
+            self.tmp,
+            lot_ids=[lid_new],
+            refresh=False,
+            verify=True,
+            workers=1,
+            delay=0.0,
+            write=True,
+            fetcher=lambda _v: (_ for _ in ()).throw(TimeoutError("vinscan timeout")),
+            bid_rider_fetcher=lambda _v: (200, SAMPLE_BID_RIDER_HTML),
+            verifier=lambda _u: True,
+        )
+        self.assertEqual(rep_new["status"], "ok")
+        self.assertEqual(rep_new["resolved_count"], 1)
+        lot_new_media = reg.load_all_lots(self.tmp)[lid_new]["media"]
+        self.assertEqual(lot_new_media["source"], "bid_rider")
+        self.assertTrue(lot_new_media["thumb_url"].endswith("_ful.jpg"))
+
 
 class TestGalleryParsing(unittest.TestCase):
     def test_parse_vinscan_gallery_copart_preserves_vhrs_dedupes_and_filters_other_vin(self) -> None:

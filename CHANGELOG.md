@@ -21,6 +21,10 @@
 
 ## 2027-01-02 (UTC)
 
+- **Уточнение защиты `--refresh` в `THUMBS` ([`handoffs/to-core/2027-01-01-thumbs-refresh-external-link.md`](handoffs/to-core/2027-01-01-thumbs-refresh-external-link.md) — [`tools/media_sources.py`](tools/media_sources.py), [`tools/thumbs.py`](tools/thumbs.py), [`tests/test_thumbs.py`](tests/test_thumbs.py)):**
+  - в `media_sources.probe_image_url` окончательным отсутствием (`missing`) считаются только `HTTP 404`/`410`, запрещённый URL/редирект и не-изображение, а `400`, `401`, `403`, `429` и все `5xx` (включая Cloudflare `520–530`) возвращают `transient_error` (в полном соответствии с [`THUMBS.md`](THUMBS.md));
+  - в `thumbs.py:resolve_lot_thumb` при временном сбое VinScan на лоте с существующей внешней ссылкой (`preserve_existing_external=True`) пропуск Bid Rider применяется и для `status: ok`, сохраняя `thumb_fallback_url` без деградации (для лотов без фото Bid Rider работает без изменений); добавлены регрессионные тесты в [`tests/test_thumbs.py`](tests/test_thumbs.py).
+
 - **Исправления `THUMBS` по результатам ревью `board` ([`handoffs/to-core/2027-01-01-thumbs-review-fixes.md`](handoffs/to-core/2027-01-01-thumbs-review-fixes.md) — [`tools/media_sources.py`](tools/media_sources.py), [`tools/thumbs.py`](tools/thumbs.py), [`tools/registry.py`](tools/registry.py), [`THUMBS.md`](THUMBS.md), [`tests/test_thumbs.py`](tests/test_thumbs.py)):**
   - добавлен трёхзначный `media_sources.probe_image_url` (`ok | missing | transient_error`), защитивший существующие внешние ссылки при `--refresh` от деградации в `local_webp` или промоута `vinscan.ge` при `TimeoutError`, `429`/`5xx` и неподтверждённом `False` от `verifier` (при сохранении замены на архивное фото по реальному `404`/`410`);
   - `HostCircuitBreaker` переведён на `closed → open → half_open` с паузой и добором `circuit_open`-лотов в том же запуске (`_retry_circuit_open_outcomes`);

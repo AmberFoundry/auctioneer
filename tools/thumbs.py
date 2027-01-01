@@ -366,7 +366,9 @@ def resolve_lot_thumb(
 
     vinscan_is_transient = bool(vinscan_fail and vinscan_fail.get("status") in _TRANSIENT_FAILURE_STATUSES)
     br_diag: dict[str, str] | None = None
-    if use_bid_rider_fallback:
+    # On --refresh for an existing external URL, do NOT fall back to Bid Rider (neither `ok` without
+    # vinscan fallback nor `download_fallback_only`) when VinScan failed transiently.
+    if use_bid_rider_fallback and not (preserve_existing_external and vinscan_is_transient):
         br_res, br_diag = _resolve_via_bid_rider(
             lot_id,
             vin_u,
@@ -377,14 +379,7 @@ def resolve_lot_thumb(
             circuit_breaker=circuit_breaker,
         )
         if br_res is not None:
-            # Never downgrade an existing external URL to local_webp archive on a transient VinScan/verify error
-            if preserve_existing_external and vinscan_is_transient and br_res.get("status") == "download_fallback_only":
-                br_diag = {
-                    "bid_rider_status": "download_fallback_only",
-                    "bid_rider_reason": "Bid Rider archive skipped to preserve existing external URL after transient failure",
-                }
-            else:
-                return br_res
+            return br_res
 
     fail = dict(vinscan_fail or {
         "lot_id": lot_id,

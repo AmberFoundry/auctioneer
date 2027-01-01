@@ -41,7 +41,7 @@ DEFAULT_CIRCUIT_THRESHOLD = 3
 DEFAULT_CIRCUIT_COOLDOWN_SEC = 2.0
 DEFAULT_CIRCUIT_MAX_REOPENS = 2
 
-_TRANSIENT_PROBE_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+_DEFINITIVE_MISSING_HTTP_CODES = frozenset({404, 410})
 
 VINSCAN_ALLOWED_HOSTS = frozenset({"vinscan.ge", "www.vinscan.ge"})
 BID_RIDER_ALLOWED_HOSTS = frozenset({"bid-rider.com", "www.bid-rider.com"})
@@ -858,9 +858,10 @@ def probe_image_url(url: str, *, timeout: float = 10.0) -> str:
     """Probe an external thumbnail URL and classify outcome as `'ok'`, `'missing'`, or `'transient_error'`.
 
     - `'ok'`: HTTP 200/206 `image/*` on CSP-allowed host (including redirects), non-empty, valid raster bytes.
-    - `'missing'`: definitive absence/invalidity (disallowed URL/redirect, HTTP 400/403/404/410,
+    - `'missing'`: definitive absence/invalidity (disallowed URL/redirect, HTTP 404/410,
       `Content-Length: 0`, non-image `Content-Type`, or HTML/error bytes).
-    - `'transient_error'`: timeout, DNS/connection error, HTTP 408/425/429/5xx.
+    - `'transient_error'`: timeout, DNS/connection error, and all other HTTP error codes
+      (400, 401, 403, 429, all 5xx including Cloudflare 520-530).
     """
     if not is_allowed_thumb_url(url):
         return "missing"
@@ -902,9 +903,9 @@ def probe_image_url(url: str, *, timeout: float = 10.0) -> str:
         except urllib.error.HTTPError as exc:
             if method == "HEAD" and exc.code in (403, 405, 501):
                 continue
-            if exc.code in _TRANSIENT_PROBE_HTTP_CODES:
-                return "transient_error"
-            return "missing"
+            if exc.code in _DEFINITIVE_MISSING_HTTP_CODES:
+                return "missing"
+            return "transient_error"
         except Exception:
             return "transient_error"
     return "missing"
