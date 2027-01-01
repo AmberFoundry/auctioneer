@@ -17,7 +17,7 @@
 - **Браузер агента** только открывает страницы `bid.cars` и выгружает сырые данные выдачи/карточек в компактный **TSV**.
 - **Локальный CLI [`tools/monitor.py`](tools/monitor.py)** (только стандартная библиотека Python, общие чистые правила в [`tools/domain_rules.py`](tools/domain_rules.py)) детерминированно выполняет весь цикл Discovery:
   - в строго **read-only** фазах `plan` и `build` проверяет полноту `All (N)`, нормализует даты/пробеги/суммы/статусы торгов, декодирует VIN (с учётом подтверждённых паспортов в `registry/vehicles/` и fallback-валидацией NHTSA vPIC), сверяет VIN с мощностью (`HP`), считает `mileage_conf`, фильтрует продавцов и повреждения, сверяется с `registry/` и `state/excluded_lots.json`, формирует `LF`-CSV, считает diff и дельты кэшей;
-  - в единственной локальной точке записи `publish` записывает **строго слой `MONITOR`**: снапшот `snapshots/<search_id>/`, кэши `state/excluded_lots.json` и `state/vpic_cache.json`, VIN-факты в `registry/vehicles/` через монотонный гейткипер `registry.apply_vehicle_facts`, а в `registry/lots/` — только видимые (`passing`) лоты (`listing.*`, `last_seen_at`, публичный `sale_status` витрины через `registry.apply_public_auction_state`) и перерендер сиблингов при ре-листе `VIN`;
+  - в единственной локальной точке записи `publish` (двухфазно, атомарно) записывает **строго слой `MONITOR`**: снапшот `snapshots/<search_id>/`, кэши `state/excluded_lots.json`, `state/vpic_cache.json` и маркер свежести обходов `state/monitor_runs.json` (для `HISTORY` даже при 0 прошедших лотах), VIN-факты в `registry/vehicles/` через монотонный гейткипер `registry.apply_vehicle_facts`, а в `registry/lots/` — видимые (`passing`) лоты (`listing.*`, `last_seen_at`, публичный `sale_status` витрины через `registry.apply_public_auction_state`), перерендер сиблингов при ре-листе `VIN` и точечную синхронизацию подтверждённых на Шаге 3 фактов исключения (`non_insurer` / исключённые вторичные повреждения) в уже существующих карточках (без изменения `decision`/`auction_state`);
   - возвращает точный список `modified_files`, `commit_subject` и `commit_body` для публикации в `main` через самостоятельный компонент `GIT` ([`tools/git_sync.py`](tools/git_sync.py), см. [GIT.md](GIT.md)).
 - **Что НЕ входит в `MONITOR`:**
   - резолв миниатюр (`lot.media`) — вынесен в отдельный медиа-компонент;
@@ -53,10 +53,11 @@
 | `snapshots/<search_id>/<ts>.csv` | Иммутабельные исторические срезы выдачи (`LF`, 22 колонки из `rules/common.yaml`) |
 | `state/excluded_lots.json` | Кэш отсеянных со страниц лотов (дилеры, скрытые `Rollover/Water/Flood/Fire/Burn`), не попавших в `registry/` |
 | `state/vpic_cache.json` | VDS-кэш (`<VIN[:8]>:<ModelYear>`) ответов NHTSA vPIC для fallback-валидации неизвестных/низкоуверенных VIN |
+| `state/monitor_runs.json` | Маркер последнего успешного обхода по `search_id` (`line`, `last_observed_at`, `total_raw`, `passed_count`; читается `HISTORY` для `is_stale_listing` даже при 0-лотовых прогонах) |
 | `tools/domain_rules.py` | Чистый модуль общих доменных правил без I/O (`decode_vin`, `classify_sale_doc`, `check_damage_exclusions`, `evaluate_vehicle_criteria`) |
 | `tools/git_sync.py` | Самостоятельный компонент `GIT` (`status`, `sync`, `publish` по точному списку файлов без `--autostash` и `force push`, см. [GIT.md](GIT.md)) |
 | `tools/monitor.py`, `tools/registry.py`, `tools/vin_validator.py` | Детерминированные CLI (`plan`, `build`, `publish`, `audit`, `list-searches`, `decode`, `check-rules`) |
-| `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json` | JSON-контракт сырого входа `tools/monitor.py` (поддерживается CLI и автотестами; для штатного сбора в браузере используется TSV) |
+| `schemas/raw_search.schema.json`, `schemas/raw_lot_details.schema.json`, `schemas/monitor_build_report.schema.json`, `schemas/monitor_publish_report.schema.json` | JSON-контракты сырых входов (`--raw`/`--details`) и транспортных отчётов `build`/`publish` |
 
 ---
 
@@ -93,7 +94,7 @@ python3 tools/registry.py list-searches --status active
    - Заголовок `# all=<N>` **обязателен** (без него `monitor.py` вернёт код `2`). Если выдача пустая (`All (0)`), всё равно записать `# all=0 observed_at=...` и строку заголовка колонок.
    - `year` рекомендуется указывать явно из заголовка карточки (если колонка опущена, CLI определяет модельный год по 10-му символу VIN через `rules/<line>.yaml` и стандартную таблицу ISO 3779).
    - `mileage`: указывать пробег в милях с единицей (`mi` или `k`, например `47,120 mi Actual`, `500 mi Actual`, `47k`), не писать голые числа `< 1000` без единиц; суффикс `(... km)` писать не нужно (CLI нормализует пробелы/NBSP в разрядах, отбрасывает скобочные `(... km)` и не принимает чистые километры за мили).
-   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`). Значение `?` (включая `seller: No information`) отправляет лот в `plan.detail_urls` на проверку страницы лота, а явное `no` отсекает лот.
+   - `seller_approved` и `export_ok`: `yes` / `no` / `?` (не путать галочку у `Sale doc.` с галочкой у `Seller`). Для `seller: Non-insurance Company` ставить `seller_approved: no` (явный не-страховщик отсекается сразу), для `seller: Updating` или `---` — `?`. Значение `?` (включая `seller: No information`) отправляет лот в `plan.detail_urls` на проверку страницы лота, а явное `no` отсекает лот.
    - `auction_start` и `sale_status`: **обязательно сохранять суффикс часового пояса** из `bid.cars` (`GMT±N`, `GMT±HH:MM`, `GMT±HHMM`, `UTC±N`/`UTC±HHMM`, ISO-оффсет `±HH:MM` или `EST`/`EDT`/`CST`/`CDT`/`MST`/`MDT`/`PST`/`PDT`/`CET`/`CEST`; поддерживается 12-часовой формат `AM`/`PM`). CLI нормализует сырые даты (включая день недели и опущенный год относительно `observed_at`) и текстовые статусы (`Opened auction`/`Timed auction`/`Future` → `upcoming`, `On approval` → `on_approval`, `Not sold` → `ended`, `Archived` → `archived` → `pending_result`, нераспознанный текст → `unknown`).
    - Структурная защита `--raw` (TSV/JSON): `plan`/`build` проверяют `schema_version: 1`, `observed_at` (ISO-8601), неотрицательный `# all=<N>` / `counter_after` (отсутствие счётчика → код `2`, битый `# all`/`observed_at` → код `4`), обязательные колонки TSV (`lot_id`, `vin`, `mileage`/`odometer_mi`/`mileage_k`) с разделителем `Tab`, allowlist колонок, отсутствие пустых/дублирующихся колонок, лишних табуляций и дубликатов `lot_id`, а также долю валидных `lot_id`/`vin` (`<=40%` ошибок) и пробега (`<=50%` пропусков при `>=2` строках) — при нарушении возвращают код `4` (`layout_error`) с `layout_warnings`.
 
@@ -137,8 +138,9 @@ lot_id	vin	row_status	seller	seller_approved	sale_doc	export_ok	location	loss_ty
 - **Разделение `row_status` и `vehicle_status`:** `row_status` задаёт строго транспортный статус сбора (`ok | blocked | not_found | layout_error`; пустая ячейка или отсутствие колонки трактуется как `ok`), а `vehicle_status` — состояние авто (`Run and Drive`, `Stationary` и т. д.). Перегруженная колонка `status` в `details_<id>.tsv` **запрещена** (код `4`).
 - Пустые ячейки `seller` / `sale_doc` / `location` нормализуются в `null` и **не затирают** уже известные данные; непустое значение `location` уточняет обрезанную локацию (`...` / `---`) из `raw_<id>.tsv`.
 - В `secondary_damage` для лотов с `row_status=ok`, требующих проверки вторичных повреждений, **обязательно** заполнять значение: при отсутствии писать `None` (`---` также нормализуется в `None`), иначе `build` отклонит сбор кодом `2` (`incomplete_secondary_detail_ids`).
+- В `seller_approved` для лотов с `row_status=ok`, требующих проверки продавца (`seller_missing_or_unverified`), **обязательно** указывать `yes` (есть голубая галочка Approved) либо `no` (галочки нет / `Non-insurance Company`), иначе `build` отклонит сбор кодом `2` (`incomplete_seller_detail_ids`).
 - В `loss_type` переносить поле `Loss` со страницы лота (при `---` оставить пустым).
-- **Структурная валидация и полнота `--details`:** `build` до фильтрации и vPIC проверяет структуру TSV/JSON, allowlist колонок, `detail.vin == raw.vin`, непустую нагрузку `row_status=ok` и пересечение с `--raw` (нарушение → код `4`), затем проверяет полноту покрытия всех `plan.detail_urls` и заполненность `secondary_damage` (неполнота → код `2` без записи на диск).
+- **Структурная валидация и полнота `--details`:** `build` до фильтрации и vPIC проверяет структуру TSV/JSON, allowlist колонок, `detail.vin == raw.vin`, непустую нагрузку `row_status=ok` и пересечение с `--raw` (нарушение → код `4`), затем проверяет полноту покрытия всех `plan.detail_urls`, заполненность `secondary_damage` и подтверждение `seller_approved` (неполнота → код `2` без записи на диск).
 
 ### Шаг 4. Сборка снапшота, расчёт diff и подготовка обновлений (`build`)
 
@@ -146,6 +148,7 @@ lot_id	vin	row_status	seller	seller_approved	sale_doc	export_ok	location	loss_ty
 python3 tools/monitor.py build \
   --search <id> \
   --raw /tmp/raw_<id>.tsv \
+  --plan /tmp/plan_<id>.json \
   --details /tmp/details_<id>.tsv \
   --write-snapshot \
   --update-cache \
@@ -153,11 +156,11 @@ python3 tools/monitor.py build \
   --out /tmp/build_<id>.json
 ```
 
-*(Если `plan.detail_urls` пуст — опустить `--details`. При непустом `plan.detail_urls` команда работает fail-closed и без `--details` вернёт код `2`, если не передан отладочный флаг `--allow-incomplete-details`. Опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV.)*
+*(Если `plan.detail_urls` пуст — опустить `--details`. Флаг `--plan` переиспользует `vpic_cache_delta` из Шага 2 без повторного HTTP-запроса в NHTSA vPIC, сохраняя `plan` и `build` строго read-only. При непустом `plan.detail_urls` команда работает fail-closed и без `--details` вернёт код `2`, если не передан отладочный флаг `--allow-incomplete-details`. Опционально `--timestamp YYYY-MM-DDTHHMMZ` переопределяет метку имени CSV.)*
 
 Проверить код выхода `build` перед Шагом 5:
 - `0` — перейти к Шагу 5 (`publish`);
-- `2` (`incomplete`) — неполный сбор (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `All (N)`); не запускать `publish`, отметить поиск как неполный и перейти к следующему;
+- `2` (`incomplete`) — неполный сбор (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `incomplete_seller_detail_ids` / `All (N)`); не запускать `publish`, отметить поиск как неполный и перейти к следующему;
 - `3` (`blocked`) или `4` (`layout_error`) — немедленно остановить весь запуск и сообщить в отчёте;
 - `1` — диагностировать ошибку и не запускать `publish`.
 
@@ -179,11 +182,11 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 1. **`tools/git_sync.py sync` (на 100% чистом рабочем дереве, до локальной записи):** проверяет чистоту дерева без `--autostash`, делает `git fetch origin` и при `behind > 0` выполняет `git rebase origin/main` (при конфликте — гарантированный `git rebase --abort` и код `3`), подхватывая конкурентные решения владельца с веб-доски до локальной записи.
 2. **`tools/monitor.py publish` (единственная локальная точка записи слоя `MONITOR`, без `git`):**
    - **снапшот:** если в `build_<id>.json` включён `write_snapshot`, сверяет `snapshot_csv_text` с актуальным последним CSV в `snapshots/<id>/` (при `skip_unchanged` и совпадении дубль не создаёт), иначе записывает `snapshots/<id>/<YYYY-MM-DDTHHMM>Z.csv` (`LF`);
-   - **кэши `state/`:** мержит `excluded_cache_delta` в `state/excluded_lots.json` и `vpic_cache_delta` в `state/vpic_cache.json` поверх свежего состояния диска (сохраняя файл только при реальном изменении);
-   - **карточки `registry/` (только видимые `passing` лоты):**
-     - `registry/vehicles/<line>/<VIN>.md`: создаёт/обновляет VIN-факты через монотонный гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга) и синхронизирует таблицу `## Лоты` затронутых VIN;
-     - `registry/lots/<line>/<lot_id>.md`: обновляет только слой `listing`, `last_seen_at`, `url` и публичный `sale_status` витрины через `registry.apply_public_auction_state()` (ядро само читает предыдущую дату раунда и защищает `won`/`sold`/`counteroffer`/`refused`, автоматически сбрасывая `counteroffer_usd` при новом будущем раунде; при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты);
-     - **отсутствующие в выдаче и `404`-лоты не мутируются:** их карточки `registry/lots/` остаются нетронутыми и попадают в чисто информационную read-only сводку `not_seen_in_listing`;
+   - **кэши и маркеры `state/`:** атомарно мержит `excluded_cache_delta` в `state/excluded_lots.json` (с монотонностью `checked_at`), `vpic_cache_delta` в `state/vpic_cache.json` (с очисткой просроченных записей) и обновляет `state/monitor_runs.json` (даже при 0 прошедших лотах);
+   - **карточки `registry/` (двухфазная атомарная запись):**
+     - `registry/vehicles/<line>/<VIN>.md`: создаёт/обновляет VIN-факты через монотонный гейткипер `registry.apply_vehicle_facts()` (никогда не перезаписывая подтверждённые факты более высокого ранга; дозаполняет отсутствующие `engine`/`body`/`drive` даже при частичном паспорте) и синхронизирует таблицу `## Лоты` затронутых VIN;
+     - `registry/lots/<line>/<lot_id>.md`: для видимых (`passing`) лотов обновляет только слой `listing` (с защитой полной `location`, именного страховщика и `est_*` от деградации), монотонный `last_seen_at`, `url` и публичный `sale_status` витрины через `registry.apply_public_auction_state()` (ядро само читает предыдущую дату раунда и защищает `won`/`sold`/`counteroffer`/`refused`, автоматически сбрасывая `counteroffer_usd` при новом будущем раунде; при ре-листе существующего `VIN` перерендеривает старые сиблинг-лоты); для уже существующих карточек, отсеянных на Шаге 3 по подтверждённым фактам (`non_insurer` / исключённое вторичное повреждение), синхронизирует эти поля `listing` без изменения `decision`/`auction_state`;
+     - **отсутствующие в выдаче и `404`-лоты не мутируются:** их карточки `registry/lots/` остаются нетронутыми и попадают в чисто информационную read-only сводку `not_seen_in_listing` (с указанием `excluded_reason` для отфильтрованных);
    - записывает в `/tmp/publish_<id>.json` (и stdout) точный список реально созданных/изменённых файлов `modified_files`, чистую Discovery-сводку `new_lots_summary`, read-only `not_seen_in_listing`, а также `commit_subject` (`Snapshot <id> <YYYY-MM-DDTHH:MM>Z: N lots`) и `commit_body`.
 3. **`tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.json`:** валидирует ветку `main`, права зоны `core` по `.github/ownership.json`, чистоту индекса и список `modified_files`, выполняет точечный `git add -- <exact_files>`, коммитит в `main` и пушит `origin main` с автоматическим ретраем (`fetch → rebase → push`, без `force push`).
 
@@ -195,7 +198,7 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 |---:|---|---|
 | `0` | Успех | Продолжить пайплайн |
 | `1` | Ошибка аргументов / конфига / окружения (в т. ч. попытка запуска `suspended`-поиска) | Диагностировать и сообщить владельцу |
-| `2` | Неполный сбор (`All (N)` / `counter_after` отсутствует или не совпал, `--details` не передан или не покрывает все лоты из `plan.detail_urls` без `--allow-incomplete-details`, либо в `row_status=ok` не заполнена `secondary_damage`) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» (`missing_detail_ids` / `incomplete_secondary_detail_ids`) в отчёте и перейти к следующему поиску |
+| `2` | Неполный сбор (`All (N)` / `counter_after` отсутствует или не совпал, `--details` не передан или не покрывает все лоты из `plan.detail_urls` без `--allow-incomplete-details`, либо в `row_status=ok` не заполнена `secondary_damage` / не подтверждён `seller_approved`) | Не сохранять снапшот по этому поиску, отметить «неполный сбор» (`missing_detail_ids` / `incomplete_secondary_detail_ids` / `incomplete_seller_detail_ids`) в отчёте и перейти к следующему поиску |
 | `3` | Блокировка сайта / Cloudflare / CAPTCHA | Не обходить защиту; в фоновом запуске — **немедленно остановить весь запуск**, в интерактивном — пауза для ручного прохождения владельцем либо стоп |
 | `4` | Сломана вёрстка `bid.cars` или структура TSV/JSON (`--raw` / `--details`, `layout_error`) | Остановить запуск, сообщить владельцу с `layout_warnings` |
 | `5` | Ошибки при `audit` | Не публиковать изменения до разбора ошибок |
@@ -220,7 +223,7 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 3. **Ре-листы известных `VIN` (`relisted_lots`):** новый `lot_id` + ссылка на прошлые лоты этого `VIN` и их решения (`rejected` + причина, `sold` и т. д.).
 4. **Не замечены в текущей выдаче (`not_seen_in_listing` из вывода `publish`, read-only):** разделять реально отсутствующие на `bid.cars` (`absent_from_raw: true` или `detail_not_found: true`) и отфильтрованные (`absent_from_raw: false` и `detail_not_found: false`), отдельно выделяя лоты в `bidding` / `watching` (идут первыми — кандидаты на проверку в [HISTORY.md](HISTORY.md)).
 5. **Изменения по активным лотам (`diff.changed_lots`):** перенос даты торгов, появление/смена `Buy Now`, скачки ставок, смена `sale_status`.
-6. **Аномалии витрины и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `unverified_sellers`, `details_not_found`, ошибки кодов `2`/`3`/`4`.
+6. **Аномалии витрины и проблемы:** `unknown_vin_codes`, `vin_power_mismatches`, `vpic_rule_suggestions`, `vpic_warnings`, `invalid_vin_rows`, `missing_mileage_rows`, `unparsed_date_rows`, `unverified_sellers`, `details_not_found`, ошибки кодов `2`/`3`/`4`.
 
 ---
 

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Monitor Publish Report",
+  "description": "Output of `tools/monitor.py publish --out <path>`, consumed by `tools/git_sync.py publish --zone core --from-report <path>`.",
+  "type": "object",
+  "required": [
+    "search",
+    "line",
+    "dry_run",
+    "snapshot_path",
+    "snapshot_written",
+    "snapshot_skipped_unchanged",
+    "excluded_cache_updated",
+    "vpic_cache_updated",
+    "monitor_runs_updated",
+    "vehicles_created",
+    "lots_created",
+    "lots_updated_count",
+    "lots_excluded_synced",
+    "new_lots_summary",
+    "not_seen_in_listing",
+    "modified_files",
+    "commit_subject",
+    "commit_body"
+  ],
+  "properties": {
+    "search": { "type": "string", "minLength": 1 },
+    "line": { "type": "string", "minLength": 1 },
+    "dry_run": { "type": "boolean" },
+    "snapshot_path": { "type": "string" },
+    "snapshot_written": { "type": "boolean" },
+    "snapshot_skipped_unchanged": { "type": "boolean" },
+    "excluded_cache_updated": { "type": "boolean" },
+    "vpic_cache_updated": { "type": "boolean" },
+    "monitor_runs_updated": { "type": "boolean" },
+    "vehicles_created": { "type": "array", "items": { "type": "string" } },
+    "lots_created": { "type": "array", "items": { "type": "string" } },
+    "lots_updated_count": { "type": "integer", "minimum": 0 },
+    "lots_excluded_synced": { "type": "array", "items": { "type": "string" } },
+    "new_lots_summary": { "type": "array", "items": { "type": "object" } },
+    "not_seen_in_listing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lot_id", "absent_from_raw", "detail_not_found"],
+        "properties": {
+          "lot_id": { "type": "string" },
+          "vin": { "type": "string" },
+          "trim": { "type": "string" },
+          "decision": { "type": ["string", "null"] },
+          "auction_state": { "type": ["string", "null"] },
+          "absent_from_raw": { "type": "boolean" },
+          "detail_not_found": { "type": "boolean" },
+          "excluded_reason": { "type": ["string", "null"] },
+          "last_auction_start_gmt": { "type": "string" },
+          "last_bid_usd": { "type": "string" }
+        }
+      }
+    },
+    "modified_files": { "type": "array", "items": { "type": "string" } },
+    "commit_subject": { "type": "string", "minLength": 1 },
+    "commit_body": { "type": "string" }
+  }
+}

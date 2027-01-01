@@ -111,12 +111,29 @@ def load_vpic_cache(cache_path: Path | None) -> dict[str, Any]:
         return {"schema_version": 1, "updated_at": None, "entries": {}}
 
 
-def save_vpic_cache(cache_path: Path, cache: dict[str, Any]) -> None:
+def save_vpic_cache(
+    cache_path: Path,
+    cache: dict[str, Any],
+    *,
+    prune_expired: bool = True,
+    ttl_days: int = DEFAULT_CACHE_TTL_DAYS,
+    now: datetime | None = None,
+) -> None:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_entries = cache.get("entries") or {}
+    if prune_expired:
+        ref_now = now or datetime.now(timezone.utc)
+        filtered = {
+            k: v
+            for k, v in raw_entries.items()
+            if _is_entry_fresh(v, ttl_days=ttl_days, now=ref_now)
+        }
+    else:
+        filtered = dict(raw_entries)
     ordered = {
         "schema_version": int(cache.get("schema_version", 1)),
         "updated_at": utc_now_iso(),
-        "entries": dict(sorted((cache.get("entries") or {}).items())),
+        "entries": dict(sorted(filtered.items())),
     }
     cache_path.write_text(
         json.dumps(ordered, ensure_ascii=False, indent=2) + "\n",
@@ -508,6 +525,7 @@ def resolve_batch_for_lots(
     *,
     mode: str = "auto",
     cache_path: Path | None = None,
+    overlay_entries: dict[str, Any] | None = None,
     refresh: bool = False,
     ttl_days: int = DEFAULT_CACHE_TTL_DAYS,
     save_cache: bool = True,
@@ -547,6 +565,12 @@ def resolve_batch_for_lots(
     entries: dict[str, Any] = cache.setdefault("entries", {})
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    cache_dirty = False
+    if isinstance(overlay_entries, dict):
+        for ok, ov in overlay_entries.items():
+            if ok not in entries and _is_entry_fresh(ov, ttl_days=ttl_days, now=now_dt):
+                entries[ok] = ov
+                cache_dirty = True
 
     # Group unique VDS keys to avoid duplicate requests
     key_to_sample: dict[str, tuple[str, int | None]] = {}
@@ -568,7 +592,6 @@ def resolve_batch_for_lots(
 
     vpic_warnings: list[str] = []
     fetched_count = 0
-    cache_dirty = False
     if missing_keys and mode == "auto":
         fetch_fn = fetcher or fetch_vpic_batch
         query_pairs = [key_to_sample[k] for k in missing_keys]
@@ -586,6 +609,10 @@ def resolve_batch_for_lots(
                 cache_dirty = False
         except Exception as exc:
             vpic_warnings.append(f"vpic_unavailable: {exc}")
+
+    if save_cache and cache_path is not None and cache_dirty:
+        save_vpic_cache(cache_path, cache, ttl_days=ttl_days, now=now_dt)
+        cache_dirty = False
 
     trim_fmt = str(model_rules.get("trim_format", "{trim}"))
     resolved_by_lot: dict[str, dict[str, Any]] = {}

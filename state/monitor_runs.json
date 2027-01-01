@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "updated_at": "2027-01-01T18:28:31Z",
+  "runs": {
+    "audi-q3-2021-2024": {
+      "line": "audi-q3-2021-2024",
+      "last_observed_at": "2027-01-01T13:01:00Z",
+      "total_raw": 22,
+      "passed_count": 22,
+      "snapshot_path": "snapshots/audi-q3-2021-2024/2027-01-01T1301Z.csv"
+    },
+    "audi-q5-2021-2024": {
+      "line": "audi-q5-2021-2024",
+      "last_observed_at": "2027-01-01T13:05:00Z",
+      "total_raw": 41,
+      "passed_count": 41,
+      "snapshot_path": "snapshots/audi-q5-2021-2024/2027-01-01T1305Z.csv"
+    },
+    "vw-tiguan-2021-2021": {
+      "line": "vw-tiguan-2021-2021",
+      "last_observed_at": "2026-12-30T19:07:00Z",
+      "total_raw": 0,
+      "passed_count": 0,
+      "snapshot_path": "snapshots/vw-tiguan-2021-2021/2026-12-30T1907Z.csv"
+    },
+    "vw-tiguan-2022-2024": {
+      "line": "vw-tiguan-2022-2024",
+      "last_observed_at": "2027-01-01T13:11:00Z",
+      "total_raw": 5,
+      "passed_count": 5,
+      "snapshot_path": "snapshots/vw-tiguan-2022-2024/2027-01-01T1311Z.csv"
+    }
+  }
+}

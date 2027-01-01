@@ -84,10 +84,10 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/publish_<id>.js
 
 **Windows PowerShell 5.1:**
 ```powershell
-python tools/git_sync.py publish --zone core --from-report "$env:TEMP\publish_<id>.json"
+python tools/git_sync.py publish --zone core --from-report "<ArtifactDir>\scratch\publish_<id>.json"
 ```
 
-*(Можно передавать несколько `--from-report`, переопределить сообщение флагами `--message` / `--body` или пропустить отправку флагом `--no-push`.)*
+*(В Antigravity App на Windows временные отчёты сохраняются в `scratch/` внутри Artifact Directory Path текущей беседы — никогда не в корень репозитория. Можно передавать несколько `--from-report`, переопределить сообщение флагами `--message` / `--body` или пропустить отправку флагом `--no-push`.)*
 
 ### 4. `publish --zone <core|board> --files` — публикация явного списка файлов (`main` и PR-ветки)
 

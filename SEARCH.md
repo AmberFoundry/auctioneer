@@ -87,7 +87,7 @@ python3 tools/registry.py list-searches
 3. Проверить расхождение лотов с критериями (`python3 tools/registry.py reconcile --search <id>`) и при необходимости пересобрать JSON-проекцию доски (см. [BOARD.md](BOARD.md)):
    - лоты со статусом **`decision: new`**, переставшие проходить новые критерии, **автоматически скрываются** из корзины `new` (`hidden_out_of_criteria`, остаются в `registry/lots/` как история; при обратном расширении критериев вернутся с накопленными фактами);
    - лоты со статусом **`decision: watching` или `bidding`**, переставшие проходить новые критерии, **не скрываются молча**, а получают на веб-доске `docs/` сигнал **`out_of_criteria` (`⚠ вне критериев`)**, чтобы владелец явно решил — оставить в работе или отклонить (`decide --decision rejected`).
-4. Исторические снапшоты в `snapshots/<line>/*.csv` — иммутабельный архив прошлого; менять их задним числом **запрещено**, и `audit` не требует их соответствия новым критериям.
+4. Исторические снапшоты в `snapshots/<search_id>/*.csv` — иммутабельный архив прошлого; менять их задним числом **запрещено**, и `audit` не требует их соответствия новым критериям.
 5. Прогнать `audit` + тесты и закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
 ---
@@ -104,7 +104,7 @@ python3 tools/registry.py list-searches
 2. Проверить расхождение (`python3 tools/registry.py reconcile --search <id>`) и JSON-проекцию доски (см. [BOARD.md](BOARD.md)):
    - все `new`-лоты поиска автоматически пропадают из рабочих секций и плановых запусков `MONITOR` / `HISTORY` / `DESIRE`;
    - если по линейке есть незавершённые лоты в **`watching` или `bidding`**, они сохраняются на доске с сигналом **`search_suspended` (`⚠ поиск suspended`)** — владелец решает: довести конкретный лот до торгов или перевести в `rejected`.
-3. **Ничего не удалять:** `searches/<id>.yaml`, `rules/<line>.*`, профиль в `rules/scoring.yaml`, `snapshots/<line>/` и все карточки `registry/vehicles/<line>/` + `registry/lots/<line>/` остаются в репозитории как архив и база знаний.
+3. **Ничего не удалять:** `searches/<id>.yaml`, `rules/<line>.*`, профиль в `rules/scoring.yaml`, `snapshots/<search_id>/` и все карточки `registry/vehicles/<line>/` + `registry/lots/<line>/` остаются в репозитории как архив и база знаний.
 4. Закоммитить в `main` с записью в [CHANGELOG.md](CHANGELOG.md).
 
 ### Возобновление (`suspended` → `active`)

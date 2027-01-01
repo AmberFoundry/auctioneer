@@ -53,9 +53,9 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/thumbs_report.j
 **Windows PowerShell 5.1:**
 ```powershell
 python tools/git_sync.py sync
-python tools/thumbs.py resolve --write --out "$env:TEMP\thumbs_report.json"
+python tools/thumbs.py resolve --write --out "<ArtifactDir>\scratch\thumbs_report.json"
 python tools/thumbs.py audit
-python tools/git_sync.py publish --zone core --from-report "$env:TEMP\thumbs_report.json"
+python tools/git_sync.py publish --zone core --from-report "<ArtifactDir>\scratch\thumbs_report.json"
 ```
 
 *(Полезные флаги: `--lots <id1,id2>`, `--line <line>`, `--active-only`, `--refresh`, `--fallback-dir <dir>`, `--prefer upstream|vinscan`, `--no-verify`, `--workers 2`, `--delay 0.25`.)*
@@ -75,9 +75,9 @@ python3 tools/git_sync.py publish --zone core --from-report /tmp/thumbs_import.j
 **Windows PowerShell 5.1:**
 ```powershell
 python tools/git_sync.py sync
-python tools/thumbs.py import-webp --manifest "$env:TEMP\manifest.json" --write --out "$env:TEMP\thumbs_import.json"
+python tools/thumbs.py import-webp --manifest "<ArtifactDir>\scratch\manifest.json" --write --out "<ArtifactDir>\scratch\thumbs_import.json"
 python tools/thumbs.py audit
-python tools/git_sync.py publish --zone core --from-report "$env:TEMP\thumbs_import.json"
+python tools/git_sync.py publish --zone core --from-report "<ArtifactDir>\scratch\thumbs_import.json"
 ```
 
 *(Без флага `--write` команда выполняет сухой просмотр, ничего не записывая ни в `docs/thumbs/`, ни в `registry/lots/`, и возвращает `"modified_files": []`.)*

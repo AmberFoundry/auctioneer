@@ -2635,7 +2635,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(out_so["passed_count"], 1)
         self.assertEqual(out_so["passing"][0]["seller_status"], "insurer")
 
-        # Also verify seller still remaining unverified after status=ok does NOT fail-closed
+        # Seller still remaining unverified after status=ok MUST fail-closed (`incomplete_seller_detail_ids`, exit 2)
         det_seller_still_unv = self.tmp / "det_h2_seller_still_unv.tsv"
         det_seller_still_unv.write_text(
             "lot_id\tseller\tseller_approved\n"
@@ -2643,8 +2643,19 @@ class TestEndToEndPipeline(unittest.TestCase):
             encoding="utf-8",
         )
         rc, out_so_unv = run_cli("build", raw_seller_only, det_path=det_seller_still_unv)
-        self.assertEqual(rc, monitor.EXIT_OK)
-        self.assertEqual(out_so_unv["passing"][0]["seller_status"], "unverified")
+        self.assertEqual(rc, monitor.EXIT_INCOMPLETE)
+        self.assertEqual(out_so_unv["incomplete_seller_detail_ids"], ["1-94000003"])
+
+        # With --allow-incomplete-details opt-in, build proceeds and records unverified seller
+        buf_opt = io.StringIO()
+        with contextlib.redirect_stdout(buf_opt):
+            rc_opt = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_seller_only),
+                "--details", str(det_seller_still_unv), "--allow-incomplete-details", "--vpic-mode", "off",
+            ])
+        self.assertEqual(rc_opt, monitor.EXIT_OK)
+        self.assertEqual(json.loads(buf_opt.getvalue())["passing"][0]["seller_status"], "unverified")
 
         # --- Scenario 5: anti-loop (load_registry_index monotonic merge over stale registry/lots/ cards) ---
         raw_antiloop = self.tmp / "raw_h2_antiloop.tsv"
@@ -2680,11 +2691,22 @@ class TestEndToEndPipeline(unittest.TestCase):
             monitor.EXIT_OK,
         )
 
-        # Verify registry/lots/ cards remain unchanged (still secondary_checked=False / seller_status=unverified)
-        lots_stale = reg.load_all_lots(self.tmp)
-        self.assertFalse(lots_stale["1-94000004"]["listing"]["secondary_checked"])
-        self.assertFalse(lots_stale["1-94000005"]["listing"]["secondary_checked"])
-        self.assertEqual(lots_stale["1-94000005"]["listing"]["seller_status"], "unverified")
+        # Verify existing registry/lots/ cards WERE synced with confirmed Step-3 exclusion facts (`M-P0-1`),
+        # preserving decision/auction_state so BOARD hides them in `hidden_out_of_criteria`!
+        lots_synced = reg.load_all_lots(self.tmp)
+        self.assertTrue(lots_synced["1-94000004"]["listing"]["secondary_checked"])
+        self.assertEqual(lots_synced["1-94000004"]["listing"]["secondary_damage"], "Water/Flood")
+        self.assertEqual(lots_synced["1-94000004"]["decision"], "watching")
+        self.assertEqual(lots_synced["1-94000005"]["listing"]["seller_status"], "non_insurer")
+        self.assertEqual(lots_synced["1-94000005"]["decision"], "new")
+        # Fix fixture legacy snapshot sort so monitor audit verifies clean state
+        prev_csv_h2 = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
+        lines_h2 = prev_csv_h2.read_text(encoding="utf-8").splitlines()
+        prev_csv_h2.write_text("\n".join([lines_h2[0]] + sorted(lines_h2[1:])) + "\n", encoding="utf-8", newline="\n")
+        self.assertEqual(
+            monitor.main(["--repo-root", str(self.tmp), "audit", "--offline"]),
+            monitor.EXIT_OK,
+        )
 
         # Repeat plan MUST immediately exclude both via merged excluded_lots.json facts and NOT loop them into detail_urls!
         rc, plan_al2 = run_cli("plan", raw_antiloop)
@@ -2974,8 +2996,13 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(lots_after["0-46616776"]["auction_state"], "pending_result")
         self.assertEqual(lots_after["1-95000003"]["auction_state"], "sold")
         self.assertEqual(lots_after["1-95000004"]["auction_state"], "upcoming")
-        for untouched_lid in ("0-46473155", "1-95000002", "0-46616776", "1-95000003", "1-95000004"):
+        for untouched_lid in ("0-46473155", "1-95000002", "0-46616776", "1-95000003"):
             self.assertNotIn(f"registry/lots/audi-q5-2021-2024/{untouched_lid}.md", pub_out["modified_files"])
+        # 1-95000004 was NOT 404 — Step 3 confirmed non_insurer, so its listing was synced (decision/state untouched!)
+        self.assertIn("1-95000004", pub_out["lots_excluded_synced"])
+        self.assertEqual(lots_after["1-95000004"]["listing"]["seller_status"], "non_insurer")
+        self.assertEqual(lots_after["1-95000004"]["decision"], "new")
+        self.assertEqual(lots_after["1-95000004"]["auction_state"], "upcoming")
 
         # Verify read-only not_seen_in_listing contents and sort order:
         #   watching+404 (0-46616776, 1-95000003) -> new+404 (0-46473155, 1-95000002) -> new+filtered (1-95000004)
@@ -3901,6 +3928,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in snap_dir.glob("*.csv")), initial_snaps)
         self.assertFalse(vpic_path.exists())
         self.assertFalse(excl_path.exists())
+        self.assertFalse((self.tmp / "state" / "monitor_runs.json").exists())
         self.assertFalse(board_path.exists())
         self.assertFalse((self.tmp / "registry" / "lots" / "audi-q5-2021-2024" / "1-98100001.md").exists())
         self.assertFalse((self.tmp / "registry" / "vehicles" / "audi-q5-2021-2024" / "WA1ZZAFY5R2008101.md").exists())
@@ -4057,6 +4085,405 @@ class TestEndToEndPipeline(unittest.TestCase):
 
         for forbidden_lit in ("current_resolved", "BOARD.md", "docs/thumbs", "thumbs_mode"):
             self.assertNotIn(forbidden_lit, source, f"Forbidden literal `{forbidden_lit}` found in tools/monitor.py")
+
+    def test_audit_v2_p0_p1_p2_integrity_boundaries_and_parsers(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        import board
+        import git_sync
+
+        common = monitor.load_yaml_file(REPO_ROOT / "rules" / "common.yaml")
+
+        # 1) M-P0-1 + M-P1-6: Non-insurance Company, Updating, and expanded clean_patterns
+        self.assertEqual(
+            monitor.evaluate_seller("Non-insurance Company", True, "salvage", common)["decision"],
+            "exclude",
+        )
+        self.assertEqual(
+            monitor.evaluate_seller("Non-insurance Company", None, "salvage", common)["decision"],
+            "exclude",
+        )
+        self.assertEqual(
+            monitor.evaluate_seller("Updating", True, "salvage", common)["decision"],
+            "needs_detail",
+        )
+        for clean_doc in (
+            "Certificate of title (TX)",
+            "Cert of title (PA)",
+            "Dis/dlr/exp only clean title (CA)",
+            "Regular (South Dakota)",
+        ):
+            self.assertEqual(monitor.classify_sale_doc(clean_doc, common), "clean", clean_doc)
+        self.assertEqual(monitor.classify_sale_doc("Cert of title-salvage (OH)", common), "salvage")
+
+        # 2) M-P1-4: _parse_usd_int with space/NBSP thousands and negative guard
+        self.assertEqual(monitor._parse_usd_int("7 100 USD"), 7100)
+        self.assertEqual(monitor._parse_usd_int("7\u00a0100"), 7100)
+        self.assertEqual(monitor._parse_usd_int("$7,100.00"), 7100)
+        self.assertEqual(monitor._parse_usd_int("$0"), 0)
+        self.assertIsNone(monitor._parse_usd_int("-$100"))
+        self.assertIsNone(monitor._parse_usd_int(-50))
+
+        # 3) M-P1-5 + M-P1-4 diagnostics: raw fields (auction_start_raw, primary_damage, vehicle_status, airbags, keys)
+        #    + invalid_vin_rows, missing_mileage_rows, unparsed_date_rows
+        raw_p1 = self.tmp / "raw_p1_diag.json"
+        raw_p1.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T14:00:00Z", "counter_after": 4,
+            "lots": [
+                {
+                    "lot_id": "1-99100001", "vin": "WA1EAAFY0R2091001", "year": 2024, "horsepower": 261,
+                    "mileage_k": 15, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                    "primary_damage": "Rear", "secondary_damage": "None",
+                    "vehicle_status": "Run and Drive", "airbags": "Intact", "keys": "Present",
+                    "auction_start_raw": "2027-01-05 14:30 GMT", "current_bid_usd": 500, "sale_status": "upcoming",
+                },
+                {
+                    "lot_id": "1-99100002", "vin": "BAD_VIN_123", "year": 2024, "mileage_k": 15,
+                    "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                },
+                {
+                    "lot_id": "1-99100003", "vin": "WA1EAAFY2R2091002", "year": 2024, "horsepower": 261,
+                    "mileage": "N/A", "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                },
+                {
+                    "lot_id": "1-99100004", "vin": "WA1EAAFY4R2091003", "year": 2024, "horsepower": 261,
+                    "mileage_k": 18, "seller": "Geico", "seller_approved": True,
+                    "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                    "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                    "auction_start": "Jan 5, 14:30", "sale_status": "upcoming",
+                },
+            ],
+        }), encoding="utf-8")
+        buf_p1 = io.StringIO()
+        with contextlib.redirect_stdout(buf_p1):
+            rc_p1 = monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_p1),
+                "--vpic-mode", "off",
+            ])
+        self.assertEqual(rc_p1, monitor.EXIT_OK)
+        rep_p1 = json.loads(buf_p1.getvalue())
+        by_id_p1 = {p["lot_id"]: p for p in rep_p1["passing"]}
+        self.assertEqual(by_id_p1["1-99100001"]["damage"], "Rear")
+        self.assertEqual(by_id_p1["1-99100001"]["status"], "Run and Drive")
+        self.assertEqual(by_id_p1["1-99100001"]["auction_start_gmt"], "2027-01-05 14:30")
+        self.assertEqual(by_id_p1["1-99100001"]["_meta"]["airbags"], "Intact")
+        self.assertEqual(by_id_p1["1-99100001"]["_meta"]["keys"], "Present")
+        self.assertEqual([r["lot_id"] for r in rep_p1["invalid_vin_rows"]], ["1-99100002"])
+        self.assertEqual([r["lot_id"] for r in rep_p1["missing_mileage_rows"]], ["1-99100003"])
+        self.assertEqual([r["lot_id"] for r in rep_p1["unparsed_date_rows"]], ["1-99100004"])
+
+        # 4) M-P0-4: Location & named seller & est preservation across repeat runs without Step 3
+        raw_loc1 = self.tmp / "raw_loc1.json"
+        raw_loc1.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T14:10:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99200001", "vin": "WA1EAAFY6R2092001", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "Progressive Casualty Insurance", "seller_approved": True,
+                "sale_doc": "Salvage (TX)", "export_ok": True, "location": "San Antonio (TX)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "est_min_usd": 10000, "est_max_usd": 14000,
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 1000, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        b_loc1 = self.tmp / "b_loc1.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_loc1),
+                "--write-snapshot", "--vpic-mode", "off", "--out", str(b_loc1),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_loc1)]), monitor.EXIT_OK)
+
+        # Next run has truncated `San Antoni... (TX)`, generic `Insurance Company`, and omitted est
+        raw_loc2 = self.tmp / "raw_loc2.json"
+        raw_loc2.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T15:10:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99200001", "vin": "WA1EAAFY6R2092001", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "Insurance Company", "seller_approved": True,
+                "sale_doc": "Salvage (TX)", "export_ok": True, "location": "San Antoni... (TX)",
+                "damage": "Front end", "status": "Run and Drive",
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 1200, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        b_loc2 = self.tmp / "b_loc2.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_loc2),
+                "--write-snapshot", "--vpic-mode", "off", "--out", str(b_loc2),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_loc2)]), monitor.EXIT_OK)
+        l_loc2 = reg.load_all_lots(self.tmp)["1-99200001"]
+        self.assertEqual(l_loc2["listing"]["location"], "San Antonio (TX)")
+        self.assertEqual(l_loc2["listing"]["seller"], "Progressive Casualty Insurance")
+        self.assertEqual(l_loc2["listing"]["est_min_usd"], 10000)
+        self.assertEqual(l_loc2["listing"]["est_max_usd"], 14000)
+
+        # Monotonic last_seen_at guard: replaying older observed_at MUST NOT roll back last_seen_at
+        b_loc1_old = json.loads(b_loc1.read_text(encoding="utf-8"))
+        b_loc1_old["observed_at"] = "2026-12-01T00:00:00Z"
+        b_loc1_old["write_snapshot"] = False
+        b_loc1_old_p = self.tmp / "b_loc1_old.json"
+        b_loc1_old_p.write_text(json.dumps(b_loc1_old), encoding="utf-8")
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_loc1_old_p)]), monitor.EXIT_OK)
+        self.assertEqual(reg.load_all_lots(self.tmp)["1-99200001"]["last_seen_at"], "2027-01-01T15:10:00Z")
+
+        # 5) M-P1-1: excluded_cache_delta preserves raw.sale_doc on seller_no_info_clean_title
+        raw_clean = self.tmp / "raw_clean_excl.json"
+        raw_clean.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T16:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99300001", "vin": "WA1EAAFY8R2093001", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "No information", "seller_approved": None,
+                "sale_doc": "Certificate of title (TX)", "export_ok": True,
+                "damage": "Front end", "status": "Run and Drive", "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        det_clean = self.tmp / "det_clean_excl.tsv"
+        det_clean.write_text(
+            "lot_id\tseller\tseller_approved\tsecondary_damage\n"
+            "1-99300001\tNo information\tyes\tNone\n",
+            encoding="utf-8",
+        )
+        b_clean = self.tmp / "b_clean.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_clean), "--details", str(det_clean),
+                "--update-cache", "--vpic-mode", "off", "--out", str(b_clean),
+            ]),
+            monitor.EXIT_OK,
+        )
+        rep_clean = json.loads(b_clean.read_text(encoding="utf-8"))
+        self.assertEqual(rep_clean["excluded_by_reason"].get("seller_no_info_clean_title"), 1)
+        self.assertEqual(rep_clean["excluded_cache_delta"]["1-99300001"]["seller_status"], "non_insurer")
+        self.assertEqual(rep_clean["excluded_cache_delta"]["1-99300001"]["sale_doc"], "Certificate of title (TX)")
+
+        # 6) M-P1-3: partial vehicle passport (triage trim, missing engine/body/drive) backfilled on publish
+        v_part = reg.create_vehicle(
+            vin="WA1EAAFY0R2094001", line="audi-q5-2021-2024", make="Audi", model="Q5",
+            year=2024, trim="Prestige", engine=None, body=None, drive=None,
+            observed_at="2027-01-01T10:00:00Z", source="triage_visual", actor="triage",
+            lot_id="1-99400001", evidence="Visual badge",
+        )
+        l_part = {
+            "schema_version": 3, "entity": "lot", "lot_id": "1-99400001", "vin": "WA1EAAFY0R2094001",
+            "line": "audi-q5-2021-2024", "platform": "Copart", "url": "https://bid.cars/en/lot/1-99400001",
+            "first_seen_at": "2027-01-01T10:00:00Z", "last_seen_at": "2027-01-01T10:00:00Z", "first_snapshot": None,
+            "auction_state": "upcoming", "decision": "new", "decision_reason": None, "decision_at": None,
+            "v_limit_usd": None, "counteroffer_usd": None,
+            "listing": {
+                "mileage_k": 20, "mileage_conf": 100, "odometer_status": "Actual", "seller": "Geico",
+                "seller_approved": True, "seller_status": "insurer", "sale_doc": "Salvage (OH)",
+                "export_ok": True, "location": "Columbus (OH)", "damage": "Front end",
+                "secondary_damage": "None", "secondary_checked": True, "vehicle_status": "Run and Drive",
+                "airbags": None, "keys": None, "est_min_usd": None, "est_max_usd": None,
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 0, "buy_now_usd": None,
+                "open_questions": [],
+            },
+            "media": None, "history": None, "repair": None, "value": None,
+        }
+        reg.save_vehicle_card(self.tmp, v_part, [l_part])
+        reg.save_lot_card(self.tmp, l_part, v_part, sibling_lots=[l_part])
+
+        raw_part = self.tmp / "raw_part.json"
+        raw_part.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T16:10:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99400001", "vin": "WA1EAAFY0R2094001", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "Geico", "seller_approved": True,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 100, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        b_part = self.tmp / "b_part.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_part),
+                "--vpic-mode", "off", "--out", str(b_part),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_part)]), monitor.EXIT_OK)
+        v_part_after = reg.load_all_vehicles(self.tmp)["WA1EAAFY0R2094001"]
+        self.assertEqual(v_part_after["vehicle"]["trim"], "Prestige")
+        self.assertEqual(v_part_after["provenance"]["trim"]["source"], "triage_visual")
+        self.assertEqual(v_part_after["vehicle"]["engine"], "45 TFSI")
+        self.assertEqual(v_part_after["vehicle"]["body"], "SUV")
+        self.assertEqual(v_part_after["vehicle"]["drive"], "AWD")
+
+        # 7) M-P0-2: Two-Phase Commit atomicity — cross-line VIN error leaves ZERO snapshot/cache writes on disk!
+        v_q3 = reg.create_vehicle(
+            vin="WA1EAAFY2R2095001", line="audi-q3-2021-2024", make="Audi", model="Q3",
+            year=2024, trim="Premium Plus", engine="45 TFSI", body="SUV", drive="AWD",
+            observed_at="2027-01-01T10:00:00Z", source="vin_rules_high", actor="monitor",
+        )
+        reg.save_vehicle_card(self.tmp, v_q3, [])
+        snap_before = sorted(p.name for p in (self.tmp / "snapshots" / "audi-q5-2021-2024").glob("*.csv"))
+        runs_before = (self.tmp / "state" / "monitor_runs.json").read_text(encoding="utf-8")
+        bad_atom_rep = json.loads(b_part.read_text(encoding="utf-8"))
+        bad_atom_rep["write_snapshot"] = True
+        bad_atom_rep["skip_unchanged"] = False
+        bad_atom_rep["timestamp"] = "2027-01-01T1999Z"
+        bad_atom_rep["snapshot_path"] = "snapshots/audi-q5-2021-2024/2027-01-01T1955Z.csv"
+        bad_atom_rep["observed_at"] = "2027-01-01T19:55:00Z"
+        bad_atom_rep["passing"][0]["vin"] = "WA1EAAFY2R2095001"
+        bad_atom_rep["passing"][0]["lot_id"] = "1-99500001"
+        bad_atom_p = self.tmp / "bad_atom.json"
+        bad_atom_p.write_text(json.dumps(bad_atom_rep), encoding="utf-8")
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(bad_atom_p)]), monitor.EXIT_ERROR)
+        self.assertEqual(
+            sorted(p.name for p in (self.tmp / "snapshots" / "audi-q5-2021-2024").glob("*.csv")),
+            snap_before,
+        )
+        self.assertEqual((self.tmp / "state" / "monitor_runs.json").read_text(encoding="utf-8"), runs_before)
+        self.assertNotIn("1-99500001", reg.load_all_lots(self.tmp))
+
+        # Invalid --timestamp in build rejected cleanly with EXIT_ERROR
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_part),
+                "--timestamp", "../bad", "--vpic-mode", "off",
+            ]),
+            monitor.EXIT_ERROR,
+        )
+
+        # 8) M-P1-7: plan --out + build --plan reuses vpic_cache_delta with ZERO duplicate NHTSA HTTP calls!
+        raw_vpic_ov = self.tmp / "raw_vpic_ov.json"
+        raw_vpic_ov.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T17:00:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99600001", "vin": "WA1ZZAFY9R2096001", "year": 2024, "horsepower": 261,
+                "mileage_k": 15, "seller": "Geico", "seller_approved": True,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 500, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        fake_vpic = [{
+            "ErrorCode": "0", "Make": "AUDI", "Model": "Q5", "ModelYear": "2024",
+            "Series": "SUV", "Series2": "", "Trim": "quattro Prestige", "Trim2": "",
+            "BodyClass": "Sport Utility Vehicle (SUV)/Multi-Purpose Vehicle (MPV)",
+            "DriveType": "AWD/All-Wheel Drive", "EngineHP": "261",
+            "FuelTypePrimary": "Gasoline", "FuelTypeSecondary": "", "ElectrificationLevel": "",
+        }]
+        plan_ov = self.tmp / "plan_ov.json"
+        build_ov = self.tmp / "build_ov.json"
+        with mock.patch.object(monitor.vin_validator, "fetch_vpic_batch", return_value=fake_vpic) as m_fetch:
+            self.assertEqual(
+                monitor.main([
+                    "--repo-root", str(self.tmp), "plan",
+                    "--search", "audi-q5-2021-2024", "--raw", str(raw_vpic_ov),
+                    "--vpic-mode", "auto", "--out", str(plan_ov),
+                ]),
+                monitor.EXIT_OK,
+            )
+            self.assertEqual(m_fetch.call_count, 1)
+            self.assertEqual(
+                monitor.main([
+                    "--repo-root", str(self.tmp), "build",
+                    "--search", "audi-q5-2021-2024", "--raw", str(raw_vpic_ov),
+                    "--plan", str(plan_ov), "--vpic-mode", "auto", "--out", str(build_ov),
+                ]),
+                monitor.EXIT_OK,
+            )
+            # Build reused plan's vpic_cache_delta -> ZERO second HTTP call!
+            self.assertEqual(m_fetch.call_count, 1)
+        b_ov_data = json.loads(build_ov.read_text(encoding="utf-8"))
+        self.assertEqual(b_ov_data["vpic_cache_hits"], 1)
+        self.assertEqual(b_ov_data["vpic_fetched_count"], 0)
+        self.assertIn("WA1ZZAFY:2024", b_ov_data["vpic_cache_delta"])
+
+        # 9) M-P0-1 end-to-end MONITOR -> BOARD: syncing excluded existing lot moves it to hidden_out_of_criteria
+        #    and monitor.py audit catches stale excluded_lots <-> registry/lots drift!
+        l_stale_ex = reg.load_all_lots(self.tmp)["1-99400001"]
+        l_stale_ex["listing"]["seller"] = "Non-insurance Company"
+        l_stale_ex["listing"]["seller_approved"] = None
+        l_stale_ex["listing"]["seller_status"] = "unverified"
+        reg.save_lot_card(self.tmp, l_stale_ex, reg.load_all_vehicles(self.tmp)["WA1EAAFY0R2094001"])
+        excl_p = self.tmp / "state" / "excluded_lots.json"
+        excl_obj = monitor.load_excluded_lots_cache(excl_p)
+        excl_obj.setdefault("lots", {})["1-99400001"] = {
+            "vin": "WA1EAAFY0R2094001", "seller": "Non-insurance Company",
+            "seller_approved": False, "seller_status": "non_insurer",
+            "sale_doc": "Salvage (OH)", "export_ok": True,
+            "loss_type": "Collision", "secondary_damage": "None",
+            "secondary_checked": True, "checked_at": "2027-01-01T18:00:00Z",
+        }
+        monitor.save_excluded_lots_cache(excl_p, excl_obj)
+        # monitor.py audit MUST catch this stale overlap!
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "audit", "--offline"]), monitor.EXIT_AUDIT_FAIL)
+        # Running build+publish with listing showing `---` / `?` uses excluded_lots.json (`non_insurer`),
+        # syncs non_insurer back to registry/lots/, and BOARD hides it in hidden_out_of_criteria!
+        raw_sync_ex = self.tmp / "raw_sync_ex.json"
+        raw_sync_ex.write_text(json.dumps({
+            "schema_version": 1, "status": "ok", "search_url": "x",
+            "observed_at": "2027-01-01T18:10:00Z", "counter_after": 1,
+            "lots": [{
+                "lot_id": "1-99400001", "vin": "WA1EAAFY0R2094001", "year": 2024, "horsepower": 261,
+                "mileage_k": 20, "seller": "---", "seller_approved": None,
+                "sale_doc": "Salvage (OH)", "export_ok": True, "location": "Columbus (OH)",
+                "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+                "auction_start_gmt": "2027-01-06 15:00", "current_bid_usd": 100, "sale_status": "upcoming",
+            }],
+        }), encoding="utf-8")
+        b_sync = self.tmp / "b_sync_ex.json"
+        self.assertEqual(
+            monitor.main([
+                "--repo-root", str(self.tmp), "build",
+                "--search", "audi-q5-2021-2024", "--raw", str(raw_sync_ex),
+                "--vpic-mode", "off", "--out", str(b_sync),
+            ]),
+            monitor.EXIT_OK,
+        )
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "publish", "--report", str(b_sync)]), monitor.EXIT_OK)
+        b_json = board.build_board_json(self.tmp)
+        b_by_id = {x["lot_id"]: x for x in b_json["lots"]}
+        self.assertEqual(b_by_id["1-99400001"]["board_bucket"], "hidden_out_of_criteria")
+        # Fix fixture legacy snapshot sort so monitor audit runs cleanly now
+        prev_csv = self.tmp / "snapshots" / "audi-q5-2021-2024" / "2026-12-22T0706Z.csv"
+        lines_prev = prev_csv.read_text(encoding="utf-8").splitlines()
+        prev_csv.write_text("\n".join([lines_prev[0]] + sorted(lines_prev[1:])) + "\n", encoding="utf-8", newline="\n")
+        self.assertEqual(monitor.main(["--repo-root", str(self.tmp), "audit", "--offline"]), monitor.EXIT_OK)
+
+        # 10) M-P2-6: git_sync.py publish --from-report with empty modified_files -> clean no-op (exit 0, committed=False)
+        empty_pub = self.tmp / "empty_pub.json"
+        empty_pub.write_text(json.dumps({"modified_files": [], "commit_subject": "No-op"}), encoding="utf-8")
+        # Only test git_sync empty report handling via a tiny local git repo
+        import subprocess
+        git_tmp = self.tmp / "git_noop_repo"
+        git_tmp.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(git_tmp), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(git_tmp), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(git_tmp), check=True, capture_output=True)
+        (git_tmp / "README.md").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=str(git_tmp), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(git_tmp), check=True, capture_output=True)
+        buf_gs = io.StringIO()
+        with contextlib.redirect_stdout(buf_gs):
+            rc_gs = git_sync.main([
+                "--repo-root", str(git_tmp), "publish",
+                "--zone", "core", "--from-report", str(empty_pub), "--no-push",
+            ])
+        self.assertEqual(rc_gs, git_sync.EXIT_OK)
+        self.assertFalse(json.loads(buf_gs.getvalue())["committed"])
 
 
 if __name__ == "__main__":

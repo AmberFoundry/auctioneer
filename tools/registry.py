@@ -2027,6 +2027,51 @@ def render_lot_card(
     return "\n".join(lines).rstrip() + "\n"
 
 
+class CardRenderer:
+    """Repo-bound SSOT card renderer encapsulating `rules/scoring.yaml` loading for callers like MONITOR."""
+
+    def __init__(self, repo_root: Path) -> None:
+        self._repo_root = Path(repo_root)
+        self._scoring_cfg = load_scoring_config(self._repo_root)
+
+    def render_vehicle(
+        self,
+        vehicle_data: dict[str, Any],
+        related_lots: list[dict[str, Any]],
+        *,
+        notes: str | None = None,
+    ) -> str:
+        eff_notes = notes if notes is not None else vehicle_data.get("_notes")
+        if eff_notes is None:
+            path = vehicle_card_path(self._repo_root, str(vehicle_data["line"]), str(vehicle_data["vin"]))
+            if path.exists():
+                _, old_body = parse_card_text(path.read_text(encoding="utf-8"))
+                eff_notes = _extract_manual_notes(old_body)
+        return render_vehicle_card(vehicle_data, related_lots, notes=eff_notes, scoring_cfg=self._scoring_cfg)
+
+    def render_lot(
+        self,
+        lot_data: dict[str, Any],
+        vehicle_data: dict[str, Any] | None = None,
+        *,
+        sibling_lots: list[dict[str, Any]] | None = None,
+        notes: str | None = None,
+    ) -> str:
+        eff_notes = notes if notes is not None else lot_data.get("_notes")
+        if eff_notes is None:
+            path = lot_card_path(self._repo_root, str(lot_data["line"]), str(lot_data["lot_id"]))
+            if path.exists():
+                _, old_body = parse_card_text(path.read_text(encoding="utf-8"))
+                eff_notes = _extract_manual_notes(old_body)
+        return render_lot_card(
+            lot_data,
+            vehicle_data,
+            sibling_lots=sibling_lots,
+            notes=eff_notes,
+            scoring_cfg=self._scoring_cfg,
+        )
+
+
 def save_vehicle_card(
     repo_root: Path,
     vehicle_data: dict[str, Any],

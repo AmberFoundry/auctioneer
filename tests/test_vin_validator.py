@@ -421,6 +421,50 @@ class TestVpicFallbackIntegration(unittest.TestCase):
         self.assertEqual(ev_u2["passing"][0]["trim"], "Premium 55 TFSI e")
         self.assertTrue(cache_unk.exists())
 
+    def test_multi_trigger_year_and_power_mismatch_and_cache_pruning(self) -> None:
+        from datetime import datetime, timezone
+
+        empty_reg = {"lots": {}, "vins": {}, "vehicle_passports": {}, "facts": {}, "excluded_cache": {"lots": {}}}
+        # Audi Q5 MY2021 `EA` (outside `EA.years: [2022..2024]`) + 201HP (40 TFSI vs rule 45 TFSI)
+        raw_multi = {
+            "status": "ok",
+            "observed_at": "2027-01-01T14:00:00Z",
+            "lots": [{
+                "lot_id": "0-30000001", "vin": "WA1EAAFY0M2000001", "year": 2021, "horsepower": 201,
+                "mileage_k": 20, "seller": "Geico", "seller_approved": True, "sale_doc": "Salvage (OH)",
+                "export_ok": True, "damage": "Front end", "secondary_damage": "None", "status": "Run and Drive",
+            }],
+        }
+        ev = monitor.evaluate_lots(
+            raw_multi, self.common, self.q5_search, self.q5_rules, empty_reg,
+            vpic_mode="auto", vpic_cache_path=self.tmp / "vpic_multi.json",
+            vpic_fetcher=lambda _pairs: [_raw_vpic(
+                Make="AUDI", Model="Q5", ModelYear="2021", Series="",
+                Trim="quattro Progressiv", DriveType="AWD/All-Wheel Drive", EngineHP="261",
+            )],
+        )
+        lot_m = ev["passing"][0]
+        # Downgraded to unknown (Canadian trim) while preserving the HP mismatch warning!
+        self.assertEqual(lot_m["trim"], "unknown")
+        self.assertTrue(any("мощности выдачи" in w for w in lot_m["_meta"]["vin_warnings"]))
+
+        # save_vpic_cache prunes expired entries (>90 days old)
+        cache_p = self.tmp / "vpic_prune.json"
+        vin_validator.save_vpic_cache(
+            cache_p,
+            {
+                "schema_version": 1,
+                "entries": {
+                    "OLD00000:2024": {"fetched_at": "2025-01-01T00:00:00Z", "raw": _raw_vpic(Make="AUDI", Model="Q5", ModelYear="2024")},
+                    "NEW00000:2024": {"fetched_at": "2027-01-01T00:00:00Z", "raw": _raw_vpic(Make="AUDI", Model="Q5", ModelYear="2024")},
+                },
+            },
+            now=datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc),
+        )
+        saved = json.loads(cache_p.read_text(encoding="utf-8"))
+        self.assertNotIn("OLD00000:2024", saved["entries"])
+        self.assertIn("NEW00000:2024", saved["entries"])
+
 
 if __name__ == "__main__":
     unittest.main()

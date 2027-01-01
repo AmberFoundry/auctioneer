@@ -13,8 +13,11 @@ seller:
     - ""
     - "N/A"
     - "null"
+    - "Updating"
   # Явные признаки НЕ-страховых продавцов (отсекаются даже при сомнительных бейджах)
   non_insurer_keywords:
+    - non-insurance
+    - non insurance
     - dealer
     - motors
     - auto sales
@@ -51,6 +54,9 @@ sale_documents:
     - "(?i)^clear\\b"
     - "(?i)^original\\b"
     - "(?i)^ct$"
+    - "(?i)\\bclean\\s+title\\b"
+    - "(?i)^cert(?:ificate)?\\s+of\\s+title$"
+    - "(?i)^regular$"
   salvage_patterns:
     - "(?i)\\bsalvage\\b"
     - "(?i)\\brebuildable\\b"
@@ -118,11 +124,3 @@ csv_columns:
   - url
   - secondary_damage
   - sale_status
-
-# Статусы торгов (listing/sale status), при которых торги уже идут или завершились
-active_or_ended_sale_statuses:
-  - live
-  - sold
-  - on_approval
-  - ended
-  - archived

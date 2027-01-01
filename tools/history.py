@@ -544,6 +544,27 @@ def discover_target_lots(
             if prev is None or ls_dt > prev[0]:
                 line_latest_seen[line_key] = (ls_dt, str(ls_raw))
 
+    # Also consult `state/monitor_runs.json` so 0-lot MONITOR runs advance `line_latest_seen`
+    # and `is_stale_listing` detects lots that vanished even when no passing lots remained.
+    monitor_runs_path = repo_root / "state" / "monitor_runs.json"
+    if monitor_runs_path.is_file():
+        try:
+            mr_data = json.loads(monitor_runs_path.read_text(encoding="utf-8"))
+        except Exception:
+            mr_data = {}
+        runs_map = mr_data.get("runs") if isinstance(mr_data, dict) else None
+        if isinstance(runs_map, dict):
+            for run_entry in runs_map.values():
+                if not isinstance(run_entry, dict):
+                    continue
+                line_key = str(run_entry.get("line") or "")
+                obs_raw = run_entry.get("last_observed_at")
+                obs_dt = _parse_utc_ts(obs_raw)
+                if line_key and obs_dt is not None:
+                    prev = line_latest_seen.get(line_key)
+                    if prev is None or obs_dt > prev[0]:
+                        line_latest_seen[line_key] = (obs_dt, str(obs_raw))
+
     out: list[dict[str, Any]] = []
     for lid, lot in sorted(lots.items()):
         vin = str(lot["vin"]).upper()

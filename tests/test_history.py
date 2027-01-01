@@ -541,6 +541,33 @@ class TestEndToEndPipelineAndLifecycle(unittest.TestCase):
             self.assertFalse(by_id["0-50000002"]["is_stale_listing"])
             self.assertFalse(by_id["0-50000002"]["needs_lifecycle_check"])
             self.assertFalse(by_id["0-50000002"]["needs_escalation"])
+
+            # M-P0-3: When a subsequent 0-lot MONITOR run advances `state/monitor_runs.json`
+            # past 0-50000002's last_seen_at by >1h, 0-50000002 MUST become `is_stale_listing=True`!
+            runs_p = td / "state" / "monitor_runs.json"
+            runs_p.parent.mkdir(parents=True, exist_ok=True)
+            runs_p.write_text(json.dumps({
+                "schema_version": 1,
+                "updated_at": "2026-12-25T11:30:00Z",
+                "runs": {
+                    "audi-q3-2021-2024": {
+                        "line": "audi-q3-2021-2024",
+                        "last_observed_at": "2026-12-25T11:30:00Z",
+                        "total_raw": 5,
+                        "passed_count": 0,
+                        "snapshot_path": "snapshots/audi-q3-2021-2024/2026-12-25T1130Z.csv",
+                    }
+                },
+            }, indent=2) + "\n", encoding="utf-8", newline="\n")
+            plan_zero = td / "plan_zero_run.json"
+            self.assertEqual(
+                history.main(["--repo-root", str(td), "plan", "--now", "2026-12-25T12:00:00Z", "--out", str(plan_zero)]),
+                0,
+            )
+            by_id_z = {x["lot_id"]: x for x in json.loads(plan_zero.read_text(encoding="utf-8"))["selected_lots"]}
+            self.assertTrue(by_id_z["0-50000002"]["is_stale_listing"])
+            self.assertTrue(by_id_z["0-50000002"]["needs_lifecycle_check"])
+            self.assertTrue(by_id_z["0-50000002"]["needs_escalation"])
         finally:
             shutil.rmtree(td, ignore_errors=True)
 

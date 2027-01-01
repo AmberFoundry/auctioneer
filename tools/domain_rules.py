@@ -279,7 +279,7 @@ def evaluate_vehicle_criteria(
         min_mi = int(odo_range[0])
         if min_mi > 0 and float(mileage_k) < (min_mi / 1000.0):
             reasons.append(f"mileage_under_min:{mileage_k}k")
-        max_k = int(odo_range[1]) // 1000
+        max_k = int(odo_range[1]) / 1000.0
         if float(mileage_k) > max_k:
             reasons.append(f"mileage_over_max:{mileage_k}k")
 
