@@ -1,0 +1,46 @@
+# Поиск (draft): Mazda 3 Hatchback (BP) MY2021–2024, АКПП, все комплектации кроме 2.5 S / Select / Select Sport
+# Общие правила: rules/common.yaml (пояснения: rules/common.md)
+# Правила модели: rules/mazda-3-2021-2024.yaml (пояснения: rules/mazda-3-2021-2024.md)
+
+id: mazda-3-2021-2024
+line: mazda-3-2021-2024
+status: draft
+model_rules: rules/mazda-3-2021-2024.yaml
+
+# Фильтры сайта (bid.cars):
+# - Привод не фильтруем (берём и FWD, и AWD).
+# - Только АКПП (&transmission=Automatic).
+# - Фильтр &body-style=Hatchback НЕ используем: разведка 01.01.2027 показала, что bid.cars не индексирует
+#   body-style у ~38% хэтчбеков (из 16 реальных хэтчбеков фильтр вернул только 10); кузов Sedan надёжно
+#   отсекается по позиции 7 VIN (body.exclude: [Sedan]).
+site:
+  url: https://bid.cars/en/search/results?search-type=filters&status=All&type=Automobile&make=Mazda&model=3&year-from=2021&year-to=2024&auction-type=All&odometer-from=0&odometer-to=75000&transmission=Automatic
+  make: Mazda
+  model: "3"
+  year: [2021, 2024]
+  transmission: Automatic
+  odometer_mi: [0, 75000]
+
+# Комплектации, двигатель и кузов (по позициям 6, 7 и 8 VIN, см. правила модели)
+# Примечание: в MY2022–2024 Carbon Edition делит код VIN (pos7=L) с Preferred и уточняется по фото/Window Sticker.
+trims:
+  include: [Preferred, Carbon Edition, Premium, 2.5 Turbo, 2.5 Carbon Turbo, 2.5 Turbo Premium Plus]
+  exclude: [2.0 S, 2.5 S, Select, Select Sport]
+engine:
+  include: [2.5 NA, 2.5 Turbo]
+  exclude: [2.0 NA]
+body:
+  exclude: [Sedan]
+
+# Уверенность по пробегу, тыс. миль — унаследовано из audi-q5-2021-2024 (rules/common.md, раздел 4)
+mileage_confidence:
+  full: 50
+  zero: 75
+  m: 65
+  s: 0.5
+
+# Исключаемые повреждения — унаследовано из audi-q5-2021-2024 (rules/common.md, раздел 3)
+exclude_damage: [Rollover, Water, Flood, Fire, Burn]
+
+# Продавец — унаследовано из audi-q5-2021-2024 (rules/common.md, разделы 1–2)
+seller: insurance_only

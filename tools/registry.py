@@ -1421,8 +1421,11 @@ def trim_display(veh: dict[str, Any]) -> str:
     eng = veh.get("engine")
     if trim == "unknown":
         return f"unknown ({eng})" if eng else "unknown"
-    if eng and str(eng).lower() not in str(trim).lower():
-        return f"{trim} {eng}"
+    if eng:
+        eng_tokens = re.findall(r"[a-z0-9.]+", str(eng).lower())
+        trim_tokens = set(re.findall(r"[a-z0-9.]+", str(trim).lower()))
+        if not (eng_tokens and all(tok in trim_tokens for tok in eng_tokens)):
+            return f"{trim} {eng}"
     return str(trim)
 
 

@@ -64,6 +64,7 @@ class TestDomainRules(unittest.TestCase):
         _, cls.q3_search, cls.q3_rules = monitor.load_configs(REPO_ROOT, "audi-q3-2021-2024")
         _, cls.tig_search, cls.tig_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2022-2024")
         _, cls.tig21_search, cls.tig21_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2021-2021")
+        _, cls.m3_search, cls.m3_rules = monitor.load_configs(REPO_ROOT, "mazda-3-2021-2024")
 
     def test_mileage_confidence_table_from_common_md(self) -> None:
         params = self.q5_search["mileage_confidence"]
@@ -157,6 +158,83 @@ class TestDomainRules(unittest.TestCase):
         self.assertTrue(d_unk["unknown_vin"])
         self.assertEqual(d_unk["formatted_trim"], "unknown")
         self.assertIsNone(domain_rules.check_search_vehicle_filters(d_unk, self.q3_search, 2024, 15))
+
+    def test_mazda3_vin_decoding_filters_and_carbon_upgrade(self) -> None:
+        # Target Hatchbacks pass (both FWD and AWD, NA and Turbo)
+        passing_cases = [
+            ("JM1BPALL0M1308561", 2021, 186, "Preferred", "2.5 NA", "FWD", "medium"),
+            ("JM1BPBLL6N1515737", 2022, 186, "Preferred", "2.5 NA", "AWD", "medium"),
+            ("JM1BPBML7N1520038", 2022, 186, "Premium", "2.5 NA", "AWD", "high"),
+            ("JM1BPBJY0M1349177", 2021, 227, "2.5 Turbo", "2.5 Turbo", "AWD", "high"),
+            ("JM1BPBYYXR1704918", 2024, 227, "2.5 Carbon Turbo", "2.5 Turbo", "AWD", "high"),
+            ("JM1BPBNY2P1610629", 2023, 227, "2.5 Turbo Premium Plus", "2.5 Turbo", "AWD", "high"),
+        ]
+        for vin, yr, hp, exp_trim, exp_eng, exp_drive, exp_conf in passing_cases:
+            d = domain_rules.decode_vin(vin, self.m3_rules, horsepower=hp)
+            self.assertTrue(d["valid"], vin)
+            self.assertFalse(d["unknown_vin"], vin)
+            self.assertFalse(d["vin_power_mismatch"], vin)
+            self.assertEqual(d["body"], "Hatchback", vin)
+            self.assertEqual(d["trim"], exp_trim, vin)
+            self.assertEqual(d["engine"], exp_eng, vin)
+            self.assertEqual(d["drive"], exp_drive, vin)
+            self.assertEqual(d["confidence"], exp_conf, vin)
+            self.assertIsNone(domain_rules.check_search_vehicle_filters(d, self.m3_search, yr, 30), vin)
+
+        # Excluded trims (2.5 S, Select / Select Sport) and excluded Sedan (both JM1 Japan & 3MZ Mexico)
+        d_25s = domain_rules.decode_vin("JM1BPBJM0P1000001", self.m3_rules, horsepower=186)
+        self.assertEqual(domain_rules.check_search_vehicle_filters(d_25s, self.m3_search, 2023, 25), "trim_excluded:2.5 S")
+
+        for sel_vin, yr, hp in (("JM1BPAKL7N1513104", 2022, 186), ("JM1BPAKM0R1721646", 2024, 191)):
+            d_sel = domain_rules.decode_vin(sel_vin, self.m3_rules, horsepower=hp)
+            self.assertEqual(domain_rules.check_search_vehicle_filters(d_sel, self.m3_search, yr, 30), "trim_excluded:Select")
+
+        for sed_vin, yr, hp in (
+            ("JM1BPACLXM1304291", 2021, 186),
+            ("3MZBPACM6RM415453", 2024, 191),
+            ("3MZBPBAY3NM313839", 2022, 227),
+            ("3MZBPBEY0PM360873", 2023, 227),
+        ):
+            d_sed = domain_rules.decode_vin(sed_vin, self.m3_rules, horsepower=hp)
+            self.assertEqual(d_sed["body"], "Sedan", sed_vin)
+            self.assertEqual(domain_rules.check_search_vehicle_filters(d_sed, self.m3_search, yr, 30), "body_excluded:Sedan")
+
+        # trim_display must not duplicate "2.5 Turbo" for Turbo trims
+        self.assertEqual(reg.trim_display({"trim": "Preferred", "engine": "2.5 NA"}), "Preferred 2.5 NA")
+        self.assertEqual(reg.trim_display({"trim": "2.5 Turbo", "engine": "2.5 Turbo"}), "2.5 Turbo")
+        self.assertEqual(reg.trim_display({"trim": "2.5 Carbon Turbo", "engine": "2.5 Turbo"}), "2.5 Carbon Turbo")
+        self.assertEqual(reg.trim_display({"trim": "2.5 Turbo Premium Plus", "engine": "2.5 Turbo"}), "2.5 Turbo Premium Plus")
+
+        # Option A: pos7=L initially decodes as Preferred (vin_rules_medium) and upgrades cleanly to Carbon Edition via triage_visual
+        veh = reg.create_vehicle(
+            "JM1BPBLL6N1515737",
+            "mazda-3-2021-2024",
+            make="Mazda",
+            model="3",
+            year=2022,
+            trim="Preferred",
+            engine="2.5 NA",
+            body="Hatchback",
+            drive="AWD",
+            observed_at="2027-01-01T20:33:18Z",
+            source="vin_rules_medium",
+            actor="monitor",
+            lot_id="0-46864321",
+        )
+        res = reg.apply_vehicle_facts(
+            veh,
+            facts={"trim": "Carbon Edition"},
+            source="triage_visual",
+            actor="triage",
+            observed_at="2027-01-01T21:00:00Z",
+            model_rules=self.m3_rules,
+            search_cfg=self.m3_search,
+            lot_id="0-46864321",
+            evidence="Polymetal Gray + red leather + Bose 12 on auction photos",
+        )
+        self.assertTrue(res["changed"])
+        self.assertIn("trim", res["applied"])
+        self.assertEqual(veh["vehicle"]["trim"], "Carbon Edition")
 
     def test_sale_doc_and_seller_matrix(self) -> None:
         self.assertEqual(domain_rules.classify_sale_doc("Salvage (OH)", self.common), "salvage")

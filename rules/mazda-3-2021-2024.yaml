@@ -1,0 +1,454 @@
+# Машиночитаемые правила модели Mazda 3 MY2021-2024 (US, поколение BP).
+# Пояснения, таблица NHTSA vPIC и чек-лист отличий Preferred / Carbon Edition и 6AT / 6MT:
+# rules/mazda-3-2021-2024.md
+
+schema_version: 1
+id: mazda-3-2021-2024
+make: Mazda
+model: "3"
+display_model: Mazda 3 Hatchback
+generation: BP
+wmi:
+  - JM1
+  - 3MZ
+chassis_check:
+  start: 4
+  end: 5
+  value: BP
+
+year_codes:
+  M: 2021
+  N: 2022
+  P: 2023
+  R: 2024
+
+# 1-based позиции VIN, формирующие ключ в vin_map:
+# pos6 = привод (A/C=FWD, B/D=AWD), pos7 = кузов+уровень (A..E,X=Sedan; J..N,Y=Hatchback), pos8 = мотор (7=2.0 NA, L/M=2.5 NA, Y=2.5 Turbo)
+vin_positions: [6, 7, 8]
+trim_format: "{trim}"
+low_confidence_as_unknown: true
+unknown_trim_policy: keep_with_flag
+
+vin_map:
+  # --- Hatchback: 2.5 S (база NA, исключена) ---
+  AJL:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  AJM:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2023]
+    confidence: high
+  BJL:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BJM:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2023]
+    confidence: high
+
+  # --- Hatchback: Select (MY2021–2023) / Select Sport (MY2024, нормализуется к Select; обе исключены) ---
+  AKL:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  AKM:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BKL:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BKM:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  CKL:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  CKM:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  DKL:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+  DKM:
+    trim: Select
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+
+  # --- Hatchback: Preferred (и Carbon Edition в MY2022–2024 по Варианту А; уточняется по фото -> Carbon Edition) ---
+  ALL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2022]
+    confidence: medium
+  ALM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: medium
+  BLL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022]
+    confidence: medium
+  BLM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: medium
+  CLL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  CLM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  DLL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+  DLM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+
+  # --- Hatchback: Premium (2.5 NA; внимание: MY2023–2024 Premium FWD — 6MT, проверять КПП на фото при отсутствии иконки) ---
+  AML:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  AMM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BML:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BMM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  CML:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  CMM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: FWD
+    years: [2021]
+    confidence: high
+  DML:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+  DMM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Hatchback
+    drive: AWD
+    years: [2021]
+    confidence: high
+
+  # --- Hatchback: 2.5 Turbo / 2.5 Carbon Turbo / 2.5 Turbo Premium Plus (AWD, 6AT) ---
+  BJY:
+    trim: 2.5 Turbo
+    engine: 2.5 Turbo
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022, 2023]
+    confidence: high
+  BYY:
+    trim: 2.5 Carbon Turbo
+    engine: 2.5 Turbo
+    body: Hatchback
+    drive: AWD
+    years: [2024]
+    confidence: high
+  BNY:
+    trim: 2.5 Turbo Premium Plus
+    engine: 2.5 Turbo
+    body: Hatchback
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+
+  # --- Sedan (все коды исключаются по body.exclude: [Sedan] локально без обращений к vPIC) ---
+  AA7:
+    trim: 2.0 S
+    engine: 2.0 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  AAL:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  AAM:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BAL:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BAM:
+    trim: 2.5 S
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BAY:
+    trim: 2.5 Turbo
+    engine: 2.5 Turbo
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022, 2023]
+    confidence: high
+  ABL:
+    trim: Select
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  ABM:
+    trim: Select
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BBL:
+    trim: Select
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BBM:
+    trim: Select
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  ACL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  ACM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  BCL:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BCM:
+    trim: Preferred
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2023, 2024]
+    confidence: high
+  ADL:
+    trim: Premium
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2022]
+    confidence: high
+  ADM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Sedan
+    drive: FWD
+    years: [2021, 2023]
+    confidence: high
+  BDL:
+    trim: Premium
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022]
+    confidence: high
+  BDM:
+    trim: Premium
+    engine: 2.5 NA
+    body: Sedan
+    drive: AWD
+    years: [2021, 2023]
+    confidence: high
+  BEY:
+    trim: 2.5 Turbo Premium Plus
+    engine: 2.5 Turbo
+    body: Sedan
+    drive: AWD
+    years: [2021, 2022, 2023, 2024]
+    confidence: high
+  BXY:
+    trim: 2.5 Carbon Turbo
+    engine: 2.5 Turbo
+    body: Sedan
+    drive: AWD
+    years: [2024]
+    confidence: high
+
+# Перекрёстная проверка мотора по мощности из выдачи bid.cars (HP -> engine)
+# Примечание: для MY2023 2.5 NA на bid.cars и в NHTSA часто указано 186HP (маркетингово 191HP с MY2023);
+# для 2.5 Turbo на bid.cars и в NHTSA указано 227HP (на 87 oct; маркетингово 250HP на 93 oct).
+power_hp_to_engine:
+  155: 2.0 NA
+  186: 2.5 NA
+  191: 2.5 NA
+  227: 2.5 Turbo
+  250: 2.5 Turbo
+
+trim_aliases:
+  2.5 S Preferred: Preferred
+  2.5 S Carbon Edition: Carbon Edition
+  2.5 S Premium: Premium
+  2.5 S Select: Select
+  2.5 S Select Sport: Select Sport
+  Carbon Turbo: 2.5 Carbon Turbo
+  Turbo Premium Plus: 2.5 Turbo Premium Plus
+  2.5T: 2.5 Turbo
+  2.5T Premium Plus: 2.5 Turbo Premium Plus
+  100th Anniversary: 2.5 Turbo Premium Plus
+
+# Настройки fallback-валидатора NHTSA vPIC (tools/vin_validator.py)
+vpic:
+  expected_make: Mazda
+  expected_models: [Mazda3, "3"]
+  known_trims:
+    - 2.0 S
+    - 2.5 S
+    - Select
+    - Select Sport
+    - Preferred
+    - Carbon Edition
+    - Premium
+    - 2.5 Turbo
+    - 2.5 Carbon Turbo
+    - 2.5 Turbo Premium Plus
+  strip_prefixes: ["Mazda3 with"]
+  strip_suffixes: ["Package"]
+  trim_aliases:
+    Select Sport: Select
+    Carbon Turbo: 2.5 Carbon Turbo
+    100th Anniversary: 2.5 Turbo Premium Plus
+  trim_aliases_by_engine:
+    2.5 Turbo:
+      Mazda3: 2.5 Turbo
+      Premium Plus: 2.5 Turbo Premium Plus
+      Carbon Turbo: 2.5 Carbon Turbo
+      100th Anniversary: 2.5 Turbo Premium Plus
+    2.5 NA:
+      Mazda3: 2.5 S
+    2.0 NA:
+      Mazda3: 2.0 S

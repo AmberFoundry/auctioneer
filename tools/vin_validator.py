@@ -262,6 +262,30 @@ def _strip_trim_prefixes(raw_trim: str, prefixes: list[str]) -> str:
     return cleaned
 
 
+def _strip_trim_suffixes(raw_trim: str, suffixes: list[str]) -> str:
+    cleaned = re.sub(r"\s+", " ", raw_trim).strip()
+    if not cleaned or not suffixes:
+        return cleaned
+    ordered = sorted((str(s).strip() for s in suffixes if str(s).strip()), key=len, reverse=True)
+    patterns = [
+        re.compile(rf"(?:\b|\s+){re.escape(s).replace(r'\ ', r'\s+')}$", re.I)
+        for s in ordered
+    ]
+    while True:
+        changed = False
+        for pat in patterns:
+            m = pat.search(cleaned)
+            if m:
+                candidate = cleaned[: m.start()].strip()
+                if candidate:
+                    cleaned = candidate
+                    changed = True
+                    break
+        if not changed:
+            break
+    return cleaned
+
+
 def _known_trims_map(model_rules: dict[str, Any]) -> dict[str, str]:
     vpic_cfg = model_rules.get("vpic") or {}
     known = vpic_cfg.get("known_trims")
@@ -289,6 +313,19 @@ def _merged_trim_aliases(model_rules: dict[str, Any]) -> dict[str, str]:
             for k, v in src.items():
                 out[str(k).strip().lower()] = str(v).strip()
     return out
+
+
+def _engine_trim_aliases(model_rules: dict[str, Any], engine: str | None) -> dict[str, str]:
+    if not engine:
+        return {}
+    by_eng = (model_rules.get("vpic") or {}).get("trim_aliases_by_engine") or {}
+    if not isinstance(by_eng, dict):
+        return {}
+    eng_l = str(engine).strip().lower()
+    for eng_k, mapping in by_eng.items():
+        if str(eng_k).strip().lower() == eng_l and isinstance(mapping, dict):
+            return {str(k).strip().lower(): str(v).strip() for k, v in mapping.items()}
+    return {}
 
 
 def normalize_vpic_raw(
@@ -389,13 +426,17 @@ def normalize_vpic_raw(
         b_low = raw_body_class.lower()
         if "sport utility" in b_low or "suv" in b_low or "mpv" in b_low:
             body = "SUV"
+        elif "hatchback" in b_low or "liftback" in b_low:
+            body = "Hatchback"
+        elif "sedan" in b_low or "saloon" in b_low:
+            body = "Sedan"
 
     # Drive
     drive: str | None = None
     d_low = raw_drive.lower()
     if any(tok in d_low for tok in ("awd", "all-wheel", "4wd", "4-wheel")):
         drive = "AWD"
-    elif any(tok in d_low for tok in ("fwd", "front-wheel")):
+    elif any(tok in d_low for tok in ("fwd", "front-wheel", "4x2")):
         drive = "FWD"
     elif raw_trim and re.search(r"\b(?:4motion|quattro)\b", raw_trim, re.I):
         drive = "AWD"
@@ -458,9 +499,12 @@ def normalize_vpic_raw(
         }
 
     prefixes = list(vpic_cfg.get("strip_prefixes") or [])
-    cleaned = _strip_trim_prefixes(raw_trim, prefixes)
+    suffixes = list(vpic_cfg.get("strip_suffixes") or [])
+    cleaned = _strip_trim_suffixes(_strip_trim_prefixes(raw_trim, prefixes), suffixes)
     aliases = _merged_trim_aliases(model_rules)
-    aliased = aliases.get(cleaned.lower(), cleaned)
+    eng_aliases = _engine_trim_aliases(model_rules, engine)
+    cleaned_l = cleaned.lower()
+    aliased = eng_aliases.get(cleaned_l, aliases.get(cleaned_l, cleaned))
     known_map = _known_trims_map(model_rules)
     canonical = known_map.get(aliased.lower())
 

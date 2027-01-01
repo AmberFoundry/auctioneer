@@ -33,6 +33,7 @@ class TestVpicNormalization(unittest.TestCase):
         _, cls.q3_search, cls.q3_rules = monitor.load_configs(REPO_ROOT, "audi-q3-2021-2024")
         _, cls.tig_search, cls.tig_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2022-2024")
         _, cls.tig21_search, cls.tig21_rules = monitor.load_configs(REPO_ROOT, "vw-tiguan-2021-2021")
+        _, cls.m3_search, cls.m3_rules = monitor.load_configs(REPO_ROOT, "mazda-3-2021-2024")
 
     def test_q5_bb_e2_g2_and_sportback_normalization(self) -> None:
         r_bb = vin_validator.normalize_vpic_raw(
@@ -153,6 +154,117 @@ class TestVpicNormalization(unittest.TestCase):
         )
         self.assertEqual(r_amb["status"], "ambiguous")
         self.assertIsNone(r_amb["trim"])
+
+    def test_mazda3_hatchback_sedan_4x2_and_engine_trim_aliases(self) -> None:
+        # 2021 JM1BPBJY -> Hatchback AWD, Trim="Mazda3" + 227HP -> 2.5 Turbo (NOT 2.5 S)
+        r_turbo = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2021",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4WD/4-Wheel Drive/4x4",
+                Trim="Mazda3", EngineHP="227",
+            ),
+            self.m3_rules,
+            expected_year=2021,
+            horsepower=227,
+        )
+        self.assertEqual(r_turbo["status"], "resolved")
+        self.assertEqual(r_turbo["body"], "Hatchback")
+        self.assertEqual(r_turbo["drive"], "AWD")
+        self.assertEqual(r_turbo["engine"], "2.5 Turbo")
+        self.assertEqual(r_turbo["trim"], "2.5 Turbo")
+
+        # 2021 JM1BPAJL -> Hatchback FWD (DriveType="4x2"), Trim="Mazda3" + 186HP -> 2.5 S
+        r_base = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2021",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4x2",
+                Trim="Mazda3", EngineHP="186",
+            ),
+            self.m3_rules,
+            expected_year=2021,
+        )
+        self.assertEqual(r_base["status"], "resolved")
+        self.assertEqual(r_base["body"], "Hatchback")
+        self.assertEqual(r_base["drive"], "FWD")
+        self.assertEqual(r_base["engine"], "2.5 NA")
+        self.assertEqual(r_base["trim"], "2.5 S")
+
+        # 2024 Select Sport Package + 4x2 -> Select FWD; strip_prefixes/suffixes on 2021 Preferred
+        r_sel = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2024",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4x2",
+                Trim="Select Sport Package", EngineHP="191",
+            ),
+            self.m3_rules,
+            expected_year=2024,
+        )
+        self.assertEqual(r_sel["status"], "resolved")
+        self.assertEqual(r_sel["trim"], "Select")
+        self.assertEqual(r_sel["drive"], "FWD")
+
+        r_pref21 = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2021",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4x2",
+                Trim="Mazda3 with Preferred Package", EngineHP="186",
+            ),
+            self.m3_rules,
+            expected_year=2021,
+        )
+        self.assertEqual(r_pref21["status"], "resolved")
+        self.assertEqual(r_pref21["trim"], "Preferred")
+
+        # 2024 Carbon Turbo + 2023 Turbo Premium Plus + 2021 100th Anniversary + Sedan BodyClass
+        r_ct = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2024",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4WD/4-Wheel Drive/4x4",
+                Trim="Carbon Turbo", EngineHP="227",
+            ),
+            self.m3_rules,
+            expected_year=2024,
+        )
+        self.assertEqual(r_ct["status"], "resolved")
+        self.assertEqual(r_ct["trim"], "2.5 Carbon Turbo")
+
+        r_tpp = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2023",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4WD/4-Wheel Drive/4x4",
+                Trim="Premium Plus Package", EngineHP="227",
+            ),
+            self.m3_rules,
+            expected_year=2023,
+        )
+        self.assertEqual(r_tpp["status"], "resolved")
+        self.assertEqual(r_tpp["trim"], "2.5 Turbo Premium Plus")
+
+        r_100 = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2021",
+                BodyClass="Hatchback/Liftback/Notchback", DriveType="4WD/4-Wheel Drive/4x4",
+                Trim="100th Anniversary", EngineHP="227",
+            ),
+            self.m3_rules,
+            expected_year=2021,
+        )
+        self.assertEqual(r_100["status"], "resolved")
+        self.assertEqual(r_100["trim"], "2.5 Turbo Premium Plus")
+
+        r_sedan = vin_validator.normalize_vpic_raw(
+            _raw_vpic(
+                Make="MAZDA", Model="Mazda3", ModelYear="2024",
+                BodyClass="Sedan/Saloon", DriveType="4x2",
+                Trim="Preferred Package", EngineHP="191",
+            ),
+            self.m3_rules,
+            expected_year=2024,
+        )
+        self.assertEqual(r_sedan["status"], "resolved")
+        self.assertEqual(r_sedan["body"], "Sedan")
+        self.assertEqual(r_sedan["drive"], "FWD")
+        self.assertEqual(r_sedan["trim"], "Preferred")
 
     def test_error_codes_and_make_model_mismatch_rejected(self) -> None:
         r_err14 = vin_validator.normalize_vpic_raw(

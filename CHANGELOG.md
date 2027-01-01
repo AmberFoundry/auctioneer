@@ -21,6 +21,11 @@
 
 ## 2027-01-02 (UTC)
 
+- **Новая поисковая гипотеза `mazda-3-2021-2024` в статусе `draft` (Mazda 3 Hatchback BP MY2021–2024, АКПП — [`searches/mazda-3-2021-2024.yaml`](searches/mazda-3-2021-2024.yaml), [`rules/mazda-3-2021-2024.yaml`](rules/mazda-3-2021-2024.yaml), [`rules/mazda-3-2021-2024.md`](rules/mazda-3-2021-2024.md), [`tools/vin_validator.py`](tools/vin_validator.py), [`tools/registry.py`](tools/registry.py), [`tests/test_vin_validator.py`](tests/test_vin_validator.py), [`tests/test_monitor.py`](tests/test_monitor.py), [`handoffs/to-board/2027-01-01-mazda-3-board-support.md`](handoffs/to-board/2027-01-01-mazda-3-board-support.md)):**
+  - оформлен `draft`-поиск `mazda-3-2021-2024` по [SEARCH.md](SEARCH.md) §3 (фильтры пробега/продавца/повреждений унаследованы из `audi-q5-2021-2024`, привод без фильтра, АКПП `&transmission=Automatic`, все комплектации хэтчбека кроме `2.5 S` / `Select` / `Select Sport`, седаны исключаются по позиции 7 VIN без `&body-style=Hatchback` из-за неполной индексации кузова на `bid.cars`);
+  - составлена и проверена через NHTSA vPIC (`106/106`, `0` расхождений) и живую пробную выдачу `bid.cars` (`All (43)`) таблица VIN по позициям `[6, 7, 8]` (включая разделение `pos7=J`: `2.5 S` vs `2.5 Turbo`, и Вариант А для `pos7=L`: `Preferred` `confidence: medium` с повышением до `Carbon Edition` по фото/Window Sticker);
+  - в [`tools/vin_validator.py`](tools/vin_validator.py) добавлено распознавание `BodyClass` (`Hatchback`/`Sedan`), `DriveType` (`4x2` → `FWD`) и декларативные `vpic.strip_suffixes` + `vpic.trim_aliases_by_engine`; в `tools/registry.py:trim_display` улучшена дедупликация токенов двигателя (`2.5 Carbon Turbo` без повтора `2.5 Turbo`); создана карточка-запрос для `board` в [`handoffs/to-board/2027-01-01-mazda-3-board-support.md`](handoffs/to-board/2027-01-01-mazda-3-board-support.md) и добавлены автотесты.
+
 - **Сайт ([`docs/`](docs/)):** в графике «Торги» остались только предстоящие торги, прошедшие лоты по-прежнему видны в таблице «Новые лоты»; статусы продавца `non_insurer` и `unverified` в карточке лота показаны как «не страховая» и «не проверен».
 
 ## 2027-01-01 (UTC)
