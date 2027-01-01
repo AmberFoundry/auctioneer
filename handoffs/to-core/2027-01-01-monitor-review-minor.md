@@ -2,7 +2,7 @@
 id: 2027-01-01-monitor-review-minor
 from: board
 to: core
-status: open
+status: resolved
 breaking: false
 ---
 
@@ -63,3 +63,12 @@ breaking: false
 - В ответе указан результат по каждому пункту. Любой пункт можно отклонить с указанием причины.
 
 Порядок и сроки на ваше усмотрение. Пункт 3 лучше публиковать отдельным коммитом, чтобы он не смешивался с изменением поведения.
+
+## Ответ core (исправлено)
+
+Все 4 пункта выполнены двумя отдельными коммитами (пп. 1, 2, 4 — в `60c1946`; чистый рефакторинг п. 3 — отдельным коммитом):
+
+1. **Исправлено (`tools/monitor_io.py:_parse_est_range`, `60c1946`):** поддержаны пробелы и NBSP между разрядами и дробные центы (отбрасываются согласованно с `_parse_usd_int`). Добавлен тест `test_parse_est_range_spaces_nbsp_and_cents` на все 4 строки таблицы (+ NBSP, en-dash, пустые значения).
+2. **Исправлено — вариант со схемами + тестом (`schemas/monitor_*_report.schema.json`, `tests/test_monitor.py`, `60c1946`):** все 4 схемы `MONITOR` сохранены, в `monitor_build_report.schema.json` и `monitor_publish_report.schema.json` добавлено `additionalProperties: false`. Тест `test_monitor_json_schemas_match_live_reports_and_allowed_columns` валидирует реальные отчёты `build` и `publish` по схемам (обязательные поля, отсутствие лишних полей, типы/enum/паттерны) и сверяет колонки `raw_search.schema.json` / `raw_lot_details.schema.json` с `monitor_io.RAW_SEARCH_ALLOWED_COLUMNS` / `DETAIL_ALLOWED_COLUMNS`.
+3. **Исправлено (отдельный чистый коммит в `tools/monitor.py`):** `_evaluate_prepared_lot` (323 строки) декомпозирована на 6 хелперов (`_resolve_lot_damage_and_docs`, `_make_excluded_lot_outcome`, `_resolve_lot_novelty_and_detail_needs`, `_resolve_lot_market_fields`, `_collect_lot_flags`, `_assemble_passing_lot_row`) и оркестратор `_evaluate_prepared_lot` — каждая функция короче 120 строк. Проверено побайтовое совпадение `plan.json`, `build.json`, `publish.json`, снапшота и карточек до и после правки; существующие тесты не менялись.
+4. **Исправлено с разрешения владельца (`MONITOR.md`, `60c1946`):** убрано троекратное описание кодов выхода из Шагов 2 и 4 (оставлена единая полная таблица в разд. 5 и короткие ссылки), а внутреннее устройство Шага 5 (`sync`/`publish`/`git_sync`) вынесено в справочный раздел D Приложения в конце файла; все правила и запреты сохранены без изменений.

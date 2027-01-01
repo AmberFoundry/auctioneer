@@ -21,6 +21,9 @@
 
 ## 2027-01-01 (UTC)
 
+- **Рефакторинг `_evaluate_prepared_lot` в [`tools/monitor.py`](tools/monitor.py) ([`handoffs/to-core/2027-01-01-monitor-review-minor.md`](handoffs/to-core/2027-01-01-monitor-review-minor.md), п. 3):**
+  - `_evaluate_prepared_lot` (ранее 323 строки) декомпозирована на изолированные хелперы (`_resolve_lot_damage_and_docs`, `_make_excluded_lot_outcome`, `_resolve_lot_novelty_and_detail_needs`, `_resolve_lot_market_fields`, `_collect_lot_flags`, `_assemble_passing_lot_row`), каждый ≤ 120 строк; подтверждено побайтовое совпадение `plan`, `build`, `publish`, снапшота и карточек без изменения поведения.
+
 - **Улучшения `MONITOR` по ревью `board` ([`handoffs/to-core/2027-01-01-monitor-review-minor.md`](handoffs/to-core/2027-01-01-monitor-review-minor.md), пп. 1, 2, 4 — [`tools/monitor_io.py`](tools/monitor_io.py), [`schemas/monitor_build_report.schema.json`](schemas/monitor_build_report.schema.json), [`schemas/monitor_publish_report.schema.json`](schemas/monitor_publish_report.schema.json), [`tests/test_monitor.py`](tests/test_monitor.py), [`MONITOR.md`](MONITOR.md)):**
   - в `tools/monitor_io.py:_parse_est_range` добавлена поддержка пробелов/NBSP в разрядах и центов (`$10 160 - $13 910`, `$800 - $1 200`, `$10,160.50 - $13,910.00`);
   - в `schemas/monitor_build_report.schema.json` и `schemas/monitor_publish_report.schema.json` включено `additionalProperties: false`, а в `tests/test_monitor.py` добавлен контрактный тест, проверяющий реальные отчёты `build`/`publish` по схемам и паритет колонок `raw_search.schema.json` / `raw_lot_details.schema.json` с `monitor_io`;
