@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T13:09:17Z",
+  "updated_at": "2027-01-02T12:57:07Z",
   "lots": {
     "0-45737833": {
       "vin": "WA1ABAFY1P2115541",
@@ -13,6 +13,18 @@
       "secondary_damage": "None",
       "secondary_checked": true,
       "checked_at": "2027-01-01T13:05:01Z"
+    },
+    "0-45999949": {
+      "vin": "JM1BPALL7N1506412",
+      "seller": "W Insurance",
+      "seller_approved": false,
+      "seller_status": "non_insurer",
+      "sale_doc": "Salvage (California)",
+      "export_ok": true,
+      "loss_type": "Collision",
+      "secondary_damage": "None",
+      "secondary_checked": true,
+      "checked_at": "2027-01-02T12:52:59Z"
     },
     "1-65001296": {
       "vin": "WA1DECF30P1144877",

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-02T12:51:30Z",
+  "updated_at": "2027-01-02T12:57:07Z",
   "runs": {
     "audi-q3-2021-2024": {
       "line": "audi-q3-2021-2024",
@@ -15,6 +15,13 @@
       "total_raw": 50,
       "passed_count": 40,
       "snapshot_path": "snapshots/audi-q5-2021-2024/2027-01-02T1249Z.csv"
+    },
+    "mazda-3-2021-2024": {
+      "line": "mazda-3-2021-2024",
+      "last_observed_at": "2027-01-02T12:52:59Z",
+      "total_raw": 42,
+      "passed_count": 7,
+      "snapshot_path": "snapshots/mazda-3-2021-2024/2027-01-02T1252Z.csv"
     },
     "vw-tiguan-2021-2021": {
       "line": "vw-tiguan-2021-2021",
