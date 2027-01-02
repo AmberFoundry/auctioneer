@@ -72,6 +72,8 @@ python tools/git_sync.py publish --zone core --from-report "<ArtifactDir>\scratc
 
 *(Полезные флаги: `--lots <id1,id2>`, `--line <line>`, `--include-final`, `--active-only`, `--refresh`, `--fallback-dir <dir>`, `--prefer upstream|vinscan`, `--no-verify`, `--workers 2`, `--delay 0.25`, `--timeout 15`. В `--out` сохраняется полный JSON-отчёт включая `resolved[]`, в `stdout` печатается компактная сводка без `resolved[]`.)*
 
+**Граница штатного прогона:** по команде «выполни шаг `THUMBS`» агент выполняет только цепочку `sync → resolve --write → audit → publish` (если `modified_files` пуст — `publish` пропускается; при ненулевом коде `git_sync.py sync` или `resolve`/`audit` выполнение останавливается без публикации). Браузер и `import-webp` самовольно не запускаются — только по отдельному указанию владельца.
+
 ### 2. Импорт локальных изображений / data URL в WebP (`import-webp`)
 
 Формат `--manifest`: JSON-объект `{"<lot_id>": "<путь_к_файлу_или_data:image/...;base64,...>"}`.
@@ -123,4 +125,13 @@ python3 tools/thumbs.py prune-orphans --write --out /tmp/thumbs_prune.json
 | `status` в `missing[]` | Причина | Действие |
 |---|---|---|
 | `network_error`, `http_error`, `skeleton_or_rate_limited`, `circuit_open`, `verify_transient_error` | Временная недоступность сети, лимит запросов или `5xx` (при `--refresh` существующая внешняя ссылка сохранена) | Повторить `resolve` позже |
-| `not_found`, `lot_mismatch`, `vin_mismatch`, `lot_unconfirmed`, `image_unavailable` | Фото отсутствует на VinScan / Bid Rider, страница принадлежит другому ре-листу либо внешние ссылки окончательно недоступны (`404`/`410`) | Если фото нужно на доске — закрыть через `import-webp` (файл / `--dir` / `--manifest`) |
+| `not_found`, `lot_mismatch`, `vin_mismatch`, `lot_unconfirmed`, `image_unavailable` | Фото отсутствует на VinScan / Bid Rider, страница принадлежит другому ре-листу либо внешние ссылки окончательно недоступны (`404`/`410`) | Отметить в отчёте как кандидатов на ручной `import-webp` (браузер самовольно не открывать) |
+
+---
+
+## 6. Итоговый отчёт запуска
+
+После завершения штатного прогона вывести короткую сводку:
+- счётчики: `selected_count`, `resolved_count`, `fallback_local_count`, `missing_count` и статус `thumbs.py audit`;
+- публикация: SHA коммита (или «изменений нет», если `modified_files` пуст);
+- при непустом `missing[]` — разбивка на временные сбои (повторить позже) и отсутствующие/несовпадающие лоты (кандидаты на `import-webp`).

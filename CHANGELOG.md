@@ -21,6 +21,8 @@
 
 ## 2027-01-02 (UTC)
 
+- **Граница штатного прогона и формат сводки в [`THUMBS.md`](THUMBS.md):** закреплена граница штатного прогона (`sync → resolve --write → audit → publish`, пропуск `publish` при пустом `modified_files`, запрет самовольного запуска браузера и `import-webp`) и добавлен раздел §6 с форматом краткого итогового отчёта запуска.
+
 - **Уточнение защиты `--refresh` в `THUMBS` ([`handoffs/to-core/2027-01-01-thumbs-refresh-external-link.md`](handoffs/to-core/2027-01-01-thumbs-refresh-external-link.md) — [`tools/media_sources.py`](tools/media_sources.py), [`tools/thumbs.py`](tools/thumbs.py), [`tests/test_thumbs.py`](tests/test_thumbs.py)):**
   - в `media_sources.probe_image_url` окончательным отсутствием (`missing`) считаются только `HTTP 404`/`410`, запрещённый URL/редирект и не-изображение, а `400`, `401`, `403`, `429` и все `5xx` (включая Cloudflare `520–530`) возвращают `transient_error` (в полном соответствии с [`THUMBS.md`](THUMBS.md));
   - в `thumbs.py:resolve_lot_thumb` при временном сбое VinScan на лоте с существующей внешней ссылкой (`preserve_existing_external=True`) пропуск Bid Rider применяется и для `status: ok`, сохраняя `thumb_fallback_url` без деградации (для лотов без фото Bid Rider работает без изменений); добавлены регрессионные тесты в [`tests/test_thumbs.py`](tests/test_thumbs.py).
