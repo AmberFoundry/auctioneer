@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T18:28:31Z",
+  "updated_at": "2027-01-02T12:48:12Z",
   "runs": {
     "audi-q3-2021-2024": {
       "line": "audi-q3-2021-2024",
-      "last_observed_at": "2027-01-01T13:01:00Z",
+      "last_observed_at": "2027-01-02T12:46:32Z",
       "total_raw": 28,
       "passed_count": 22,
-      "snapshot_path": "snapshots/audi-q3-2021-2024/2027-01-01T1301Z.csv"
+      "snapshot_path": "snapshots/audi-q3-2021-2024/2027-01-02T1246Z.csv"
     },
     "audi-q5-2021-2024": {
       "line": "audi-q5-2021-2024",
